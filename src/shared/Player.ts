@@ -1,0 +1,539 @@
+import {
+  AIR_COMBO,
+  type AttackFrameData,
+  BASIC_COMBO,
+  GRAVITY,
+  JUMP_CONFIG,
+  LAUNCHER_ATTACK,
+  PARRY_CONFIG,
+  SKILL_CONFIG,
+} from './combat';
+import { Dummy } from './Dummy';
+import { type Vec2, checkArcHit, clamp, normalize } from './math';
+import { Projectile } from './Projectile';
+
+export interface ArenaBounds {
+  width: number;
+  height: number;
+}
+
+export interface Afterimage {
+  x: number;
+  y: number;
+  z: number;
+  angle: number;
+  alpha: number;
+  color?: string;
+}
+
+export interface GroundRipple {
+  x: number;
+  y: number;
+  radius: number;
+  maxRadius: number;
+  alpha: number;
+}
+
+export type PlayerState =
+  | 'IDLE'
+  | 'MOVE'
+  | 'ATTACK_STARTUP'
+  | 'ATTACK_ACTIVE'
+  | 'ATTACK_RECOVERY'
+  | 'DASH'
+  | 'SKILL_PIERCE'
+  | 'SKILL_CAST'
+  | 'PARRY_ACTIVE'
+  | 'PARRY_RECOVERY'
+  | 'STAGGER';
+
+export type QueuedAction = 'ATTACK' | 'JUMP' | 'DASH' | 'PARRY' | 'LAUNCHER' | 'SKILL_1' | 'SKILL_2';
+
+export class Player {
+  pos: Vec2;
+  vel: Vec2 = { x: 0, y: 0 };
+  z: number = 0;
+  vz: number = 0;
+  radius: number = 22;
+  facingAngle: number = 0;
+  state: PlayerState = 'IDLE';
+
+  hp: number = 100;
+  maxHp: number = 100;
+
+  // Di chuyển
+  maxSpeed: number = 350;
+  acceleration: number = 3000;
+  friction: number = 2400;
+
+  // Dash
+  dashSpeed: number = 900;
+  dashDuration: number = 0.15;
+  dashCooldown: number = 0.55;
+  dashTimer: number = 0;
+  dashCooldownTimer: number = 0;
+  dashDir: Vec2 = { x: 0, y: 0 };
+  afterimages: Afterimage[] = [];
+  groundRipples: GroundRipple[] = [];
+
+  // Cooldowns kỹ năng
+  parryCooldownTimer: number = 0;
+  launcherCooldownTimer: number = 0;
+  skill1CooldownTimer: number = 0;
+  skill2CooldownTimer: number = 0;
+
+  // Combat & Combo
+  stateTimer: number = 0;
+  comboIndex: number = 0;
+  comboResetTimer: number = 0;
+  comboResetWindow: number = 0.45;
+  hasHitCurrentSwing: boolean = false;
+  hitFlashTimer: number = 0;
+  currentAttackData: AttackFrameData = BASIC_COMBO[0];
+  isLauncherSwing: boolean = false;
+  hasFiredVolley: boolean = false;
+
+  // Input Buffer
+  bufferedAction: QueuedAction | null = null;
+  bufferTimer: number = 0;
+
+  constructor(x: number, y: number) {
+    this.pos = { x, y };
+  }
+
+  queueAction(action: QueuedAction) {
+    this.bufferedAction = action;
+    this.bufferTimer = 0.15;
+  }
+
+  private spawnRipple(maxRadius: number = 48) {
+    this.groundRipples.push({
+      x: this.pos.x,
+      y: this.pos.y,
+      radius: this.radius * 0.6,
+      maxRadius,
+      alpha: 0.7,
+    });
+  }
+
+  private canActFreely(): boolean {
+    return this.state === 'IDLE' || this.state === 'MOVE';
+  }
+
+  private canAnimationCancel(): boolean {
+    return this.state === 'ATTACK_RECOVERY';
+  }
+
+  private tryExecuteBufferedAction(moveInput: Vec2, aimPos: Vec2, dummy: Dummy): boolean {
+    if (!this.bufferedAction) return false;
+
+    const free = this.canActFreely();
+    const cancelable = this.canAnimationCancel();
+
+    // 1. Nhảy (Space) - Cho phép Jump Cancel khi đang thu chiêu
+    if (this.bufferedAction === 'JUMP' && (free || cancelable) && this.z === 0) {
+      this.bufferedAction = null;
+      this.vz = JUMP_CONFIG.velocity;
+      this.z = 1; // Nhấc khỏi mặt đất ngay lập tức
+      this.comboIndex = 0;
+      this.state = 'MOVE';
+      this.spawnRipple(44); // Vòng sóng giậm nhảy trên mặt sàn
+
+      // Tạo đà nhẹ theo hướng đang bấm WASD nếu đang đứng yên
+      const dir = normalize(moveInput);
+      if (dir.x !== 0 || dir.y !== 0) {
+        this.vel.x = Math.max(Math.abs(this.vel.x), 180) * dir.x;
+        this.vel.y = Math.max(Math.abs(this.vel.y), 180) * dir.y;
+      }
+      return true;
+    }
+
+    // 2. Dash (Shift)
+    if (this.bufferedAction === 'DASH' && (free || cancelable) && this.dashCooldownTimer <= 0) {
+      this.bufferedAction = null;
+      this.state = 'DASH';
+      this.dashTimer = this.dashDuration;
+      this.dashCooldownTimer = this.dashCooldown;
+      this.comboIndex = 0;
+
+      const dir = normalize(moveInput);
+      this.dashDir =
+        dir.x !== 0 || dir.y !== 0
+          ? dir
+          : { x: Math.cos(this.facingAngle), y: Math.sin(this.facingAngle) };
+      return true;
+    }
+
+    // 3. Parry (Chuột phải / E)
+    if (this.bufferedAction === 'PARRY' && (free || cancelable) && this.parryCooldownTimer <= 0 && this.z === 0) {
+      this.bufferedAction = null;
+      this.facingAngle = Math.atan2(aimPos.y - this.pos.y, aimPos.x - this.pos.x);
+      this.state = 'PARRY_ACTIVE';
+      this.stateTimer = PARRY_CONFIG.activeDuration;
+      this.parryCooldownTimer = PARRY_CONFIG.cooldown;
+      this.comboIndex = 0;
+      return true;
+    }
+
+    // 4. Skill 1: Lướt Xuyên Kiếm (Phím 1)
+    if (this.bufferedAction === 'SKILL_1' && (free || cancelable) && this.skill1CooldownTimer <= 0) {
+      this.bufferedAction = null;
+      this.facingAngle = Math.atan2(aimPos.y - this.pos.y, aimPos.x - this.pos.x);
+      this.dashDir = { x: Math.cos(this.facingAngle), y: Math.sin(this.facingAngle) };
+      this.state = 'SKILL_PIERCE';
+      this.stateTimer = SKILL_CONFIG.pierceDash.duration;
+      this.skill1CooldownTimer = SKILL_CONFIG.pierceDash.cooldown;
+      this.hasHitCurrentSwing = false;
+      this.comboIndex = 0;
+      return true;
+    }
+
+    // 5. Skill 2: Tam Kiếm Trận (Phím 2)
+    if (this.bufferedAction === 'SKILL_2' && (free || cancelable) && this.skill2CooldownTimer <= 0) {
+      this.bufferedAction = null;
+      this.facingAngle = Math.atan2(aimPos.y - this.pos.y, aimPos.x - this.pos.x);
+      this.state = 'SKILL_CAST';
+      this.stateTimer = SKILL_CONFIG.swordVolley.startup + SKILL_CONFIG.swordVolley.recovery;
+      this.skill2CooldownTimer = SKILL_CONFIG.swordVolley.cooldown;
+      this.hasFiredVolley = false;
+      return true;
+    }
+
+    // 6. Hất tung & Phi thân không chiến (Phím Q)
+    if (this.bufferedAction === 'LAUNCHER' && (free || cancelable)) {
+      this.bufferedAction = null;
+
+      if (this.z === 0 && dummy.z > 20 && Math.hypot(dummy.pos.x - this.pos.x, dummy.pos.y - this.pos.y) < 340) {
+        const angleToDummy = Math.atan2(dummy.pos.y - this.pos.y, dummy.pos.x - this.pos.x);
+        this.facingAngle = angleToDummy;
+        this.pos.x = dummy.pos.x - Math.cos(angleToDummy) * 52;
+        this.pos.y = dummy.pos.y - Math.sin(angleToDummy) * 52;
+        this.z = dummy.z;
+        this.vz = 180;
+        dummy.vz = Math.max(dummy.vz, 180);
+        this.comboIndex = 0;
+        this.state = 'IDLE';
+        return true;
+      }
+
+      if (this.z === 0 && this.launcherCooldownTimer <= 0) {
+        this.facingAngle = Math.atan2(aimPos.y - this.pos.y, aimPos.x - this.pos.x);
+        this.currentAttackData = LAUNCHER_ATTACK;
+        this.isLauncherSwing = true;
+        this.state = 'ATTACK_STARTUP';
+        this.stateTimer = LAUNCHER_ATTACK.startup;
+        this.hasHitCurrentSwing = false;
+        this.launcherCooldownTimer = 0.8;
+        this.comboIndex = 0;
+        return true;
+      }
+    }
+
+    // 7. Đánh thường 3 nhịp (Chuột trái - tự động chuyển sang AIR_COMBO nếu đang nhảy trên không)
+    if (this.bufferedAction === 'ATTACK' && free) {
+      this.bufferedAction = null;
+      this.facingAngle = Math.atan2(aimPos.y - this.pos.y, aimPos.x - this.pos.x);
+      const comboList = this.z > 0 ? AIR_COMBO : BASIC_COMBO;
+      this.currentAttackData = comboList[this.comboIndex % comboList.length];
+      this.isLauncherSwing = false;
+      this.state = 'ATTACK_STARTUP';
+      this.stateTimer = this.currentAttackData.startup;
+      this.hasHitCurrentSwing = false;
+      return true;
+    }
+
+    return false;
+  }
+
+  receiveHit(damage: number, knockback: number, hitAngle: number, attacker: Dummy): 'DODGED' | 'PARRIED' | 'HIT' {
+    if (this.state === 'DASH' || this.state === 'SKILL_PIERCE') return 'DODGED';
+
+    if (this.state === 'PARRY_ACTIVE') {
+      this.parryCooldownTimer = 0;
+      this.state = 'IDLE';
+      this.vel.x = -Math.cos(hitAngle) * 120;
+      this.vel.y = -Math.sin(hitAngle) * 120;
+      attacker.applyStagger(PARRY_CONFIG.staggerInflicted);
+      return 'PARRIED';
+    }
+
+    this.hp = Math.max(0, this.hp - damage);
+    if (this.hp <= 0) this.hp = this.maxHp;
+
+    this.hitFlashTimer = 0.14;
+    this.vel.x = Math.cos(hitAngle) * knockback;
+    this.vel.y = Math.sin(hitAngle) * knockback;
+    this.state = 'STAGGER';
+    this.stateTimer = 0.22;
+    this.comboIndex = 0;
+    return 'HIT';
+  }
+
+  update(
+    dt: number,
+    moveInput: Vec2,
+    aimPos: Vec2,
+    arena: ArenaBounds,
+    dummy: Dummy,
+    projectiles: Projectile[],
+    triggerHitStop: (duration: number) => void
+  ) {
+    this.dashCooldownTimer = Math.max(0, this.dashCooldownTimer - dt);
+    this.parryCooldownTimer = Math.max(0, this.parryCooldownTimer - dt);
+    this.launcherCooldownTimer = Math.max(0, this.launcherCooldownTimer - dt);
+    this.skill1CooldownTimer = Math.max(0, this.skill1CooldownTimer - dt);
+    this.skill2CooldownTimer = Math.max(0, this.skill2CooldownTimer - dt);
+    this.hitFlashTimer = Math.max(0, this.hitFlashTimer - dt);
+
+    if (this.bufferTimer > 0) {
+      this.bufferTimer -= dt;
+      if (this.bufferTimer <= 0) this.bufferedAction = null;
+    }
+
+    for (let i = this.afterimages.length - 1; i >= 0; i--) {
+      this.afterimages[i].alpha -= dt * 4.5;
+      if (this.afterimages[i].alpha <= 0) this.afterimages.splice(i, 1);
+    }
+
+    for (let i = this.groundRipples.length - 1; i >= 0; i--) {
+      const r = this.groundRipples[i];
+      r.radius += dt * 110;
+      r.alpha -= dt * 2.2;
+      if (r.alpha <= 0 || r.radius >= r.maxRadius) {
+        this.groundRipples.splice(i, 1);
+      }
+    }
+
+    // Trọng lực trục Z (nhảy & không chiến)
+    if (this.z > 0 || this.vz > 0) {
+      const isAirAction =
+        this.state === 'ATTACK_STARTUP' ||
+        this.state === 'ATTACK_ACTIVE' ||
+        this.state === 'ATTACK_RECOVERY' ||
+        this.state === 'SKILL_CAST';
+      const gravityMult = isAirAction ? 0.22 : 0.95;
+      this.z += this.vz * dt;
+      this.vz -= GRAVITY * gravityMult * dt;
+
+      if (this.z <= 0) {
+        this.z = 0;
+        this.vz = 0;
+        this.comboIndex = 0;
+        this.spawnRipple(52); // Vòng sóng tiếp đất
+      }
+    }
+
+    if (this.canActFreely() && this.comboResetTimer > 0) {
+      this.comboResetTimer -= dt;
+      if (this.comboResetTimer <= 0) this.comboIndex = 0;
+    }
+
+    this.tryExecuteBufferedAction(moveInput, aimPos, dummy);
+
+    switch (this.state) {
+      case 'IDLE':
+      case 'MOVE': {
+        this.facingAngle = Math.atan2(aimPos.y - this.pos.y, aimPos.x - this.pos.x);
+        const moveDir = normalize(moveInput);
+        const currentMaxSpeed = this.z > 0 ? this.maxSpeed * JUMP_CONFIG.airSpeedMult : this.maxSpeed;
+        const currentAccel = this.z > 0 ? this.acceleration * 0.75 : this.acceleration;
+        const currentFriction = this.z > 0 ? this.friction * 0.45 : this.friction; // Giữ quán tính khi bay trên không
+
+        if (moveDir.x !== 0 || moveDir.y !== 0) {
+          this.state = 'MOVE';
+          this.vel.x += moveDir.x * currentAccel * dt;
+          this.vel.y += moveDir.y * currentAccel * dt;
+
+          const speed = Math.hypot(this.vel.x, this.vel.y);
+          if (speed > currentMaxSpeed) {
+            this.vel.x = (this.vel.x / speed) * currentMaxSpeed;
+            this.vel.y = (this.vel.y / speed) * currentMaxSpeed;
+          }
+        } else {
+          this.state = 'IDLE';
+          const speed = Math.hypot(this.vel.x, this.vel.y);
+          if (speed > 0) {
+            const nextSpeed = Math.max(0, speed - currentFriction * dt);
+            this.vel.x = (this.vel.x / speed) * nextSpeed;
+            this.vel.y = (this.vel.y / speed) * nextSpeed;
+          }
+        }
+        break;
+      }
+
+      case 'ATTACK_STARTUP': {
+        this.vel.x *= 0.82;
+        this.vel.y *= 0.82;
+        this.stateTimer -= dt;
+        if (this.stateTimer <= 0) {
+          const atk = this.currentAttackData;
+          this.state = 'ATTACK_ACTIVE';
+          this.stateTimer = atk.active;
+          this.vel.x = Math.cos(this.facingAngle) * atk.lungeSpeed;
+          this.vel.y = Math.sin(this.facingAngle) * atk.lungeSpeed;
+        }
+        break;
+      }
+
+      case 'ATTACK_ACTIVE': {
+        const atk = this.currentAttackData;
+        this.vel.x *= 0.8;
+        this.vel.y *= 0.8;
+
+        if (!this.hasHitCurrentSwing && Math.abs(this.z - dummy.z) < 65) {
+          if (checkArcHit(this.pos, this.facingAngle, atk.range, atk.arcAngle, dummy.pos, dummy.radius)) {
+            const bonusMult = dummy.state === 'STAGGER' ? 1.5 : 1.0;
+            dummy.takeHit(
+              Math.round(atk.damage * bonusMult),
+              atk.knockback,
+              this.facingAngle,
+              atk.launchVz ?? 0
+            );
+            this.hasHitCurrentSwing = true;
+
+            if (this.z > 0 && (atk.launchVz ?? 0) > 0) {
+              this.vz = Math.max(this.vz, 170);
+            }
+
+            triggerHitStop(this.isLauncherSwing ? 0.05 : 0.035);
+          }
+        }
+
+        this.stateTimer -= dt;
+        if (this.stateTimer <= 0) {
+          this.state = 'ATTACK_RECOVERY';
+          this.stateTimer = atk.recovery;
+        }
+        break;
+      }
+
+      case 'ATTACK_RECOVERY': {
+        this.vel.x *= 0.75;
+        this.vel.y *= 0.75;
+        this.stateTimer -= dt;
+        if (this.stateTimer <= 0) {
+          if (!this.isLauncherSwing) {
+            const comboLen = this.z > 0 ? AIR_COMBO.length : BASIC_COMBO.length;
+            this.comboIndex = (this.comboIndex + 1) % comboLen;
+            this.comboResetTimer = this.comboResetWindow;
+          }
+          this.state = 'IDLE';
+        }
+        break;
+      }
+
+      case 'DASH': {
+        this.dashTimer -= dt;
+        this.vel.x = this.dashDir.x * this.dashSpeed;
+        this.vel.y = this.dashDir.y * this.dashSpeed;
+        if (this.z > 0) this.vz = 0;
+
+        this.afterimages.push({
+          x: this.pos.x,
+          y: this.pos.y,
+          z: this.z,
+          angle: this.facingAngle,
+          alpha: 0.45,
+        });
+
+        if (this.dashTimer <= 0) {
+          this.state = 'IDLE';
+          this.vel.x *= 0.4;
+          this.vel.y *= 0.4;
+        }
+        break;
+      }
+
+      case 'SKILL_PIERCE': {
+        const cfg = SKILL_CONFIG.pierceDash;
+        this.stateTimer -= dt;
+        this.vel.x = this.dashDir.x * cfg.speed;
+        this.vel.y = this.dashDir.y * cfg.speed;
+        if (this.z > 0) this.vz = 0;
+
+        this.afterimages.push({
+          x: this.pos.x,
+          y: this.pos.y,
+          z: this.z,
+          angle: this.facingAngle,
+          alpha: 0.65,
+          color: 'rgba(63, 185, 80, ',
+        });
+
+        if (!this.hasHitCurrentSwing && Math.abs(this.z - dummy.z) < 65) {
+          const dist = Math.hypot(dummy.pos.x - this.pos.x, dummy.pos.y - this.pos.y);
+          if (dist <= cfg.hitRadius + dummy.radius) {
+            const bonusMult = dummy.state === 'STAGGER' ? 1.5 : 1.0;
+            dummy.takeHit(
+              Math.round(cfg.damage * bonusMult),
+              cfg.knockback,
+              this.facingAngle,
+              this.z > 0 ? 190 : 0
+            );
+            this.hasHitCurrentSwing = true;
+            triggerHitStop(0.045);
+          }
+        }
+
+        if (this.stateTimer <= 0) {
+          this.state = 'IDLE';
+          this.vel.x *= 0.25;
+          this.vel.y *= 0.25;
+        }
+        break;
+      }
+
+      case 'SKILL_CAST': {
+        const cfg = SKILL_CONFIG.swordVolley;
+        this.vel.x *= 0.75;
+        this.vel.y *= 0.75;
+        this.stateTimer -= dt;
+
+        if (!this.hasFiredVolley && this.stateTimer <= cfg.recovery) {
+          this.hasFiredVolley = true;
+          const offsets = [-cfg.spreadAngle, 0, cfg.spreadAngle];
+          for (const offset of offsets) {
+            const shotAngle = this.facingAngle + offset;
+            const spawnX = this.pos.x + Math.cos(shotAngle) * (this.radius + 10);
+            const spawnY = this.pos.y + Math.sin(shotAngle) * (this.radius + 10);
+            projectiles.push(
+              new Projectile(spawnX, spawnY, this.z, shotAngle, cfg.projectileSpeed, cfg.damage, cfg.knockback)
+            );
+          }
+          this.vel.x = -Math.cos(this.facingAngle) * 140;
+          this.vel.y = -Math.sin(this.facingAngle) * 140;
+        }
+
+        if (this.stateTimer <= 0) {
+          this.state = 'IDLE';
+        }
+        break;
+      }
+
+      case 'PARRY_ACTIVE': {
+        this.vel.x *= 0.7;
+        this.vel.y *= 0.7;
+        this.stateTimer -= dt;
+        if (this.stateTimer <= 0) {
+          this.state = 'PARRY_RECOVERY';
+          this.stateTimer = PARRY_CONFIG.recoveryDuration;
+        }
+        break;
+      }
+
+      case 'PARRY_RECOVERY':
+      case 'STAGGER': {
+        this.vel.x *= 0.82;
+        this.vel.y *= 0.82;
+        this.stateTimer -= dt;
+        if (this.stateTimer <= 0) {
+          this.state = 'IDLE';
+        }
+        break;
+      }
+    }
+
+    this.pos.x = clamp(this.pos.x + this.vel.x * dt, this.radius, arena.width - this.radius);
+    this.pos.y = clamp(this.pos.y + this.vel.y * dt, this.radius, arena.height - this.radius);
+  }
+}
