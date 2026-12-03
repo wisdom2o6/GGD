@@ -1,74 +1,51 @@
-import { Dummy } from '../shared/Dummy';
-import { type ArenaBounds, Player } from '../shared/Player';
-import { Projectile } from '../shared/Projectile';
+import { DEFAULT_SERVER_PORT, INPUT_HZ } from '../shared/config';
+import { clamp } from '../shared/math';
 import { Input } from './Input';
 import { Renderer } from './Renderer';
+import { NetworkClient } from './network/NetworkClient';
+import { startOffline } from './offline';
 
-const canvas = document.getElementById('gameCanvas') as HTMLCanvasElement;
-const arena: ArenaBounds = {
-  width: window.innerWidth,
-  height: window.innerHeight,
-};
+const canvas = document.querySelector<HTMLCanvasElement>('#gameCanvas')!;
+const modeLink = document.querySelector<HTMLAnchorElement>('#modeLink')!;
+const status = document.querySelector<HTMLElement>('#connectionStatus')!;
+const controls = document.querySelector<HTMLElement>('#onlineControls')!;
 
 function resizeCanvas() {
   canvas.width = window.innerWidth;
   canvas.height = window.innerHeight;
-  arena.width = canvas.width;
-  arena.height = canvas.height;
 }
 resizeCanvas();
 window.addEventListener('resize', resizeCanvas);
 
 const input = new Input(canvas);
 const renderer = new Renderer(canvas);
-const player = new Player(arena.width * 0.35, arena.height * 0.5);
-const dummy = new Dummy(arena.width * 0.65, arena.height * 0.5);
-const projectiles: Projectile[] = [];
+const offline = new URLSearchParams(window.location.search).get('mode') === 'offline';
 
-const FIXED_DT = 1 / 60;
-let accumulator = 0;
-let lastTime = performance.now();
-let hitStopTimer = 0;
+if (offline) {
+  modeLink.textContent = 'Chơi online';
+  modeLink.href = window.location.pathname;
+  startOffline(canvas, input, renderer);
+} else {
+  status.hidden = false;
+  controls.hidden = false;
+  const url = import.meta.env.VITE_WS_URL || `ws://127.0.0.1:${DEFAULT_SERVER_PORT}`;
+  const network = new NetworkClient(url, (message) => {
+    if (status.textContent !== message) status.textContent = message;
+  });
 
-function triggerHitStop(duration: number) {
-  hitStopTimer = Math.max(hitStopTimer, duration);
-}
+  window.setInterval(() => {
+    const { world } = network;
+    const viewport = renderer.getArenaViewport(world);
+    if (viewport.scale <= 0) return;
+    network.sendInput(input.getMoveVector(), {
+      x: clamp((input.mousePos.x - viewport.x) / (world.width * viewport.scale), 0, 1),
+      y: clamp((input.mousePos.y - viewport.y) / (world.height * viewport.scale), 0, 1),
+    });
+  }, 1000 / INPUT_HZ);
 
-function step(dt: number) {
-  if (hitStopTimer > 0) {
-    hitStopTimer -= dt;
-    return;
+  function loop(now: number) {
+    renderer.renderOnline(network.getRenderPlayers(now), network.playerId, network.world);
+    requestAnimationFrame(loop);
   }
-
-  const moveInput = input.getMoveVector();
-  const action = input.consumeAction();
-  if (action) {
-    player.queueAction(action);
-  }
-
-  player.update(dt, moveInput, input.mousePos, arena, dummy, projectiles, triggerHitStop);
-  dummy.update(dt, arena, player, triggerHitStop);
-
-  for (let i = projectiles.length - 1; i >= 0; i--) {
-    projectiles[i].update(dt, arena, dummy, triggerHitStop);
-    if (!projectiles[i].alive) {
-      projectiles.splice(i, 1);
-    }
-  }
-}
-
-function loop(now: number) {
-  const frameTime = Math.min((now - lastTime) / 1000, 0.1);
-  lastTime = now;
-  accumulator += frameTime;
-
-  while (accumulator >= FIXED_DT) {
-    step(FIXED_DT);
-    accumulator -= FIXED_DT;
-  }
-
-  renderer.render(player, dummy, projectiles, arena);
   requestAnimationFrame(loop);
 }
-
-requestAnimationFrame(loop);

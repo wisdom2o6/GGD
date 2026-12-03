@@ -1,6 +1,6 @@
-import { Dummy } from './Dummy';
-import { type Vec2 } from './math';
-import { type ArenaBounds } from './Player';
+import type { Dummy } from './Dummy.ts';
+import { type Vec2 } from './math.ts';
+import { type ArenaBounds } from './Player.ts';
 
 export class Projectile {
   pos: Vec2;

@@ -1,6 +1,6 @@
-import { DUMMY_ATTACK, GRAVITY } from './combat';
-import { type Vec2, checkArcHit, clamp } from './math';
-import { type ArenaBounds, Player } from './Player';
+import { DUMMY_ATTACK, GRAVITY } from './combat.ts';
+import { type Vec2, checkArcHit, clamp } from './math.ts';
+import type { ArenaBounds, Player } from './Player.ts';
 
 export type DummyState = 'IDLE' | 'ATTACK_STARTUP' | 'ATTACK_ACTIVE' | 'ATTACK_RECOVERY' | 'STAGGER' | 'AIRBORNE';
 

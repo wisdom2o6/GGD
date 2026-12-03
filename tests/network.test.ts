@@ -1,0 +1,169 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { WebSocket } from 'ws';
+import { PLAYER_RADIUS, WORLD_SIZE } from '../src/shared/config.ts';
+import {
+  MAX_CLIENT_MESSAGE_BYTES,
+  parseClientMessage,
+  parseServerMessage,
+  PROTOCOL_VERSION,
+  type ClientMessage,
+  type ServerMessage,
+} from '../src/shared/protocol.ts';
+import { startGameServer } from '../src/server/GameServer.ts';
+
+const version = PROTOCOL_VERSION;
+const join = { version, type: 'join' } as const;
+const aim = { x: 0.5, y: 0.5 };
+
+function movement(seq: number, x: number, y = 0): ClientMessage {
+  return { version, type: 'input', seq, move: { x, y }, aim };
+}
+
+function connect(port: number) {
+  const socket = new WebSocket(`ws://127.0.0.1:${port}`);
+  const messages: ServerMessage[] = [];
+  socket.on('message', (data) => {
+    const message = parseServerMessage(data.toString());
+    assert.ok(message);
+    messages.push(message);
+  });
+
+  return {
+    socket,
+    messages,
+    opened: once(socket, 'open'),
+    send(message: ClientMessage) { socket.send(JSON.stringify(message)); },
+    async wait<Type extends ServerMessage['type']>(
+      type: Type,
+      predicate: (message: Extract<ServerMessage, { type: Type }>) => boolean = () => true,
+    ) {
+      const deadline = performance.now() + 4000;
+      while (performance.now() < deadline) {
+        const found = messages.find((message): message is Extract<ServerMessage, { type: Type }> =>
+          message.type === type && predicate(message as Extract<ServerMessage, { type: Type }>));
+        if (found) return found;
+        await delay(10);
+      }
+      assert.fail(`No matching ${type} message received`);
+    },
+  };
+}
+
+test('two clients share authoritative movement, snapshots and despawning', { timeout: 10000 }, async (t) => {
+  const server = await startGameServer({ port: 0, log: () => {} });
+  t.after(() => server.close());
+  const first = connect(server.port);
+  const second = connect(server.port);
+  await Promise.all([first.opened, second.opened]);
+  first.send(join);
+  second.send(join);
+  const [welcome, other] = await Promise.all([first.wait('welcome'), second.wait('welcome')]);
+  const id = welcome.playerId;
+  assert.notEqual(id, other.playerId);
+  assert.deepEqual(welcome.world, WORLD_SIZE);
+  assert.equal(welcome.tickRate, 60);
+  assert.equal(welcome.snapshotRate, 20);
+
+  const initial = await first.wait('snapshot', (snapshot) => snapshot.players.length === 2);
+  const start = initial.players.find((player) => player.id === id)!;
+  const otherStart = initial.players.find((player) => player.id === other.playerId)!;
+  let seq = 0;
+  first.send(movement(seq++, -1));
+  const repeat = setInterval(() => first.send(movement(seq++, -1)), 35);
+  try {
+    const moved = await second.wait('snapshot', (snapshot) =>
+      snapshot.tick > initial.tick &&
+      snapshot.players.some((player) => player.id === id && player.x < start.x - 25 && player.lastProcessedSeq >= 0));
+    assert.deepEqual(await first.wait('snapshot', (snapshot) => snapshot.tick === moved.tick), moved);
+    assert.deepEqual(moved.players.find((player) => player.id === other.playerId), otherStart);
+    const edge = await second.wait('snapshot', (snapshot) =>
+      snapshot.players.some((player) => player.id === id && player.x === PLAYER_RADIUS));
+    assert.equal(edge.players.find((player) => player.id === id)?.y, start.y);
+  } finally {
+    clearInterval(repeat);
+  }
+
+  first.send(movement(seq, 0, -1));
+  const up = await second.wait('snapshot', (snapshot) =>
+    snapshot.players.some((player) => player.id === id && player.lastProcessedSeq === seq && player.y < start.y - 30));
+  first.send(movement(seq - 1, 0, 1));
+  const idle = await second.wait('snapshot', (snapshot) => snapshot.tick > up.tick &&
+    snapshot.players.some((player) => player.id === id && player.state === 'IDLE' && player.lastProcessedSeq === seq));
+  assert.ok(idle.players.find((player) => player.id === id)!.y < up.players.find((player) => player.id === id)!.y);
+
+  const disconnected = once(first.socket, 'close');
+  first.socket.close();
+  await disconnected;
+  const remaining = await second.wait('snapshot', (snapshot) =>
+    snapshot.tick > idle.tick && snapshot.players.length === 1);
+  assert.equal(remaining.players[0].id, other.playerId);
+
+  const shutdown = once(second.socket, 'close');
+  await server.close();
+  assert.equal((await shutdown)[0], 1001);
+});
+
+test('server rejects invalid messages, oversized frames and excessive traffic while staying online', { timeout: 10000 }, async (t) => {
+  const server = await startGameServer({ port: 0, log: () => {} });
+  t.after(() => server.close());
+  const client = connect(server.port);
+  await client.opened;
+  client.send(movement(0, 1));
+  await client.wait('error', (message) => message.code === 'JOIN_REQUIRED');
+  client.socket.send('{');
+  client.socket.send(JSON.stringify({ version: 999, type: 'join' }));
+  client.socket.send(JSON.stringify({ version, type: 'attack' }));
+  client.socket.send(Buffer.from(JSON.stringify(join)));
+  await client.wait('error', (message) => message.code === 'UNSUPPORTED_MESSAGE');
+  await client.wait('error', (message) => message.code === 'UNSUPPORTED_VERSION');
+
+  client.send(join);
+  const welcome = await client.wait('welcome');
+  client.send(join);
+  await client.wait('error', (message) => message.code === 'ALREADY_JOINED');
+  const initial = await client.wait('snapshot');
+  client.socket.send(JSON.stringify({ ...movement(1, 1), x: 1270, hp: 999 }));
+  client.send(movement(2, 2));
+  client.send({ version, type: 'ping', nonce: 23 });
+  assert.equal((await client.wait('pong')).nonce, 23);
+  const priorTick = client.messages.reduce((tick, message) =>
+    message.type === 'snapshot' ? Math.max(tick, message.tick) : tick, initial.tick);
+  const latest = await client.wait('snapshot', (snapshot) => snapshot.tick > priorTick);
+  assert.deepEqual(latest.players, initial.players);
+  assert.equal(latest.players[0].id, welcome.playerId);
+  assert.equal(client.messages.filter((message) => message.type === 'error' && message.code === 'INVALID_MESSAGE').length, 4);
+
+  const oversized = connect(server.port);
+  await oversized.opened;
+  const oversizedClosed = once(oversized.socket, 'close');
+  oversized.socket.send('x'.repeat(MAX_CLIENT_MESSAGE_BYTES + 1));
+  assert.equal((await oversizedClosed)[0], 1009);
+
+  const flood = connect(server.port);
+  await flood.opened;
+  const floodClosed = once(flood.socket, 'close');
+  for (let i = 0; i < 180; i++) flood.send({ version, type: 'ping', nonce: i });
+  assert.equal((await flood.wait('error', (message) => message.code === 'RATE_LIMITED')).code, 'RATE_LIMITED');
+  assert.equal((await floodClosed)[0], 1008);
+
+  client.send({ version, type: 'ping', nonce: 24 });
+  await client.wait('pong', (message) => message.nonce === 24);
+});
+
+test('input schema rejects invalid values and extra fields', () => {
+  for (const message of [
+    null, [], { ...join, playerId: 'chosen' },
+    movement(-1, 1), movement(0.5, 1), movement(Number.MAX_SAFE_INTEGER + 1, 1),
+    movement(0, NaN), { ...movement(0, 1), aim: { x: -0.01, y: 1 } },
+    { ...movement(0, 1), move: { x: '1', y: 0 } },
+    { ...movement(0, 1), move: { x: 1, y: 0, z: 1 } },
+    { version, type: 'ping', nonce: -1 },
+  ]) {
+    assert.ok('error' in parseClientMessage(JSON.stringify(message)));
+  }
+  const valid = movement(0, 1, -1);
+  assert.deepEqual(parseClientMessage(JSON.stringify(valid)), { message: valid });
+});

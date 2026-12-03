@@ -7,10 +7,11 @@ import {
   LAUNCHER_ATTACK,
   PARRY_CONFIG,
   SKILL_CONFIG,
-} from './combat';
-import { Dummy } from './Dummy';
-import { type Vec2, checkArcHit, clamp, normalize } from './math';
-import { Projectile } from './Projectile';
+} from './combat.ts';
+import { PLAYER_RADIUS } from './config.ts';
+import type { Dummy } from './Dummy.ts';
+import { type Vec2, checkArcHit, clamp, normalize } from './math.ts';
+import { Projectile } from './Projectile.ts';
 
 export interface ArenaBounds {
   width: number;
@@ -54,7 +55,7 @@ export class Player {
   vel: Vec2 = { x: 0, y: 0 };
   z: number = 0;
   vz: number = 0;
-  radius: number = 22;
+  radius: number = PLAYER_RADIUS;
   facingAngle: number = 0;
   state: PlayerState = 'IDLE';
 
@@ -334,30 +335,7 @@ export class Player {
       case 'IDLE':
       case 'MOVE': {
         this.facingAngle = Math.atan2(aimPos.y - this.pos.y, aimPos.x - this.pos.x);
-        const moveDir = normalize(moveInput);
-        const currentMaxSpeed = this.z > 0 ? this.maxSpeed * JUMP_CONFIG.airSpeedMult : this.maxSpeed;
-        const currentAccel = this.z > 0 ? this.acceleration * 0.75 : this.acceleration;
-        const currentFriction = this.z > 0 ? this.friction * 0.45 : this.friction; // Giữ quán tính khi bay trên không
-
-        if (moveDir.x !== 0 || moveDir.y !== 0) {
-          this.state = 'MOVE';
-          this.vel.x += moveDir.x * currentAccel * dt;
-          this.vel.y += moveDir.y * currentAccel * dt;
-
-          const speed = Math.hypot(this.vel.x, this.vel.y);
-          if (speed > currentMaxSpeed) {
-            this.vel.x = (this.vel.x / speed) * currentMaxSpeed;
-            this.vel.y = (this.vel.y / speed) * currentMaxSpeed;
-          }
-        } else {
-          this.state = 'IDLE';
-          const speed = Math.hypot(this.vel.x, this.vel.y);
-          if (speed > 0) {
-            const nextSpeed = Math.max(0, speed - currentFriction * dt);
-            this.vel.x = (this.vel.x / speed) * nextSpeed;
-            this.vel.y = (this.vel.y / speed) * nextSpeed;
-          }
-        }
+        this.updateFreeMovement(dt, moveInput);
         break;
       }
 
@@ -533,6 +511,43 @@ export class Player {
       }
     }
 
+    this.integratePosition(dt, arena);
+  }
+
+  updateMovement(dt: number, moveInput: Vec2, aimPos: Vec2, arena: ArenaBounds) {
+    this.facingAngle = Math.atan2(aimPos.y - this.pos.y, aimPos.x - this.pos.x);
+    this.updateFreeMovement(dt, moveInput);
+    this.integratePosition(dt, arena);
+  }
+
+  private updateFreeMovement(dt: number, moveInput: Vec2) {
+    const moveDir = normalize(moveInput);
+    const currentMaxSpeed = this.z > 0 ? this.maxSpeed * JUMP_CONFIG.airSpeedMult : this.maxSpeed;
+    const currentAccel = this.z > 0 ? this.acceleration * 0.75 : this.acceleration;
+    const currentFriction = this.z > 0 ? this.friction * 0.45 : this.friction; // Giữ quán tính khi bay trên không
+
+    if (moveDir.x !== 0 || moveDir.y !== 0) {
+      this.state = 'MOVE';
+      this.vel.x += moveDir.x * currentAccel * dt;
+      this.vel.y += moveDir.y * currentAccel * dt;
+
+      const speed = Math.hypot(this.vel.x, this.vel.y);
+      if (speed > currentMaxSpeed) {
+        this.vel.x = (this.vel.x / speed) * currentMaxSpeed;
+        this.vel.y = (this.vel.y / speed) * currentMaxSpeed;
+      }
+    } else {
+      this.state = 'IDLE';
+      const speed = Math.hypot(this.vel.x, this.vel.y);
+      if (speed > 0) {
+        const nextSpeed = Math.max(0, speed - currentFriction * dt);
+        this.vel.x = (this.vel.x / speed) * nextSpeed;
+        this.vel.y = (this.vel.y / speed) * nextSpeed;
+      }
+    }
+  }
+
+  private integratePosition(dt: number, arena: ArenaBounds) {
     this.pos.x = clamp(this.pos.x + this.vel.x * dt, this.radius, arena.width - this.radius);
     this.pos.y = clamp(this.pos.y + this.vel.y * dt, this.radius, arena.height - this.radius);
   }

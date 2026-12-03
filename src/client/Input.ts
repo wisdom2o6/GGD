@@ -21,6 +21,15 @@ export class Input {
       this.keys.delete(e.code);
     });
 
+    const clear = () => {
+      this.keys.clear();
+      this.queuedAction = null;
+    };
+    window.addEventListener('blur', clear);
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) clear();
+    });
+
     canvas.addEventListener('mousemove', (e) => {
       const rect = canvas.getBoundingClientRect();
       this.mousePos = {

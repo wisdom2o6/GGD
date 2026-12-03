@@ -3,15 +3,22 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>WQL - Step 1: Surface & Movement</title>
+    <title>WQL</title>
     <style>
       * { margin: 0; padding: 0; box-sizing: border-box; }
       body { background: #090c10; overflow: hidden; font-family: monospace; }
       canvas { display: block; width: 100vw; height: 100vh; cursor: crosshair; }
+      .mode { position: fixed; bottom: 12px; left: 12px; right: 12px; display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; width: fit-content; max-width: calc(100vw - 24px); padding: 8px 12px; background: #0d1117; color: #c9d1d9; border-radius: 4px; }
+      .mode a { color: #79c0ff; }
     </style>
   </head>
   <body>
     <canvas id="gameCanvas"></canvas>
+    <aside class="mode" aria-label="Chế độ chơi">
+      <a id="modeLink" href="?mode=offline">Luyện tập offline</a>
+      <span id="connectionStatus" role="status" hidden></span>
+      <span id="onlineControls" hidden>WASD hoặc phím mũi tên · Chiến đấu chỉ có ở chế độ offline</span>
+    </aside>
     <script type="module" src="/src/client/main.ts"></script>
   </body>
 </html>

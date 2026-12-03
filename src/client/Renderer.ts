@@ -2,6 +2,8 @@ import { DUMMY_ATTACK, MAX_Z_VISUAL } from '../shared/combat';
 import { Dummy } from '../shared/Dummy';
 import { type ArenaBounds, Player } from '../shared/Player';
 import { Projectile } from '../shared/Projectile';
+import { PLAYER_RADIUS } from '../shared/config';
+import type { PlayerSnapshot } from '../shared/protocol';
 
 export class Renderer {
   private ctx: CanvasRenderingContext2D;
@@ -17,27 +19,8 @@ export class Renderer {
   }
 
   render(player: Player, dummy: Dummy, projectiles: Projectile[], arena: ArenaBounds) {
-    const ctx = this.ctx;
-    ctx.fillStyle = '#090c10';
-    ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
-
-    // 1. Bề mặt đấu trường
-    ctx.fillStyle = '#11161d';
-    ctx.fillRect(0, 0, arena.width, arena.height);
-
-    ctx.strokeStyle = '#1b222c';
-    ctx.lineWidth = 1;
-    const step = 64;
-    for (let x = 0; x <= arena.width; x += step) {
-      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, arena.height); ctx.stroke();
-    }
-    for (let y = 0; y <= arena.height; y += step) {
-      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(arena.width, y); ctx.stroke();
-    }
-
-    ctx.strokeStyle = '#30363d';
-    ctx.lineWidth = 3;
-    ctx.strokeRect(0, 0, arena.width, arena.height);
+    this.clear();
+    this.drawArena(arena);
 
     // 2. Vẽ các thực thể theo thứ tự độ cao Z
     if (player.z <= dummy.z) {
@@ -55,6 +38,60 @@ export class Renderer {
 
     // 4. HUD & Thanh kỹ năng
     this.drawHUD(player, dummy, arena);
+  }
+
+  getArenaViewport(arena: ArenaBounds) {
+    const scale = Math.min(this.canvas.width / arena.width, this.canvas.height / arena.height);
+    return {
+      scale,
+      x: (this.canvas.width - arena.width * scale) / 2,
+      y: (this.canvas.height - arena.height * scale) / 2,
+    };
+  }
+
+  renderOnline(players: PlayerSnapshot[], localId: string | undefined, arena: ArenaBounds) {
+    this.clear();
+    const ctx = this.ctx;
+    const viewport = this.getArenaViewport(arena);
+    ctx.save();
+    ctx.translate(viewport.x, viewport.y);
+    ctx.scale(viewport.scale, viewport.scale);
+    this.drawArena(arena);
+
+    for (const player of players) {
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+      ctx.beginPath();
+      ctx.arc(player.x + 6, player.y + 8, PLAYER_RADIUS * 0.9, 0, Math.PI * 2);
+      ctx.fill();
+      const color = player.id === localId ? '#58a6ff' : '#3fb950';
+      this.drawTriangle(player.x, player.y, PLAYER_RADIUS, player.facingAngle, color, true);
+    }
+    ctx.restore();
+  }
+
+  private clear() {
+    this.ctx.fillStyle = '#090c10';
+    this.ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+  }
+
+  private drawArena(arena: ArenaBounds) {
+    const ctx = this.ctx;
+    ctx.fillStyle = '#11161d';
+    ctx.fillRect(0, 0, arena.width, arena.height);
+
+    ctx.strokeStyle = '#1b222c';
+    ctx.lineWidth = 1;
+    const step = 64;
+    for (let x = 0; x <= arena.width; x += step) {
+      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, arena.height); ctx.stroke();
+    }
+    for (let y = 0; y <= arena.height; y += step) {
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(arena.width, y); ctx.stroke();
+    }
+
+    ctx.strokeStyle = '#30363d';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(0, 0, arena.width, arena.height);
   }
 
   private drawProjectile(p: Projectile) {

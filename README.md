@@ -1,0 +1,44 @@
+# GGD
+
+Nguyên mẫu game hành động 2D viết bằng TypeScript, Vite và Canvas. Chế độ online dùng một máy chủ WebSocket để mô phỏng di chuyển và đồng bộ đấu trường. Chế độ luyện tập offline giữ nguyên các cơ chế chiến đấu của nguyên mẫu.
+
+## Chạy trên máy local
+
+Yêu cầu Node.js 24 trở lên và npm. Máy chủ và bộ kiểm thử chạy trực tiếp TypeScript bằng tính năng type stripping của Node.js. [Tài liệu Node.js](https://nodejs.org/docs/latest-v24.x/api/typescript.html)
+
+```sh
+npm ci
+npm run dev
+```
+
+Mở địa chỉ Vite in ra trong terminal, mặc định là `http://localhost:5173/`. Trên Windows có thể dùng `npm.cmd` thay cho `npm` nếu PowerShell chặn script `npm.ps1`.
+
+| Lệnh | Tác dụng |
+| --- | --- |
+| `npm run dev` | Khởi động client và máy chủ trong cùng một terminal |
+| `npm run dev:client` | Chỉ chạy Vite |
+| `npm run dev:server` | Chỉ chạy máy chủ WebSocket |
+| `npm run typecheck` | Kiểm tra TypeScript của client, shared, server và test |
+| `npm test` | Chạy kiểm thử giao thức và máy chủ WebSocket |
+| `npm run build` | Typecheck toàn dự án và xuất client Vite vào `dist/` |
+| `npm run preview` | Xem bản build Vite. Chạy máy chủ WebSocket riêng để chơi online |
+
+Máy chủ mặc định lắng nghe tại `127.0.0.1:8080`. Để thay cổng, tạo file `.env.local` tại root với các giá trị tương ứng rồi khởi động lại. Vite đọc `VITE_WS_URL` khi chạy dev hoặc build.
+
+```dotenv
+WQL_SERVER_HOST=127.0.0.1
+WQL_SERVER_PORT=8081
+VITE_WS_URL=ws://127.0.0.1:8081
+```
+
+## Thử multiplayer
+
+1. Mở URL của Vite trong hai cửa sổ trình duyệt, có thể dùng hai kích thước cửa sổ khác nhau.
+2. Kiểm tra mỗi cửa sổ báo hai người chơi. Tam giác xanh dương là nhân vật của cửa sổ hiện tại. Tam giác xanh lá là người chơi còn lại.
+3. Dùng WASD hoặc phím mũi tên trong một cửa sổ và quan sát chuyển động ở cửa sổ kia. Chuột điều khiển hướng nhìn.
+4. Đóng một cửa sổ và kiểm tra cửa sổ còn lại chỉ còn một người chơi.
+5. Chọn **Luyện tập offline** hoặc thêm `?mode=offline` vào URL để thử toàn bộ điều khiển chiến đấu. Chế độ này chạy khi máy chủ WebSocket đã tắt.
+
+Online hiện hỗ trợ di chuyển và hướng nhìn. Nhảy, dash, combo, parry, hất tung, kỹ năng, đạn và dummy chỉ có trong chế độ offline. Máy chủ giữ trạng thái trong RAM và mỗi lần kết nối lại cấp một ID mới.
+
+[Kiến trúc](docs/ARCHITECTURE.md) · [Giao thức](docs/NETWORK_PROTOCOL.md) · [Tiến độ](docs/PROGRESS.md) · [Quyết định](docs/DECISIONS.md) · [Lộ trình](docs/ROADMAP.md)
