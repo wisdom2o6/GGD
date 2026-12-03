@@ -18,18 +18,24 @@ Hoàn thành chọn mục tiêu, khóa hướng, phản công cận chiến, hit
 
 ## Phase 2.3B | Combo nâng cao
 
-Chuyển các nhịp còn lại của combo đất và không chiến, reset combo, bộ đệm và điều kiện cancel lên máy chủ. Kiểm thử khi dummy chen đòn hoặc người chơi bị stagger giữa chuỗi.
+Hoàn thành ba nhịp đất, ba nhịp không chiến và hiệu ứng đập đất. Máy chủ quản lý cửa sổ combo, bộ đệm và gián đoạn khi dummy phản công. Cả sáu nhịp đều dùng được online.
 
 ## Phase 2.3C | Parry và phòng thủ
 
-Đưa parry, cửa sổ phòng thủ và phản ứng đối với đòn bị đỡ lên máy chủ. Kiểm thử tương tác với dash, nhảy và combo.
+Hoàn thành parry cận chiến từ hai điều khiển gốc, kiểm tra tiếp xúc, cooldown và phản ứng khi thành công hoặc thất bại. Đã kiểm thử hai người cùng đứng trong hitbox và độ trễ uplink mô phỏng.
 
-## Phase 2.4 | Projectile và PvP
+## Phase 2.4A | Projectile authoritative
 
-Thiết kế vòng đời projectile authoritative và kiểm tra bổ sung trước khi bật sát thương giữa người chơi.
+Hoàn thành Tam Kiếm Trận, ownership, vòng đời, va chạm XY/Z và sự kiện impact trên máy chủ. Phi kiếm chỉ gây sát thương lên dummy.
 
-## Phase 2.5 | Kiểm thử và tối ưu chiến đấu
+## Phase 2.4B | PvP authoritative
 
-Đo độ trễ, độ ổn định khi nhiều người cùng giao tranh và chi phí snapshot. Mở rộng các bài kiểm thử về input đồng thời, rời phiên và chính xác hitbox.
+Định nghĩa mục tiêu hợp lệ, quyền gây sát thương, thứ tự tiếp xúc, góc trúng và tương tác với Jump/Dash/Parry trước khi bật đánh giữa người chơi. Kiểm thử quyền owner và điều kiện kết thúc khi người chơi rời phiên hoặc gục.
 
-Tài khoản, lưu dữ liệu nhân vật và tích hợp cơ sở dữ liệu được hoãn đến Phase 3. Vật phẩm, nhiệm vụ, chat, matchmaking và triển khai production nằm ngoài Phase 2.3A.
+## Phase 2.5 | Kiểm thử chiến đấu và tối ưu mạng
+
+Đo thời gian từ lúc server bắt đầu telegraph đến lúc client vẽ, từ lúc bấm parry đến lúc server xử lý và từ lúc xử lý đến lúc client xác nhận. Đo thêm jitter, tải và chi phí snapshot. Mở rộng các bài kiểm thử về input đồng thời, rời phiên và chính xác hitbox.
+
+## Phase 3 | Xác thực và cơ sở dữ liệu
+
+Xác định tài khoản, dữ liệu nhân vật cần lưu và cách nối phiên online với danh tính bền vững. Phi kiếm và trạng thái giao tranh ngắn hạn tiếp tục nằm trong RAM.

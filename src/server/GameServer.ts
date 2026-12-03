@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { WebSocket, WebSocketServer, type RawData } from 'ws';
-import { DEFAULT_SERVER_PORT, SIMULATION_HZ, SNAPSHOT_HZ, WORLD_SIZE } from '../shared/config.ts';
+import { DEFAULT_SERVER_PORT, MAX_PLAYERS, SIMULATION_HZ, SNAPSHOT_HZ, WORLD_SIZE } from '../shared/config.ts';
 import { MAX_CLIENT_MESSAGE_BYTES, parseClientMessage, PROTOCOL_VERSION, type ServerMessage } from '../shared/protocol.ts';
-import { GameWorld, MAX_PLAYERS } from './GameWorld.ts';
+import { GameWorld } from './GameWorld.ts';
 
 interface ClientSession {
   playerId?: string;
@@ -110,7 +110,7 @@ export async function startGameServer({
       clearTimeout(session.joinTimeout);
       reply(socket, {
         version: PROTOCOL_VERSION, type: 'welcome', playerId, world: WORLD_SIZE, tickRate, snapshotRate,
-        movementAbilities: true, meleeCombat: true,
+        movementAbilities: true, meleeCombat: true, meleeParry: true, projectileCombat: true,
       });
       log(`Player joined: ${playerId}`);
       return;
@@ -175,12 +175,16 @@ export async function startGameServer({
       const events = world.drainCombatEvents();
       function encode(joinedTick: number) {
         const visible = events.filter((event) => event.tick > joinedTick);
-        const combatEvents = visible.filter((event) => event.targetId === snapshot.dummy?.id);
-        const counterattackEvents = visible.filter((event) => event.attackerId === snapshot.dummy?.id);
+        const combatEvents = visible.filter((event) => event.type === 'MELEE_HIT' && event.targetId === snapshot.dummy?.id);
+        const counterattackEvents = visible.filter((event) => event.type === 'MELEE_HIT' && event.attackerId === snapshot.dummy?.id);
+        const parryEvents = visible.filter((event) => event.type === 'PARRY_SUCCESS');
+        const projectileEvents = visible.filter((event) => event.type === 'PROJECTILE_HIT');
         return JSON.stringify({
           ...snapshot,
           combatEvents: combatEvents.length ? combatEvents : undefined,
           counterattackEvents: counterattackEvents.length ? counterattackEvents : undefined,
+          parryEvents: parryEvents.length ? parryEvents : undefined,
+          projectileEvents: projectileEvents.length ? projectileEvents : undefined,
         });
       }
       const payload = encode(-1);

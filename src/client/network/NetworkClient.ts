@@ -1,28 +1,31 @@
 import type { ArenaBounds, OnlineAction } from '../../shared/Player';
-import { INPUT_TIMEOUT_MS, WORLD_SIZE } from '../../shared/config';
+import { ACTION_BUFFER_SECONDS, INPUT_TIMEOUT_MS, MAX_PENDING_ACTIONS, WORLD_SIZE } from '../../shared/config';
 import { clamp, normalizeAngle, type Vec2 } from '../../shared/math';
 import {
   parseServerMessage,
   PROTOCOL_VERSION,
   type ClientMessage,
   type ActionRequest,
-  type CombatHit,
+  type CombatEvent,
   type DummySnapshot,
   type PlayerSnapshot,
+  type ProjectileSnapshot,
   type SnapshotMessage,
 } from '../../shared/protocol';
 import { CombatFeedback } from './CombatFeedback';
 
 export interface RenderFrame {
   players: PlayerSnapshot[];
+  projectiles: ProjectileSnapshot[];
   dummy?: DummySnapshot;
-  hits: CombatHit[];
+  events: CombatEvent[];
 }
 
 interface ReceivedSnapshot {
   message: SnapshotMessage;
   receivedAt: number;
   players: Map<string, PlayerSnapshot>;
+  projectiles: Map<number, ProjectileSnapshot>;
 }
 
 const RECONNECT_MS = 1500;
@@ -37,6 +40,8 @@ export class NetworkClient {
   private actionId = 0;
   private movementAbilities = false;
   private meleeCombat = false;
+  private meleeParry = false;
+  private projectileCombat = false;
   private actions: { request: ActionRequest; pressedAt: number; aim?: Vec2 }[] = [];
   private feedback = new CombatFeedback();
   private snapshots: ReceivedSnapshot[] = [];
@@ -77,17 +82,23 @@ export class NetworkClient {
         this.world = message.world;
         this.movementAbilities = message.movementAbilities === true;
         this.meleeCombat = message.meleeCombat === true;
+        this.meleeParry = message.meleeParry === true;
+        this.projectileCombat = message.projectileCombat === true;
         this.interpolationDelay = 2000 / message.snapshotRate;
         this.report('Đã kết nối · Đang chờ trạng thái đấu trường…');
       } else if (message.type === 'snapshot' && this.playerId) {
         const latest = this.snapshots.at(-1);
         if (latest && message.tick <= latest.message.tick) return;
-        const events = [...(message.combatEvents ?? []), ...(message.counterattackEvents ?? [])];
+        const events = [
+          ...(message.combatEvents ?? []), ...(message.counterattackEvents ?? []),
+          ...(message.parryEvents ?? []), ...(message.projectileEvents ?? []),
+        ];
         if (events.length) this.feedback.receive(events.sort((a, b) => a.id - b.id), message.tick);
         this.snapshots.push({
           message,
           receivedAt: performance.now(),
           players: new Map(message.players.map((player) => [player.id, player])),
+          projectiles: new Map(message.projectiles?.map((shot) => [shot.id, shot])),
         });
         if (this.snapshots.length > 8) this.snapshots.shift();
         this.report(`Đã kết nối · ${message.players.length} người chơi`);
@@ -105,6 +116,8 @@ export class NetworkClient {
       this.actionId = 0;
       this.movementAbilities = false;
       this.meleeCombat = false;
+      this.meleeParry = false;
+      this.projectileCombat = false;
       this.actions = [];
       this.feedback.reset();
       this.report(detail ? `Mất kết nối (${detail}) · Đang thử lại…` : 'Mất kết nối · Đang thử lại…');
@@ -113,14 +126,20 @@ export class NetworkClient {
   }
 
   queueAction(type: OnlineAction, aim?: Vec2) {
-    if (!this.playerId || !(type === 'ATTACK' ? this.meleeCombat : this.movementAbilities)) return;
+    const supported = type === 'SKILL_2' ? this.projectileCombat :
+      type === 'PARRY' ? this.meleeParry : type === 'ATTACK' ? this.meleeCombat : this.movementAbilities;
+    if (!this.playerId || !supported) return;
+    if (this.actions.length === MAX_PENDING_ACTIONS) this.actions.shift();
     this.actions.push({ request: { id: this.actionId++, type }, pressedAt: performance.now(), aim });
   }
 
   sendInput(move: Vec2, aim: Vec2) {
     if (!this.playerId) return;
     const now = performance.now();
-    while (this.actions.length && now - this.actions[0].pressedAt > INPUT_TIMEOUT_MS) {
+    while (this.actions.length) {
+      const { request, pressedAt } = this.actions[0];
+      const age = now - pressedAt;
+      if (request.type === 'JUMP' || request.type === 'DASH' ? age <= INPUT_TIMEOUT_MS : age < ACTION_BUFFER_SECONDS * 1000) break;
       this.actions.shift();
     }
     const pending = this.actions[0];
@@ -142,7 +161,7 @@ export class NetworkClient {
 
   getRenderFrame(now: number): RenderFrame {
     const latest = this.snapshots.at(-1);
-    if (!latest) return { players: [], hits: [] };
+    if (!latest) return { players: [], projectiles: [], events: [] };
     const target = now - this.interpolationDelay;
     const nextIndex = this.snapshots.findIndex((snapshot) => snapshot.receivedAt > target);
     const next = this.snapshots[nextIndex] ?? latest;
@@ -165,20 +184,34 @@ export class NetworkClient {
         x: from.x + (to.x - from.x) * alpha,
         y: from.y + (to.y - from.y) * alpha,
         z: fromZ > 0 ? fromZ + (toZ - fromZ) * alpha : 0,
-        facingAngle: from.attack ? from.facingAngle :
+        facingAngle: from.attack || from.parry || from.casting ? from.facingAngle :
           normalizeAngle(from.facingAngle + normalizeAngle(to.facingAngle - from.facingAngle) * alpha),
       };
     });
     const from = previous.message.dummy;
     const to = next.message.dummy;
+    const fromSlam = from?.groundSlam ?? 0;
+    const toSlam = to?.groundSlam ?? 0;
     const dummy = from && to && from.state !== 'DEFEATED' ? {
       ...from,
       x: from.x + (to.x - from.x) * alpha,
       y: from.y + (to.y - from.y) * alpha,
       z: from.z > 0 ? from.z + (to.z - from.z) * alpha : 0,
+      groundSlam: fromSlam + Math.min(0, toSlam - fromSlam) * alpha,
       facingAngle: from.attack ? from.facingAngle :
         normalizeAngle((from.facingAngle ?? Math.PI) + normalizeAngle((to.facingAngle ?? Math.PI) - (from.facingAngle ?? Math.PI)) * alpha),
     } : from;
-    return { players, dummy, hits: this.feedback.takeThrough(previous.message.tick) };
+    // Use the same delayed tick for creation, removal and impact feedback.
+    const projectiles = Array.from(previous.projectiles.values(), (shot) => {
+      const following = next.projectiles.get(shot.id);
+      if (!following) return shot;
+      return {
+        ...shot,
+        x: shot.x + (following.x - shot.x) * alpha,
+        y: shot.y + (following.y - shot.y) * alpha,
+        life: shot.life + (following.life - shot.life) * alpha,
+      };
+    });
+    return { players, projectiles, dummy, events: this.feedback.takeThrough(previous.message.tick) };
   }
 }

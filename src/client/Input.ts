@@ -10,6 +10,8 @@ export class Input {
     window.addEventListener('keydown', (e) => {
       const spaceWasDown = this.keys.has('Space');
       const shiftWasDown = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+      const parryWasDown = this.keys.has('KeyE');
+      const volleyWasDown = this.keys.has('Digit2');
       this.keys.add(e.code);
       const action = e.code === 'Space' ? 'JUMP' : e.code === 'ShiftLeft' || e.code === 'ShiftRight' ? 'DASH' : null;
       if (action) {
@@ -19,10 +21,16 @@ export class Input {
           if (!e.repeat && !wasDown) onOnlineAction(action);
         }
       }
-      if (e.code === 'KeyE') this.queuedAction = 'PARRY';
+      if (e.code === 'KeyE') {
+        if (!onOnlineAction) this.queuedAction = 'PARRY';
+        else if (!e.repeat && !parryWasDown) onOnlineAction('PARRY', this.mousePos);
+      }
       if (e.code === 'KeyQ') this.queuedAction = 'LAUNCHER';
       if (e.code === 'Digit1') this.queuedAction = 'SKILL_1';
-      if (e.code === 'Digit2') this.queuedAction = 'SKILL_2';
+      if (e.code === 'Digit2') {
+        if (!onOnlineAction) this.queuedAction = 'SKILL_2';
+        else if (!e.repeat && !volleyWasDown) onOnlineAction('SKILL_2', this.mousePos);
+      }
     });
 
     window.addEventListener('keyup', (e) => {
@@ -48,15 +56,15 @@ export class Input {
     canvas.addEventListener('mousemove', updatePointer);
 
     canvas.addEventListener('mousedown', (e) => {
-      if (e.button === 0) {
+      if (e.button === 0 || e.button === 2) {
+        const action = e.button === 0 ? 'ATTACK' : 'PARRY';
         if (onOnlineAction) {
           updatePointer(e);
-          onOnlineAction('ATTACK', this.mousePos);
+          onOnlineAction(action, this.mousePos);
         } else {
-          this.queuedAction = 'ATTACK';
+          this.queuedAction = action;
         }
       }
-      if (e.button === 2) this.queuedAction = 'PARRY';
     });
 
     canvas.addEventListener('contextmenu', (e) => e.preventDefault());

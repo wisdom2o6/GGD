@@ -12,15 +12,15 @@ Mỗi WebSocket text message chứa một JSON object với `version: 1` và `ty
 
 `seq` và `nonce` là số nguyên an toàn không âm. `move.x` và `move.y` là số hữu hạn trong khoảng `[-1, 1]`. Máy chủ chuẩn hóa độ dài hướng đi. Hai thành phần `aim` là số hữu hạn trong khoảng `[0, 1]`. Cả hai vector chỉ có hai trường `x` và `y`.
 
-`input` có thể kèm một yêu cầu nhảy, dash hoặc đánh thường.
+`input` có thể kèm một yêu cầu nhảy, dash, đánh thường, parry hoặc Tam Kiếm Trận.
 
 ```json
 {"version":1,"type":"input","seq":1,"move":{"x":0,"y":0},"aim":{"x":0.65,"y":0.5},"action":{"id":0,"type":"ATTACK"}}
 ```
 
-`action` có đúng hai trường. `id` là số nguyên an toàn không âm, tăng dần trong phiên và dùng chung cho `JUMP`, `DASH` và `ATTACK`. Trình duyệt tạo yêu cầu khi nhấn phím lần đầu hoặc bấm chuột trái, giữ yêu cầu chưa gửi trong hàng đợi và bỏ yêu cầu quá 500 ms hoặc khi ngắt kết nối. Hướng ngắm của cú đánh lấy từ gói chứa `ATTACK` và được khóa khi bắt đầu startup. Client không gửi ID mục tiêu, xác nhận hit, phạm vi hoặc sát thương.
+`action` có đúng hai trường. `id` là số nguyên an toàn không âm, tăng dần trong phiên và dùng chung cho `JUMP`, `DASH`, `ATTACK`, `PARRY` và `SKILL_2`. E và chuột phải tạo lệnh `{"id":2,"type":"PARRY"}` một lần mỗi lần nhấn. Phím 2 tạo lệnh `{"id":3,"type":"SKILL_2"}`. Hướng ngắm lấy từ gói chứa action. Máy chủ từ chối trường do client gửi như vị trí phóng, ID phi kiếm, owner, tốc độ, sát thương, hồi chiêu hoặc xác nhận hit.
 
-Máy chủ bỏ gói có `seq` trùng hoặc cũ. Gói hợp lệ vẫn cập nhật hướng đi/ngắm nếu `action.id` đã dùng hoặc cũ hơn. Yêu cầu mới được lấy theo thứ tự, tối đa một yêu cầu mỗi tick, sau đó có thể chờ trong bộ đệm thao tác 0,15 giây. Một yêu cầu mới thay thế thao tác chưa thực hiện trong bộ đệm theo hành vi của nguyên mẫu. Gói di chuyển tiếp theo giữ yêu cầu đang chờ. Yêu cầu quá 500 ms kể từ khi máy chủ nhận sẽ hết hạn. Sau 500 ms thiếu input mới, hướng đi về 0 và vận tốc tự do giảm theo ma sát. Cú nhảy hoặc dash đã bắt đầu tiếp tục theo mô phỏng. Các trường ngoài schema như tốc độ dash, độ cao nhảy, HP hoặc sát thương bị từ chối.
+Máy chủ bỏ gói có `seq` trùng hoặc cũ. Gói hợp lệ vẫn cập nhật hướng đi/ngắm nếu `action.id` đã dùng hoặc cũ hơn. Hàng đợi mạng ở hai đầu giữ tối đa 120 yêu cầu và loại mục cũ nhất nếu đầy. Máy chủ chuyển tối đa một yêu cầu còn hạn mỗi tick vào bộ đệm gameplay 0,15 giây theo thứ tự nhận. Gói chỉ có di chuyển giữ thao tác đang chờ. Nếu một thao tác chưa thể chạy, thao tác mới khi vào bộ đệm sẽ thay thế thao tác đó theo quy tắc của nguyên mẫu. `ATTACK`, `PARRY` và `SKILL_2` hết hạn sau 150 ms tính từ lúc máy chủ nhận. Jump/dash giữ hạn chờ 500 ms của tầng mạng. Trình duyệt loại yêu cầu chưa gửi quá hạn và xóa hàng đợi khi ngắt kết nối. Sau 500 ms thiếu input mới, hướng đi về 0 và vận tốc tự do giảm theo ma sát.
 
 ## Máy chủ → client
 
@@ -33,17 +33,33 @@ Máy chủ bỏ gói có `seq` trùng hoặc cũ. Gói hợp lệ vẫn cập nh
 
 Snapshot chứa toàn bộ người chơi đang tham gia. Trường `state` giữ cặp giá trị `IDLE` và `MOVE`; dash được biểu diễn bằng `state: "MOVE"` và `dashing: true`. `z` là độ cao hữu hạn không âm, với 0 là mặt đất. `lastProcessedSeq` là sequence hướng đi/ngắm gần nhất đã dùng và bằng `-1` khi chưa xử lý input. Giá trị này có thể tăng trong khi một yêu cầu nhảy/dash đang chờ hoặc bị bỏ qua vì điều kiện gameplay. `facingAngle` tính bằng radian.
 
-`players[]` có thêm `hp`, `maxHp` và `attack` khi đang đánh. `attack.phase` là `ATTACK_STARTUP`, `ATTACK_ACTIVE` hoặc `ATTACK_RECOVERY`; `air` xác định cấu hình nhịp chém. `dummy` chứa UUID, vị trí, Z, HP và trạng thái `IDLE`, `AIRBORNE`, `STAGGER` hoặc `DEFEATED`. HP bằng 0 khi dummy gục. Snapshot đầu tiên của phiên mới đã chứa trạng thái hiện tại.
+`players[]` có thêm `hp`, `maxHp` và `attack` khi đang đánh. `attack.phase` là `ATTACK_STARTUP`, `ATTACK_ACTIVE` hoặc `ATTACK_RECOVERY`. `air` là biến thể đã khóa lúc bắt đầu và `stage` là số nhịp nguyên từ 1 đến 3. Ví dụ `{"phase":"ATTACK_ACTIVE","air":true,"stage":3}` là nhịp chém đập xuống. Client hiện tại đọc snapshot cũ thiếu `stage` như nhịp 1. Client cũ vẫn đọc được snapshot và giữ cách vẽ nhịp đầu. `dummy` chứa UUID, vị trí, Z, HP và trạng thái `IDLE`, `AIRBORNE`, `STAGGER` hoặc `DEFEATED`. HP bằng 0 khi dummy gục. Snapshot đầu tiên của phiên mới đã chứa trạng thái hiện tại, kể cả nhịp combo đang vung của người khác.
 
-`combatEvents` chứa các cú trúng kể từ lần phát snapshot trước. `id` tăng dần trong vòng đời máy chủ, `tick` là tick xảy ra hit, `x` và `y` là vị trí dummy tại thời điểm trúng, còn `damage` là HP thực tế bị trừ. Máy chủ rút sự kiện khỏi hàng đợi khi phát snapshot và chỉ gửi sự kiện mới hơn tick join của từng phiên. Client giữ mốc ID cuối để bỏ trùng và hiển thị hiệu ứng khi đến snapshot chứa sự kiện. Hàng đợi chờ ở cả hai phía giới hạn 128 sự kiện. Client xóa hàng đợi cùng mốc ID khi mất kết nối. HP luôn đọc từ snapshot.
+`combatEvents` chứa các cú trúng kể từ lần phát snapshot trước. `id` tăng dần trong vòng đời máy chủ, `tick` là tick xảy ra hit, `x` và `y` là vị trí dummy tại thời điểm trúng, còn `damage` là HP thực tế bị trừ. Các nhịp combo tiếp tục dùng cùng định dạng, mỗi sự kiện có ID riêng. Máy chủ rút sự kiện khỏi hàng đợi khi phát snapshot và chỉ gửi sự kiện mới hơn tick join của từng phiên. Client giữ mốc ID cuối để bỏ trùng và hiển thị hiệu ứng khi đến snapshot chứa sự kiện. Hàng đợi chờ ở cả hai phía giới hạn 128 sự kiện. Client xóa hàng đợi cùng mốc ID khi mất kết nối. HP luôn đọc từ snapshot.
 
 Phiên bản vẫn là 1. Client hiện tại gửi `JUMP` hoặc `DASH` khi `welcome` có `movementAbilities: true`, và gửi `ATTACK` khi có `meleeCombat: true`. Snapshot cũ dùng mặc định `z = 0`, `dashing = false` và thiếu dummy, HP, trạng thái chém cùng hiệu ứng trúng. Client Phase 1 và 2.1 tiếp tục đọc các trường đã biết từ máy chủ Phase 2.2.
 
-## Phản công và trạng thái gục
+## Phản công, parry và trạng thái gục
 
-- `dummy.facingAngle` là hướng nhìn theo radian. `dummy.attack` chứa `phase` và `targetId` nếu người đã khóa vẫn hợp lệ. Khi socket của mục tiêu đóng, server bỏ `targetId` và giữ hướng cuối cùng. Trường `dummy.state` vẫn là `IDLE` trong startup, active và recovery để client v1 cũ đọc được snapshot.
+- `dummy.facingAngle` là hướng nhìn theo radian. `dummy.attack` chứa `phase` và `targetId` nếu người đã khóa vẫn hợp lệ. Khi socket của mục tiêu đóng, server bỏ `targetId` và giữ hướng cuối cùng. Trường `dummy.state` vẫn là `IDLE` trong startup, active và recovery để client v1 cũ đọc được snapshot. `dummy.groundSlam` tùy chọn là số giây còn lại của vòng sóng, lớn hơn 0 và tối đa 0,35.
 - `players[].reaction` tùy chọn, nhận `STAGGER` hoặc `DEFEATED`. HP về 0 trong lúc gục; snapshot sau hồi phục chứa HP tối đa và vị trí spawn. Client không gửi phản ứng, HP hoặc kết quả né đòn.
 - Snapshot chứa `counterattackEvents` cho đòn từ dummy sang player, dùng cùng định dạng `MELEE_HIT`, trong đó `attackerId` là ID dummy, `targetId` là ID player, và `x`, `y` là điểm player trúng đòn. `combatEvents` tiếp tục mang đòn từ player sang dummy. Hai mảng dùng chung bộ đếm ID, tổng giới hạn 128 sự kiện và bộ lọc tick join. Client mới hợp nhất theo ID trước khi bỏ trùng và hiển thị cùng mốc HP. Client Phase 2.2 bỏ qua các trường mới và vẫn nhận HP cùng hit từ player lên dummy.
+- `welcome.meleeParry: true` báo hỗ trợ gửi `PARRY`. Snapshot có `players[].parry` bằng `PARRY_ACTIVE` hoặc `PARRY_RECOVERY` khi có pha tương ứng. Cooldown là trạng thái nội bộ của máy chủ. Các trường đều tùy chọn để client v1 cũ tiếp tục hoạt động.
+- `parryEvents` chứa sự kiện `PARRY_SUCCESS` với cùng bộ đếm ID và giới hạn 128 sự kiện chung với hai mảng hit. `attackerId` là dummy, `targetId` là người đỡ, và `x`, `y` là vị trí dummy lúc bị đỡ. Một tiếp xúc thành công chỉ có sự kiện này. Client hợp nhất theo ID, bỏ trùng và vẽ theo tick snapshot. Hàng đợi bị xóa khi mất kết nối. Người vào muộn và kết nối lại chỉ nhận sự kiện mới hơn tick join của phiên đó. HP luôn đến từ snapshot.
+
+```json
+{"type":"PARRY_SUCCESS","id":2,"tick":210,"attackerId":"d1","targetId":"p1","x":829,"y":360}
+```
+
+## Phi kiếm
+
+- `welcome.projectileCombat: true` cho phép client gửi `SKILL_2`. `players[].casting: true` báo pha thi triển kể cả đoạn thu chiêu. Client v1 cũ bỏ qua các trường mới. Máy chủ v1 cũ không bật khả năng này nên client mới không gửi lệnh kỹ năng.
+- `projectiles` là danh sách sống tại tick snapshot, tối đa 384 mục. `id` là số nguyên không trùng trong vòng đời máy chủ, `ownerId` là UUID của player còn trong roster, `x/y/z` là vị trí, `angle` là góc radian và `life` là số giây còn lại lớn hơn 0 và tối đa 0,85. Client vào giữa trận chỉ nhận kiếm còn bay. Thông số vật lý do máy chủ chọn, và client dùng dữ liệu snapshot cùng cấu hình gốc để dựng vệt sáng.
+- `projectileEvents` chứa `PROJECTILE_HIT`, cùng bộ đếm ID, lọc tick join và trần 128 sự kiện tổng cộng với melee, counterattack và parry. `projectileId` có thể không còn trong danh sách kiếm sống vì phi kiếm bị hủy khi trúng. `attackerId` là owner, `targetId` là dummy, `damage` là HP thực tế mất và `x/y/z` là tọa độ va chạm. Phi kiếm sinh rồi trúng giữa hai lần phát vẫn có sự kiện. Client hợp nhất theo ID và vẽ cùng tick chứa HP mới.
+
+```json
+{"projectiles":[{"id":3,"ownerId":"p1","x":490,"y":300,"z":0,"angle":0,"life":0.61}],"projectileEvents":[{"type":"PROJECTILE_HIT","id":9,"tick":216,"projectileId":2,"attackerId":"p1","targetId":"d1","damage":14,"x":798,"y":360,"z":0}]}
+```
 
 ```json
 {"version":1,"type":"snapshot","tick":182,"serverTime":1796256000000,"players":[{"id":"p1","x":757,"y":360,"facingAngle":0,"state":"MOVE","z":0,"dashing":false,"hp":80,"maxHp":100,"reaction":"STAGGER","lastProcessedSeq":7}],"dummy":{"id":"d1","x":829,"y":360,"z":0,"hp":100,"maxHp":100,"state":"IDLE","facingAngle":3.141592653589793,"attack":{"phase":"ATTACK_ACTIVE","targetId":"p1"}},"counterattackEvents":[{"type":"MELEE_HIT","id":1,"tick":181,"attackerId":"d1","targetId":"p1","damage":20,"x":762,"y":360}]}

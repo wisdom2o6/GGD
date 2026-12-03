@@ -162,7 +162,7 @@ test('input schema rejects invalid values and extra fields', () => {
     { ...movement(0, 1), move: { x: 1, y: 0, z: 1 } },
     { version, type: 'ping', nonce: -1 },
     ...[
-      null, [], { id: 0, type: 'PARRY' }, { id: 0, type: 'DASH', speed: 999 },
+      null, [], { id: 0, type: 'SKILL_1' }, { id: 0, type: 'DASH', speed: 999 },
       { id: 0, type: 'JUMP', height: 99 }, { id: -1, type: 'JUMP' },
       { id: 0.5, type: 'DASH' }, { id: '0', type: 'DASH' }, { type: 'JUMP' },
     ].map((action) => ({ ...movement(0, 0), action })),
@@ -223,6 +223,17 @@ test('legacy welcome and snapshots still parse without ability fields', () => {
   assert.equal(parseServerMessage(JSON.stringify({ ...snapshot, players: [{ ...player, dashing: 'true' }] })), undefined);
 });
 
+test('combo snapshot stages are optional for old servers and validate against the authoritative lists', () => {
+  const player = { id: 'a', state: 'MOVE', x: 22, y: 22, facingAngle: 0, lastProcessedSeq: 1 };
+  const message = { version, type: 'snapshot', tick: 1, serverTime: 1 };
+  const check = (attack: unknown) => parseServerMessage(JSON.stringify({ ...message, players: [{ ...player, attack }] }));
+  const legacy = { phase: 'ATTACK_ACTIVE', air: true };
+  assert.ok(check(legacy));
+  assert.ok(check({ ...legacy, stage: 3 }));
+  assert.ok(check({ ...legacy, air: false, stage: 2 }));
+  for (const stage of [0, 4, -1, 1.5, '3', null]) assert.equal(check({ ...legacy, stage }), undefined);
+});
+
 test('snapshot validation rejects malformed health and off-timeline combat events', () => {
   const dummy = { id: 'd', x: 832, y: 360, z: 0, hp: 85, maxHp: 100, state: 'IDLE' };
   const hit = { id: 0, tick: 5, type: 'MELEE_HIT', attackerId: 'a', targetId: 'd', damage: 15, x: 832, y: 360 };
@@ -231,6 +242,8 @@ test('snapshot validation rejects malformed health and off-timeline combat event
   for (const malformed of [
     { ...valid, dummy: { ...dummy, hp: -1 } },
     { ...valid, dummy: { ...dummy, state: 'DEFEATED' } },
+    { ...valid, dummy: { ...dummy, groundSlam: 0.36 } },
+    { ...valid, dummy: { ...dummy, groundSlam: 0.1, hp: 0, state: 'DEFEATED' } },
     { ...valid, combatEvents: [{ ...hit, targetId: 'player' }] },
     { ...valid, combatEvents: [{ ...hit, tick: 7 }] },
     { ...valid, combatEvents: [{ ...hit, damage: 0 }] },
@@ -379,4 +392,207 @@ test('two clients see the same dummy target, player HP and counterattack event; 
   const current = await replacement.wait('snapshot');
   assert.equal(current.players.find((p) => p.id === newId)?.hp, 100);
   assert.equal(current.counterattackEvents, undefined);
+});
+
+test('live clients share different combo stages on the same tick; late join and reconnect see current state', { timeout: 15000 }, async (t) => {
+  const server = await startGameServer({ port: 0, log: () => {} });
+  t.after(() => server.close());
+  const first = connect(server.port);
+  const second = connect(server.port);
+  await Promise.all([first.opened, second.opened]);
+  first.send(join);
+  second.send(join);
+  const a = (await first.wait('welcome')).playerId;
+  const b = (await second.wait('welcome')).playerId;
+  const attack = (seq: number): ClientMessage => ({
+    version, type: 'input', seq, move: { x: 0, y: 0 }, aim, action: { id: seq, type: 'ATTACK' },
+  });
+  await second.wait('snapshot', (frame) => frame.players.length === 2);
+  first.send(attack(0));
+  const startup = await second.wait('snapshot', (frame) => frame.players.some((p) => p.id === a && p.attack?.stage === 1));
+  const idle = await first.wait('snapshot', (frame) => frame.tick > startup.tick &&
+    frame.players.some((p) => p.id === a && p.attack === undefined));
+  first.send(attack(1));
+  second.send(attack(0));
+  const combined = await second.wait('snapshot', (frame) => frame.tick > idle.tick &&
+    frame.players.some((p) => p.id === a && p.attack?.stage === 2) &&
+    frame.players.some((p) => p.id === b && p.attack?.stage === 1));
+  assert.deepEqual(await first.wait('snapshot', (frame) => frame.tick === combined.tick), combined);
+  assert.equal(combined.dummy?.hp, 100);
+  assert.ok(combined.players.every((p) => p.hp === 100));
+
+  const late = connect(server.port);
+  await late.opened;
+  late.send(join);
+  const joined = await late.wait('snapshot', (frame) => frame.players.length === 3);
+  assert.equal(joined.players.find((p) => p.id === a)?.attack?.stage, 2);
+  assert.equal(joined.combatEvents, undefined);
+  assert.equal(joined.counterattackEvents, undefined);
+
+  const closed = once(first.socket, 'close');
+  first.socket.close();
+  await closed;
+  await second.wait('snapshot', (frame) => frame.tick > joined.tick && !frame.players.some((p) => p.id === a));
+  const replacement = connect(server.port);
+  await replacement.opened;
+  replacement.send(join);
+  const id = (await replacement.wait('welcome')).playerId;
+  assert.notEqual(id, a);
+  const initial = await replacement.wait('snapshot', (frame) => frame.players.some((p) => p.id === id));
+  assert.equal(initial.players.find((p) => p.id === id)?.attack, undefined);
+  assert.equal(initial.combatEvents, undefined);
+  replacement.send(attack(0));
+  await second.wait('snapshot', (frame) => frame.players.some((p) => p.id === id && p.attack?.stage === 1));
+});
+
+test('live clients share a successful parry and unchanged HP without replaying the result on join or reconnect', { timeout: 15000 }, async (t) => {
+  const server = await startGameServer({ port: 0, log: () => {} });
+  t.after(() => server.close());
+  const first = connect(server.port);
+  const second = connect(server.port);
+  await Promise.all([first.opened, second.opened]);
+  first.send(join);
+  second.send(join);
+  const a = await first.wait('welcome');
+  await second.wait('welcome');
+  assert.equal(a.meleeParry, true);
+  const initial = await second.wait('snapshot', (frame) => frame.players.length === 2);
+  const dummy = initial.dummy!;
+  const { x, y } = initial.players.find((player) => player.id === a.playerId)!;
+  const dx = dummy.x - 66 - x;
+  const dy = dummy.y - y;
+  const distance = Math.hypot(dx, dy);
+  let seq = 0;
+  const repeat = setInterval(() => first.send(movement(seq++, dx / distance, dy / distance)), 33);
+  try {
+    await second.wait('snapshot', (frame) => frame.players.some((p) => p.id === a.playerId && p.x >= dummy.x - 91));
+  } finally {
+    clearInterval(repeat);
+  }
+  first.send(movement(seq++, 0));
+  const startup = await second.wait('snapshot', (frame) => frame.dummy?.attack?.phase === 'ATTACK_STARTUP');
+  assert.equal(startup.dummy?.attack?.targetId, a.playerId);
+  await second.wait('snapshot', (frame) => frame.tick >= startup.tick + 20 && frame.dummy?.attack?.phase === 'ATTACK_STARTUP');
+  function parry(seq: number, id: number): ClientMessage {
+    return { version, type: 'input', seq, move: { x: 0, y: 0 }, aim, action: { id, type: 'PARRY' } };
+  }
+  first.send(parry(seq++, 0));
+  const result = await second.wait('snapshot', (frame) => frame.parryEvents?.length === 1);
+  assert.deepEqual(await first.wait('snapshot', (frame) => frame.tick === result.tick), result);
+  assert.equal(result.parryEvents?.[0].type, 'PARRY_SUCCESS');
+  assert.equal(result.parryEvents?.[0].targetId, a.playerId);
+  assert.equal(result.parryEvents?.[0].attackerId, dummy.id);
+  assert.equal(result.counterattackEvents, undefined);
+  assert.equal(result.dummy?.state, 'STAGGER');
+  assert.ok(result.players.every((p) => p.hp === 100));
+  first.send(parry(seq++, 1));
+  await second.wait('snapshot', (frame) => frame.tick > result.tick &&
+    frame.players.some((p) => p.id === a.playerId && p.parry === 'PARRY_ACTIVE'));
+
+  const late = connect(server.port);
+  await late.opened;
+  late.send(join);
+  const joined = await late.wait('snapshot', (frame) => frame.players.length === 3);
+  assert.equal(joined.parryEvents, undefined);
+  const closed = once(first.socket, 'close');
+  first.socket.close();
+  await closed;
+  await second.wait('snapshot', (frame) => frame.tick > joined.tick && !frame.players.some((p) => p.id === a.playerId));
+
+  const replacement = connect(server.port);
+  await replacement.opened;
+  replacement.send(join);
+  const id = (await replacement.wait('welcome')).playerId;
+  assert.notEqual(id, a.playerId);
+  const initialState = await replacement.wait('snapshot');
+  assert.equal(initialState.parryEvents, undefined);
+  assert.equal(initialState.players.find((p) => p.id === id)?.parry, undefined);
+  replacement.send(parry(0, 0));
+  await second.wait('snapshot', (frame) => frame.players.some((p) => p.id === id && p.parry === 'PARRY_ACTIVE'));
+});
+
+test('two live clients see owned volleys, the same impacts and HP, with late join and disconnect cleanup', { timeout: 12000 }, async (t) => {
+  const server = await startGameServer({ port: 0, log: () => {} });
+  t.after(() => server.close());
+  const first = connect(server.port);
+  const second = connect(server.port);
+  await Promise.all([first.opened, second.opened]);
+  first.send(join);
+  second.send(join);
+  const [a, b] = await Promise.all([first.wait('welcome'), second.wait('welcome')]);
+  assert.equal(a.projectileCombat, true);
+  const ready = await second.wait('snapshot', (frame) => frame.players.length === 2);
+  const dummy = ready.dummy!;
+  const cast: ClientMessage = {
+    version, type: 'input', seq: 0, move: { x: 0, y: 0 },
+    aim: { x: dummy.x / WORLD_SIZE.width, y: dummy.y / WORLD_SIZE.height },
+    action: { id: 0, type: 'SKILL_2' },
+  };
+  first.send(cast);
+  second.send(cast);
+  const flying = await second.wait('snapshot', (frame) => frame.projectiles?.length === 6);
+  const ids = flying.projectiles!.map((shot) => shot.id);
+  assert.equal(new Set(ids).size, 6);
+  assert.equal(flying.projectiles!.filter((shot) => shot.ownerId === a.playerId).length, 3);
+  assert.equal(flying.projectiles!.filter((shot) => shot.ownerId === b.playerId).length, 3);
+  assert.deepEqual(await first.wait('snapshot', (frame) => frame.tick === flying.tick), flying);
+
+  const late = connect(server.port);
+  await late.opened;
+  late.send(join);
+  const joined = await late.wait('snapshot');
+  assert.ok(joined.projectiles!.some((shot) => ids.includes(shot.id)));
+  assert.equal(joined.projectileEvents, undefined);
+  const impact = await second.wait('snapshot', (frame) => frame.projectileEvents?.some((event) => event.attackerId === b.playerId) === true);
+  assert.deepEqual(await first.wait('snapshot', (frame) => frame.tick === impact.tick), impact);
+  assert.equal(impact.projectileEvents![0].targetId, dummy.id);
+  assert.equal(impact.projectileEvents![0].damage, 14);
+  assert.equal(impact.dummy?.hp, 100 - impact.projectileEvents!.reduce((sum, event) => sum + event.damage, 0));
+  assert.ok(impact.players.every((p) => p.hp === 100));
+  assert.ok(impact.projectiles!.some((shot) => shot.ownerId === a.playerId));
+
+  const closed = once(first.socket, 'close');
+  first.socket.close();
+  await closed;
+  const cleanup = await second.wait('snapshot', (frame) => frame.tick > impact.tick && !frame.players.some((p) => p.id === a.playerId));
+  assert.ok(cleanup.projectiles!.every((shot) => shot.ownerId !== a.playerId));
+  const replacement = connect(server.port);
+  await replacement.opened;
+  replacement.send(join);
+  const rejoined = await replacement.wait('snapshot');
+  assert.equal(rejoined.projectileEvents, undefined);
+  assert.ok(rejoined.projectiles!.every((shot) => shot.ownerId !== a.playerId));
+  await second.wait('snapshot', (frame) => frame.tick > cleanup.tick && frame.projectiles?.length === 0);
+});
+
+test('point-blank volley impact survives a snapshot interval that never contains an active projectile', { timeout: 12000 }, async (t) => {
+  const server = await startGameServer({ port: 0, snapshotRate: 10, log: () => {} });
+  t.after(() => server.close());
+  const first = connect(server.port);
+  const observer = connect(server.port);
+  await Promise.all([first.opened, observer.opened]);
+  first.send(join);
+  observer.send(join);
+  const a = await first.wait('welcome');
+  await observer.wait('welcome');
+  const start = await observer.wait('snapshot', (frame) => frame.players.length === 2);
+  const target = start.dummy!;
+  const actor = start.players.find((p) => p.id === a.playerId)!;
+  const dx = target.x - 55 - actor.x;
+  const dy = target.y - actor.y;
+  const distance = Math.hypot(dx, dy);
+  const aim = { x: target.x / WORLD_SIZE.width, y: target.y / WORLD_SIZE.height };
+  let seq = 0;
+  const timer = setInterval(() => first.send(movement(seq++, dx / distance, dy / distance)), 33);
+  try {
+    await observer.wait('snapshot', (frame) => frame.players.some((p) => p.id === a.playerId && p.x >= target.x - 68));
+  } finally {
+    clearInterval(timer);
+  }
+  first.send({ version, type: 'input', seq, move: { x: 0, y: 0 }, aim, action: { id: 0, type: 'SKILL_2' } });
+  const impact = await observer.wait('snapshot', (frame) => frame.projectileEvents?.length === 3);
+  assert.equal(impact.dummy?.hp, 58);
+  assert.equal(impact.projectiles?.length, 0);
+  assert.deepEqual(await first.wait('snapshot', (frame) => frame.tick === impact.tick), impact);
+  assert.ok(observer.messages.every((message) => message.type !== 'snapshot' || message.projectiles?.length === 0));
 });

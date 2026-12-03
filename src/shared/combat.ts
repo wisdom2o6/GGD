@@ -12,6 +12,7 @@ export interface AttackFrameData {
 
 export const GRAVITY = 1350;
 export const MAX_Z_VISUAL = 260;
+export const DUMMY_GROUND_SLAM_SECONDS = 0.35;
 export type AttackPhase = 'ATTACK_STARTUP' | 'ATTACK_ACTIVE' | 'ATTACK_RECOVERY';
 
 export function isAttackPhase(value: unknown): value is AttackPhase {
@@ -99,6 +100,12 @@ export const LAUNCHER_ATTACK: AttackFrameData = {
   launchVz: 560,
 };
 
+export const PROJECTILE_CONFIG = {
+  radius: 10,
+  lifetime: 0.85,
+  trailLength: 6,
+};
+
 export const SKILL_CONFIG = {
   pierceDash: {
     speed: 1200,
@@ -136,6 +143,12 @@ export const PARRY_CONFIG = {
   cooldown: 0.45,
   staggerInflicted: 0.85,
 };
+
+export type ParryPhase = 'PARRY_ACTIVE' | 'PARRY_RECOVERY';
+
+export function isParryPhase(value: unknown): value is ParryPhase {
+  return value === 'PARRY_ACTIVE' || value === 'PARRY_RECOVERY';
+}
 
 export const JUMP_CONFIG = {
   velocity: 540,        // Lực bật nhảy theo trục Z

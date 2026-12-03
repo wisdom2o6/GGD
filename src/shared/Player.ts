@@ -8,6 +8,7 @@ import {
   JUMP_CONFIG,
   LAUNCHER_ATTACK,
   PARRY_CONFIG,
+  type ParryPhase,
   SKILL_CONFIG,
 } from './combat.ts';
 import { ACTION_BUFFER_SECONDS, PLAYER_RADIUS } from './config.ts';
@@ -44,13 +45,12 @@ export type PlayerState =
   | 'DASH'
   | 'SKILL_PIERCE'
   | 'SKILL_CAST'
-  | 'PARRY_ACTIVE'
-  | 'PARRY_RECOVERY'
+  | ParryPhase
   | 'STAGGER';
 
 export type MovementAction = 'JUMP' | 'DASH';
-export type OnlineAction = MovementAction | 'ATTACK';
-export type QueuedAction = OnlineAction | 'PARRY' | 'LAUNCHER' | 'SKILL_1' | 'SKILL_2';
+export type OnlineAction = MovementAction | 'ATTACK' | 'PARRY' | 'SKILL_2';
+export type QueuedAction = OnlineAction | 'LAUNCHER' | 'SKILL_1';
 
 export class Player {
   pos: Vec2;
@@ -136,19 +136,11 @@ export class Player {
       return true;
     }
 
+    // 3. Parry (Chuột phải / E)
+    if (this.tryParry(aimPos)) return true;
+
     const free = this.canActFreely();
     const cancelable = this.canAnimationCancel();
-
-    // 3. Parry (Chuột phải / E)
-    if (this.bufferedAction === 'PARRY' && (free || cancelable) && this.parryCooldownTimer <= 0 && this.z === 0) {
-      this.bufferedAction = null;
-      this.facingAngle = Math.atan2(aimPos.y - this.pos.y, aimPos.x - this.pos.x);
-      this.state = 'PARRY_ACTIVE';
-      this.stateTimer = PARRY_CONFIG.activeDuration;
-      this.parryCooldownTimer = PARRY_CONFIG.cooldown;
-      this.comboIndex = 0;
-      return true;
-    }
 
     // 4. Skill 1: Lướt Xuyên Kiếm (Phím 1)
     if (this.bufferedAction === 'SKILL_1' && (free || cancelable) && this.skill1CooldownTimer <= 0) {
@@ -164,15 +156,7 @@ export class Player {
     }
 
     // 5. Skill 2: Tam Kiếm Trận (Phím 2)
-    if (this.bufferedAction === 'SKILL_2' && (free || cancelable) && this.skill2CooldownTimer <= 0) {
-      this.bufferedAction = null;
-      this.facingAngle = Math.atan2(aimPos.y - this.pos.y, aimPos.x - this.pos.x);
-      this.state = 'SKILL_CAST';
-      this.stateTimer = SKILL_CONFIG.swordVolley.startup + SKILL_CONFIG.swordVolley.recovery;
-      this.skill2CooldownTimer = SKILL_CONFIG.swordVolley.cooldown;
-      this.hasFiredVolley = false;
-      return true;
-    }
+    if (this.trySwordVolley(aimPos)) return true;
 
     // 6. Hất tung & Phi thân không chiến (Phím Q)
     if (this.bufferedAction === 'LAUNCHER' && (free || cancelable)) {
@@ -206,8 +190,7 @@ export class Player {
 
     // 7. Đánh thường 3 nhịp (Chuột trái - tự động chuyển sang AIR_COMBO nếu đang nhảy trên không)
     if (this.bufferedAction === 'ATTACK' && free) {
-      const combo = this.z > 0 ? AIR_COMBO : BASIC_COMBO;
-      this.startBasicAttack(aimPos, combo[this.comboIndex % combo.length]);
+      this.startBasicAttack(aimPos);
       return true;
     }
 
@@ -274,10 +257,7 @@ export class Player {
 
     if (this.updateHeight(dt)) this.spawnRipple(52);
 
-    if (this.canActFreely() && this.comboResetTimer > 0) {
-      this.comboResetTimer -= dt;
-      if (this.comboResetTimer <= 0) this.comboIndex = 0;
-    }
+    this.updateComboWindow(dt);
 
     this.tryExecuteBufferedAction(moveInput, aimPos, dummy);
 
@@ -291,7 +271,7 @@ export class Player {
       case 'ATTACK_STARTUP':
       case 'ATTACK_ACTIVE':
       case 'ATTACK_RECOVERY':
-        this.updateAttack(dt, dummy, true, () => triggerHitStop(this.isLauncherSwing ? 0.05 : 0.035));
+        this.updateAttack(dt, dummy, () => triggerHitStop(this.isLauncherSwing ? 0.05 : 0.035));
         break;
 
       case 'DASH': {
@@ -346,40 +326,12 @@ export class Player {
       }
 
       case 'SKILL_CAST': {
-        const cfg = SKILL_CONFIG.swordVolley;
-        this.vel.x *= 0.75;
-        this.vel.y *= 0.75;
-        this.stateTimer -= dt;
-
-        if (!this.hasFiredVolley && this.stateTimer <= cfg.recovery) {
-          this.hasFiredVolley = true;
-          const offsets = [-cfg.spreadAngle, 0, cfg.spreadAngle];
-          for (const offset of offsets) {
-            const shotAngle = this.facingAngle + offset;
-            const spawnX = this.pos.x + Math.cos(shotAngle) * (this.radius + 10);
-            const spawnY = this.pos.y + Math.sin(shotAngle) * (this.radius + 10);
-            projectiles.push(
-              new Projectile(spawnX, spawnY, this.z, shotAngle, cfg.projectileSpeed, cfg.damage, cfg.knockback)
-            );
-          }
-          this.vel.x = -Math.cos(this.facingAngle) * 140;
-          this.vel.y = -Math.sin(this.facingAngle) * 140;
-        }
-
-        if (this.stateTimer <= 0) {
-          this.state = 'IDLE';
-        }
+        this.updateSwordVolley(dt, (...shots) => projectiles.push(...shots));
         break;
       }
 
       case 'PARRY_ACTIVE': {
-        this.vel.x *= 0.7;
-        this.vel.y *= 0.7;
-        this.stateTimer -= dt;
-        if (this.stateTimer <= 0) {
-          this.state = 'PARRY_RECOVERY';
-          this.stateTimer = PARRY_CONFIG.recoveryDuration;
-        }
+        this.updateActiveParry(dt);
         break;
       }
 
@@ -393,7 +345,16 @@ export class Player {
     this.integratePosition(dt, arena);
   }
 
-  private startBasicAttack(aimPos: Vec2, attack: AttackFrameData) {
+  private updateComboWindow(dt: number) {
+    if (this.canActFreely() && this.comboResetTimer > 0) {
+      this.comboResetTimer -= dt;
+      if (this.comboResetTimer <= 0) this.comboIndex = 0;
+    }
+  }
+
+  private startBasicAttack(aimPos: Vec2) {
+    const combo = this.z > 0 ? AIR_COMBO : BASIC_COMBO;
+    const attack = combo[this.comboIndex % combo.length];
     this.bufferedAction = null;
     this.facingAngle = Math.atan2(aimPos.y - this.pos.y, aimPos.x - this.pos.x);
     this.currentAttackData = attack;
@@ -403,7 +364,7 @@ export class Player {
     this.hasHitCurrentSwing = false;
   }
 
-  private updateAttack(dt: number, dummy: Dummy, chainCombo: boolean, onHit?: (damage: number) => void) {
+  private updateAttack(dt: number, dummy: Dummy, onHit: (damage: number) => void) {
     switch (this.state) {
       case 'ATTACK_STARTUP': {
         this.vel.x *= 0.82;
@@ -430,7 +391,7 @@ export class Player {
           const applied = dummy.takeHit(Math.round(atk.damage * bonusMult), atk.knockback, this.facingAngle, atk.launchVz);
           this.hasHitCurrentSwing = true;
           if (this.z > 0 && (atk.launchVz ?? 0) > 0) this.vz = Math.max(this.vz, 170);
-          onHit?.(applied);
+          onHit(applied);
         }
 
         this.stateTimer -= dt;
@@ -446,7 +407,7 @@ export class Player {
         this.vel.y *= 0.75;
         this.stateTimer -= dt;
         if (this.stateTimer <= 0) {
-          if (chainCombo && !this.isLauncherSwing) {
+          if (!this.isLauncherSwing) {
             const comboLen = this.z > 0 ? AIR_COMBO.length : BASIC_COMBO.length;
             this.comboIndex = (this.comboIndex + 1) % comboLen;
             this.comboResetTimer = this.comboResetWindow;
@@ -460,27 +421,98 @@ export class Player {
 
   updateMovement(
     dt: number, moveInput: Vec2, aimPos: Vec2, arena: ArenaBounds,
-    combat?: { dummy: Dummy; attackAim?: Vec2; onHit: (damage: number) => void },
+    combat?: { dummy: Dummy; actionAim?: Vec2; onHit: (damage: number) => void; spawnVolley?: (...shots: Projectile[]) => void },
   ) {
     this.dashCooldownTimer = Math.max(0, this.dashCooldownTimer - dt);
+    this.parryCooldownTimer = Math.max(0, this.parryCooldownTimer - dt);
+    this.skill2CooldownTimer = Math.max(0, this.skill2CooldownTimer - dt);
     this.updateActionBuffer(dt);
     this.updateHeight(dt);
+    this.updateComboWindow(dt);
     this.tryMovementAction(moveInput);
 
-    if (combat && this.bufferedAction === 'ATTACK' && this.canActFreely()) {
-      this.startBasicAttack(combat.attackAim ?? aimPos, this.z > 0 ? AIR_COMBO[0] : BASIC_COMBO[0]);
+    if (combat) {
+      const actionAim = combat.actionAim ?? aimPos;
+      if (combat.spawnVolley) this.trySwordVolley(actionAim);
+      if (!this.tryParry(actionAim) && this.bufferedAction === 'ATTACK' && this.canActFreely()) {
+        this.startBasicAttack(actionAim);
+      }
     }
 
     if (this.state === 'DASH') {
       this.updateDash(dt);
-    } else if (this.state === 'STAGGER') {
+    } else if (this.state === 'PARRY_ACTIVE') {
+      this.updateActiveParry(dt);
+    } else if (this.state === 'STAGGER' || this.state === 'PARRY_RECOVERY') {
       this.updateStagger(dt);
+    } else if (this.state === 'SKILL_CAST' && combat?.spawnVolley) {
+      this.updateSwordVolley(dt, combat.spawnVolley);
     } else if (combat && isAttackPhase(this.state)) {
-      this.updateAttack(dt, combat.dummy, false, combat.onHit);
+      this.updateAttack(dt, combat.dummy, combat.onHit);
     } else {
       this.updateFreeMovement(dt, moveInput, aimPos);
     }
     this.integratePosition(dt, arena);
+  }
+
+  private trySwordVolley(aimPos: Vec2): boolean {
+    if (this.bufferedAction === 'SKILL_2' && (this.canActFreely() || this.canAnimationCancel()) && this.skill2CooldownTimer <= 0) {
+      this.bufferedAction = null;
+      this.facingAngle = Math.atan2(aimPos.y - this.pos.y, aimPos.x - this.pos.x);
+      this.state = 'SKILL_CAST';
+      this.stateTimer = SKILL_CONFIG.swordVolley.startup + SKILL_CONFIG.swordVolley.recovery;
+      this.skill2CooldownTimer = SKILL_CONFIG.swordVolley.cooldown;
+      this.hasFiredVolley = false;
+      return true;
+    }
+    return false;
+  }
+
+  private updateSwordVolley(dt: number, spawnVolley: (...shots: Projectile[]) => void) {
+    const cfg = SKILL_CONFIG.swordVolley;
+    this.vel.x *= 0.75;
+    this.vel.y *= 0.75;
+    this.stateTimer -= dt;
+
+    if (!this.hasFiredVolley && this.stateTimer <= cfg.recovery) {
+      this.hasFiredVolley = true;
+      const offsets = [-cfg.spreadAngle, 0, cfg.spreadAngle];
+      spawnVolley(...offsets.map((offset) => {
+        const shotAngle = this.facingAngle + offset;
+        const spawnX = this.pos.x + Math.cos(shotAngle) * (this.radius + 10);
+        const spawnY = this.pos.y + Math.sin(shotAngle) * (this.radius + 10);
+        return new Projectile(spawnX, spawnY, this.z, shotAngle, cfg.projectileSpeed, cfg.damage, cfg.knockback);
+      }));
+      this.vel.x = -Math.cos(this.facingAngle) * 140;
+      this.vel.y = -Math.sin(this.facingAngle) * 140;
+    }
+
+    if (this.stateTimer <= 0) {
+      this.state = 'IDLE';
+    }
+  }
+
+  private tryParry(aimPos: Vec2): boolean {
+    if (this.bufferedAction !== 'PARRY' || this.hp <= 0 || this.z !== 0 || this.parryCooldownTimer > 0 ||
+      (!this.canActFreely() && !this.canAnimationCancel())) return false;
+
+    this.bufferedAction = null;
+    this.facingAngle = Math.atan2(aimPos.y - this.pos.y, aimPos.x - this.pos.x);
+    this.state = 'PARRY_ACTIVE';
+    this.stateTimer = PARRY_CONFIG.activeDuration;
+    this.parryCooldownTimer = PARRY_CONFIG.cooldown;
+    this.comboIndex = 0;
+    return true;
+  }
+
+  private updateActiveParry(dt: number) {
+    this.vel.x *= 0.7;
+    this.vel.y *= 0.7;
+    this.stateTimer -= dt;
+    if (this.stateTimer <= 0) {
+      this.state = 'PARRY_RECOVERY';
+      this.stateTimer = PARRY_CONFIG.recoveryDuration;
+    }
   }
 
   private updateStagger(dt: number) {

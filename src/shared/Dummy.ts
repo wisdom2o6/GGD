@@ -1,4 +1,4 @@
-import { DUMMY_ATTACK, GRAVITY } from './combat.ts';
+import { DUMMY_ATTACK, DUMMY_GROUND_SLAM_SECONDS, GRAVITY } from './combat.ts';
 import { type Vec2, checkArcHit, clamp } from './math.ts';
 import type { ArenaBounds, Player } from './Player.ts';
 
@@ -9,6 +9,7 @@ export const DUMMY_HIT_HEIGHT = 45;
 interface Counterattack {
   candidates: Iterable<Player>;
   onHit: (player: Player, damage: number) => void;
+  onParry: (player: Player) => void;
 }
 
 export class Dummy {
@@ -103,7 +104,7 @@ export class Dummy {
       if (this.z <= 0) {
         // Nếu rơi xuống với vận tốc lớn (bị đập từ trên không xuống)
         if (this.vz < -650) {
-          this.groundSlamEffectTimer = 0.35;
+          this.groundSlamEffectTimer = DUMMY_GROUND_SLAM_SECONDS;
           triggerHitStop?.(0.06);
         }
         this.z = 0;
@@ -151,6 +152,7 @@ export class Dummy {
             const before = candidate.hp;
             const result = candidate.receiveHit(DUMMY_ATTACK.damage, DUMMY_ATTACK.knockback, this.facingAngle, this, !counterattack);
             if (result === 'PARRIED') {
+              counterattack?.onParry(candidate);
               triggerHitStop?.(0.065);
               return;
             } else if (result === 'HIT') {

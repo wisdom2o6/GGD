@@ -132,7 +132,7 @@ test('air melee uses the first air attack, and dash can cancel recovery', () => 
   game.step();
   game.attack('a', 1);
   game.step(6);
-  assert.deepEqual(game.player('a').attack, { phase: 'ATTACK_ACTIVE', air: true });
+  assert.deepEqual(game.player('a').attack, { phase: 'ATTACK_ACTIVE', air: true, stage: 1 });
   assert.equal(game.hits()[0].damage, AIR_COMBO[0].damage);
   assert.ok(game.dummy().z > 0);
   game.step(4);

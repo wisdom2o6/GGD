@@ -36,10 +36,11 @@ VITE_WS_URL=ws://127.0.0.1:8081
 1. Mở URL của Vite trong hai cửa sổ trình duyệt, có thể dùng hai kích thước cửa sổ khác nhau.
 2. Kiểm tra mỗi cửa sổ báo hai người chơi. Tam giác xanh dương là nhân vật của cửa sổ hiện tại. Tam giác xanh lá là người chơi còn lại.
 3. Dùng WASD hoặc phím mũi tên để di chuyển, Space để nhảy và Shift để dash. Dash theo hướng đang di chuyển hoặc hướng nhân vật đang nhìn khi đứng yên.
-4. Đến gần dummy màu đỏ và bấm chuột trái để chém. Dummy chọn người còn HP gần nhất trong tầm. Khi thấy vùng báo đòn, chạy ra ngoài, dash hoặc nhảy đủ cao để né. Cả hai cửa sổ thấy pha phản công, HP và số sát thương.
-5. Đóng một cửa sổ và mở lại. Phiên mới thấy HP hiện tại của dummy và người chơi còn lại thấy nhân vật cũ biến mất.
-6. Chọn **Luyện tập offline** hoặc thêm `?mode=offline` vào URL để thử combo, parry, kỹ năng và đạn. Chế độ này chạy khi máy chủ WebSocket đã tắt.
+4. Đến gần dummy màu đỏ và bấm chuột trái để chém. Bấm lại gần cuối pha thu đòn hoặc ngay sau khi thu đòn để nối ba nhịp. Thử nhảy rồi chém để dùng chuỗi trên không. Khi dummy sắp chạm đòn, bấm **E** hoặc **chuột phải** để parry. Cả hai cửa sổ thấy hiệu ứng xác nhận khi máy chủ xử lý thành công.
+5. Ngắm dummy rồi bấm **2** để dùng **Tam Kiếm Trận**. Cả hai cửa sổ thấy ba phi kiếm, hiệu ứng trúng và HP do máy chủ xác định. Phi kiếm chỉ gây sát thương lên dummy.
+6. Đóng một cửa sổ và mở lại. Phiên mới thấy HP hiện tại của dummy và phi kiếm còn hoạt động. Người chơi còn lại thấy nhân vật cũ và phi kiếm của phiên đó biến mất.
+7. Chọn **Luyện tập offline** hoặc thêm `?mode=offline` vào URL để thử đầy đủ kỹ năng của bản gốc. Chế độ này chạy khi máy chủ WebSocket đã tắt.
 
-Dummy và người chơi gục ở 0 HP, sau đó trở lại điểm spawn với đầy HP sau 0,6 giây. Sát thương online chỉ áp dụng giữa dummy và người chơi. Trạng thái nằm trong RAM và mỗi lần kết nối lại cấp một ID người chơi mới.
+Dummy phản công người còn HP gần nhất trong tầm. Di chuyển ra khỏi vùng báo đòn, dash hoặc nhảy đủ cao để né. Dummy và người chơi gục ở 0 HP rồi trở lại điểm spawn với đầy HP sau 0,6 giây. Sát thương online chỉ áp dụng giữa dummy và người chơi. Trạng thái nằm trong RAM và mỗi lần kết nối lại cấp một ID người chơi mới.
 
 [Kiến trúc](docs/ARCHITECTURE.md) · [Giao thức](docs/NETWORK_PROTOCOL.md) · [Tiến độ](docs/PROGRESS.md) · [Quyết định](docs/DECISIONS.md) · [Lộ trình](docs/ROADMAP.md)

@@ -1,10 +1,10 @@
-import { MAX_COMBAT_EVENTS, type CombatHit } from '../../shared/protocol.ts';
+import { MAX_COMBAT_EVENTS, type CombatEvent } from '../../shared/protocol.ts';
 
 export class CombatFeedback {
   private lastId = -1;
-  private pending: { event: CombatHit; snapshotTick: number }[] = [];
+  private pending: { event: CombatEvent; snapshotTick: number }[] = [];
 
-  receive(events: CombatHit[], snapshotTick: number) {
+  receive(events: CombatEvent[], snapshotTick: number) {
     for (const event of events) {
       if (event.id <= this.lastId) continue;
       this.lastId = event.id;
@@ -13,12 +13,12 @@ export class CombatFeedback {
     }
   }
 
-  takeThrough(tick: number): CombatHit[] {
-    const hits: CombatHit[] = [];
+  takeThrough(tick: number): CombatEvent[] {
+    const events: CombatEvent[] = [];
     while (this.pending.length && this.pending[0].snapshotTick <= tick) {
-      hits.push(this.pending.shift()!.event);
+      events.push(this.pending.shift()!.event);
     }
-    return hits;
+    return events;
   }
 
   reset() {

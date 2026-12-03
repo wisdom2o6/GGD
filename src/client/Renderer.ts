@@ -1,10 +1,14 @@
-import { AIR_COMBO, BASIC_COMBO, DUMMY_ATTACK, isAttackPhase, MAX_Z_VISUAL, type AttackFrameData, type AttackPhase } from '../shared/combat';
+import {
+  AIR_COMBO, BASIC_COMBO, DUMMY_ATTACK, DUMMY_GROUND_SLAM_SECONDS, isAttackPhase, isParryPhase, MAX_Z_VISUAL, PARRY_CONFIG,
+  PROJECTILE_CONFIG, SKILL_CONFIG,
+  type AttackFrameData, type AttackPhase, type ParryPhase,
+} from '../shared/combat';
 import { DUMMY_RADIUS, type Dummy } from '../shared/Dummy';
 import { type ArenaBounds, Player } from '../shared/Player';
 import { Projectile } from '../shared/Projectile';
 import { PLAYER_RADIUS, SIMULATION_HZ } from '../shared/config';
 import type { Vec2 } from '../shared/math';
-import { MAX_COMBAT_EVENTS, type CombatHit, type DummySnapshot, type PlayerSnapshot } from '../shared/protocol';
+import { MAX_COMBAT_EVENTS, type CombatEvent, type DummySnapshot, type PlayerSnapshot, type ProjectileSnapshot } from '../shared/protocol';
 import type { RenderFrame } from './network/NetworkClient';
 
 interface OnlinePlayerEffects {
@@ -17,11 +21,15 @@ export class Renderer {
   private ctx: CanvasRenderingContext2D;
   private canvas: HTMLCanvasElement;
   private onlineEffects = new Map<string, OnlinePlayerEffects>();
-  private onlineHits: { event: CombatHit; shownAt: number }[] = [];
+  private onlineEvents: { event: CombatEvent; shownAt: number }[] = [];
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d')!;
+  }
+
+  private feedbackDuration(event: CombatEvent) {
+    return event.type === 'PARRY_SUCCESS' ? PARRY_CONFIG.staggerInflicted * 1000 : 600;
   }
 
   private getZScale(z: number): number {
@@ -59,7 +67,7 @@ export class Renderer {
     };
   }
 
-  renderOnline({ players, dummy, hits }: RenderFrame, localId: string | undefined, arena: ArenaBounds, now: number) {
+  renderOnline({ players, projectiles, dummy, events }: RenderFrame, localId: string | undefined, arena: ArenaBounds, now: number) {
     this.clear();
     const ctx = this.ctx;
     const viewport = this.getArenaViewport(arena);
@@ -68,9 +76,9 @@ export class Renderer {
     ctx.scale(viewport.scale, viewport.scale);
     this.drawArena(arena);
 
-    this.onlineHits = dummy
-      ? this.onlineHits.filter(({ shownAt }) => now - shownAt < 600)
-        .concat(hits.map((event) => ({ event, shownAt: now }))).slice(-MAX_COMBAT_EVENTS)
+    this.onlineEvents = dummy
+      ? this.onlineEvents.filter(({ event, shownAt }) => now - shownAt < this.feedbackDuration(event))
+        .concat(events.map((event) => ({ event, shownAt: now }))).slice(-MAX_COMBAT_EVENTS)
       : [];
     if (dummy) this.drawOnlineDummy(dummy, now);
 
@@ -83,12 +91,14 @@ export class Renderer {
       const color = player.id === localId ? '#58a6ff' : '#3fb950';
       this.drawOnlineEffects(player, z, now, player.id === localId);
       if (player.attack) {
-        const attack = player.attack.air ? AIR_COMBO[0] : BASIC_COMBO[0];
+        const combo = player.attack.air ? AIR_COMBO : BASIC_COMBO;
+        const attack = combo[(player.attack.stage ?? 1) - 1];
         this.drawAttackArc(player, z, player.facingAngle, attack, player.attack.phase);
       }
+      if (player.parry) this.drawParryRing(player, PLAYER_RADIUS, this.getZScale(z), player.parry);
       this.drawPlayerGround(player.x, player.y, z, PLAYER_RADIUS);
       const defeated = player.reaction === 'DEFEATED';
-      const flash = this.onlineHits.some(({ event, shownAt }) => event.targetId === player.id && now - shownAt < 140);
+      const flash = this.onlineEvents.some(({ event, shownAt }) => event.type === 'MELEE_HIT' && event.targetId === player.id && now - shownAt < 140);
       let bodyColor = color;
       if (defeated) bodyColor = '#6e7681';
       else if (flash) bodyColor = '#ffffff';
@@ -103,18 +113,25 @@ export class Renderer {
         ctx.fillStyle = '#c9d1d9';
         ctx.font = '12px monospace';
         ctx.fillText(defeated ? 'Đã gục' : `${player.hp}/${player.maxHp}`, player.x, top - 4);
+        if (player.attack && !defeated) {
+          const combo = player.attack.air ? AIR_COMBO : BASIC_COMBO;
+          ctx.fillText(`${player.attack.air ? 'Trên không' : 'Mặt đất'} ${player.attack.stage ?? 1}/${combo.length}`, player.x, top - 19);
+        }
+        if (player.casting) ctx.fillText('Tam Kiếm Trận', player.x, top - 19);
         ctx.restore();
       }
     }
-    this.drawHitFeedback(now);
+    for (const shot of projectiles) this.drawOnlineProjectile(shot);
+    this.drawCombatFeedback(now);
     ctx.restore();
   }
 
   private drawOnlineDummy(dummy: DummySnapshot, now: number) {
     const defeated = dummy.state === 'DEFEATED';
-    const flashing = this.onlineHits.some(({ event, shownAt }) => event.targetId === dummy.id && now - shownAt < 120);
+    const flashing = this.onlineEvents.some(({ event, shownAt }) => event.targetId === dummy.id && now - shownAt < 120);
     const color = flashing ? '#ffffff' : defeated ? '#6e7681' : dummy.state === 'IDLE' ? '#f85149' : '#ffd33d';
     const top = dummy.y - DUMMY_RADIUS * this.getZScale(dummy.z);
+    if (dummy.groundSlam) this.drawGroundSlam(dummy, DUMMY_RADIUS, dummy.groundSlam);
     if (dummy.attack && dummy.facingAngle !== undefined) {
       this.drawDummyAttackArc(dummy, dummy.facingAngle, dummy.attack.phase);
     }
@@ -139,13 +156,28 @@ export class Renderer {
     ctx.restore();
   }
 
-  private drawHitFeedback(now: number) {
+  private drawCombatFeedback(now: number) {
     const ctx = this.ctx;
     ctx.save();
     ctx.font = 'bold 16px monospace';
     ctx.textAlign = 'center';
-    for (const { event, shownAt } of this.onlineHits) {
-      const progress = (now - shownAt) / 600;
+    for (const { event, shownAt } of this.onlineEvents) {
+      const progress = (now - shownAt) / this.feedbackDuration(event);
+      if (event.type === 'PARRY_SUCCESS') {
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = '#3fb950';
+        ctx.fillText('PARRIED! STAGGER', event.x, event.y - 62);
+        continue;
+      }
+      if (event.type === 'PROJECTILE_HIT' && now - shownAt < 160) {
+        const impact = (now - shownAt) / 160;
+        ctx.globalAlpha = 1 - impact;
+        ctx.strokeStyle = '#a5d6ff';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(event.x, event.y, (4 + impact * 12) * this.getZScale(event.z), 0, 2 * Math.PI);
+        ctx.stroke();
+      }
       ctx.globalAlpha = 1 - progress;
       ctx.fillStyle = '#ffd33d';
       const offset = ((event.id % 3) - 1) * 26;
@@ -221,7 +253,20 @@ export class Renderer {
     ctx.strokeRect(0, 0, arena.width, arena.height);
   }
 
-  private drawProjectile(p: Projectile) {
+  private drawOnlineProjectile(shot: ProjectileSnapshot) {
+    const age = PROJECTILE_CONFIG.lifetime - shot.life;
+    const count = Math.min(PROJECTILE_CONFIG.trailLength, Math.floor(age * SIMULATION_HZ + 1e-8));
+    const stride = SKILL_CONFIG.swordVolley.projectileSpeed / SIMULATION_HZ;
+    const dx = Math.cos(shot.angle) * stride;
+    const dy = Math.sin(shot.angle) * stride;
+    const trail = Array.from({ length: count }, (_, i) => ({
+      x: shot.x - dx * (count - i),
+      y: shot.y - dy * (count - i),
+    }));
+    this.drawProjectile({ pos: shot, z: shot.z, angle: shot.angle, trail });
+  }
+
+  private drawProjectile(p: Pick<Projectile, 'pos' | 'z' | 'angle' | 'trail'>) {
     const ctx = this.ctx;
     const scale = this.getZScale(p.z);
 
@@ -288,19 +333,7 @@ export class Renderer {
     }
 
     // Vòng Parry
-    if (player.state === 'PARRY_ACTIVE') {
-      ctx.beginPath();
-      ctx.arc(player.pos.x, player.pos.y, (player.radius + 12) * scale, 0, Math.PI * 2);
-      ctx.strokeStyle = '#3fb950';
-      ctx.lineWidth = 4;
-      ctx.stroke();
-    } else if (player.state === 'PARRY_RECOVERY') {
-      ctx.beginPath();
-      ctx.arc(player.pos.x, player.pos.y, (player.radius + 8) * scale, 0, Math.PI * 2);
-      ctx.strokeStyle = 'rgba(248, 81, 73, 0.45)';
-      ctx.lineWidth = 2;
-      ctx.stroke();
-    }
+    if (isParryPhase(player.state)) this.drawParryRing(player.pos, player.radius, scale, player.state);
 
     this.drawPlayerGround(player.pos.x, player.pos.y, player.z, player.radius);
 
@@ -328,6 +361,16 @@ export class Renderer {
     else if (phase === 'ATTACK_ACTIVE') ctx.fillStyle = launcher ? 'rgba(63, 185, 80, 0.45)' : 'rgba(88, 166, 255, 0.45)';
     else ctx.fillStyle = 'rgba(210, 153, 34, 0.22)';
     ctx.fill();
+  }
+
+  private drawParryRing(pos: Vec2, radius: number, scale: number, phase: ParryPhase) {
+    const ctx = this.ctx;
+    const active = phase === 'PARRY_ACTIVE';
+    ctx.beginPath();
+    ctx.arc(pos.x, pos.y, (radius + (active ? 12 : 8)) * scale, 0, Math.PI * 2);
+    ctx.strokeStyle = active ? '#3fb950' : 'rgba(248, 81, 73, 0.45)';
+    ctx.lineWidth = active ? 4 : 2;
+    ctx.stroke();
   }
 
   private drawPlayerGround(x: number, y: number, z: number, radius: number) {
@@ -361,12 +404,7 @@ export class Renderer {
     const scaledRadius = dummy.radius * scale;
 
     if (dummy.groundSlamEffectTimer > 0) {
-      const progress = 1 - dummy.groundSlamEffectTimer / 0.35;
-      ctx.strokeStyle = `rgba(255, 211, 61, ${1 - progress})`;
-      ctx.lineWidth = 4;
-      ctx.beginPath();
-      ctx.arc(dummy.pos.x, dummy.pos.y, dummy.radius + progress * 95, 0, Math.PI * 2);
-      ctx.stroke();
+      this.drawGroundSlam(dummy.pos, dummy.radius, dummy.groundSlamEffectTimer);
     }
 
     if (isAttackPhase(dummy.state)) {
@@ -393,6 +431,16 @@ export class Renderer {
       ctx.font = 'bold 14px monospace';
       ctx.fillText(dummy.statusText, dummy.pos.x - 45, dummy.pos.y - scaledRadius - 42);
     }
+  }
+
+  private drawGroundSlam(pos: Vec2, radius: number, remaining: number) {
+    const ctx = this.ctx;
+    const progress = 1 - remaining / DUMMY_GROUND_SLAM_SECONDS;
+    ctx.strokeStyle = `rgba(255, 211, 61, ${1 - progress})`;
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.arc(pos.x, pos.y, radius + progress * 95, 0, Math.PI * 2);
+    ctx.stroke();
   }
 
   private drawDummyAttackArc(pos: Vec2, angle: number, phase: AttackPhase) {

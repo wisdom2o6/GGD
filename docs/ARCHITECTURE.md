@@ -17,7 +17,7 @@ Entry point `src/client/main.ts` dùng `requestAnimationFrame` để gom thời 
 | `src/client/offline.ts` | Chạy vòng lặp chiến đấu gốc với biên theo viewport |
 | `src/client/network/NetworkClient.ts` | Kết nối native WebSocket, gửi input và yêu cầu thao tác, nhận snapshot và phản hồi trúng đòn, báo trạng thái và tự kết nối lại |
 | `src/server/GameServer.ts` | Quản lý socket, kiểm tra giao thức, điều phối tick và snapshot, ghi log, đóng kết nối khi dừng |
-| `src/server/GameWorld.ts` | Quản lý người chơi và dummy, giải quyết đòn theo tick, ghi sự kiện và tạo snapshot |
+| `src/server/GameWorld.ts` | Quản lý người chơi, dummy và phi kiếm, giải quyết đòn theo tick, ghi sự kiện và tạo snapshot |
 | `src/shared/` | Entity, toán, cấu hình và giao thức JSON |
 
 Online dùng đấu trường 1280 × 720 đơn vị. Client thu phóng theo tỉ lệ và căn giữa đấu trường khi viewport thay đổi. Máy chủ chạy tick cố định 60 Hz và gửi snapshot đầy đủ 20 Hz. Cấu hình mặc định nằm trong `src/shared/config.ts`; `startGameServer` nhận `tickRate` và `snapshotRate` khi cần khởi tạo với tần số khác. Khi event loop trễ, máy chủ bù tối đa năm bước mỗi lần và gửi snapshot mới nhất nếu đến hạn.
@@ -37,17 +37,42 @@ Client vẽ nhân vật local từ snapshot mới nhất. Vị trí và góc nh�
 
 Offline dùng chuột trái để mở hoặc nối combo. Đòn khóa hướng ngắm khi bắt đầu, giảm vận tốc trong startup, lao nhẹ vào active, rồi giảm vận tốc trong recovery. Dummy có 100 HP, nhận knockback, có thể bị hất lên hoặc stagger khi đáp đất. Offline dummy theo dõi người chơi và tự tung đòn, khôi phục đầy HP ngay khi cạn, và dùng hit-stop khi trúng.
 
-Online dùng chung máy trạng thái và cấu hình nhịp đầu trên đất hoặc trên không của `Player`. Thứ tự xử lý trong tick gồm trọng lực, kiểm tra thao tác đang đệm, xử lý đòn hoặc di chuyển, rồi kẹp tọa độ. Đánh thường bắt đầu từ `IDLE` hoặc `MOVE`. Nhảy hợp lệ hoặc dash có thể hủy recovery theo quy tắc của bản offline. Online giữ nhịp đầu cho từng cú đánh. Máy chủ khóa hướng theo điểm ngắm của gói chứa yêu cầu và mô phỏng ở tốc độ cố định trong cả lúc trúng đòn.
+Online và offline dùng chung cả sáu nhịp cận chiến của `Player`. Máy chủ giảm tuổi bộ đệm, cập nhật độ cao và cửa sổ combo, thử thao tác, xử lý đòn hoặc di chuyển, rồi kẹp tọa độ. Đánh thường bắt đầu từ `IDLE` hoặc `MOVE` và chọn bộ đất hoặc không theo Z của tick bắt đầu. Hướng ngắm khóa theo gói chứa yêu cầu. Máy chủ giữ nhịp mô phỏng đều khi trúng đòn.
 
-| Nhịp đầu | Startup / active / recovery | Tầm / góc quạt | Sát thương | Knockback / lao tới |
-| --- | --- | --- | --- | --- |
-| Mặt đất | 0,08 / 0,08 / 0,24 s | 95 đơn vị / 0,65π rad | 15 | 160 / 220 đơn vị/s |
-| Trên không | 0,07 / 0,08 / 0,20 s | 105 đơn vị / 0,85π rad | 18 | 80 / 140 đơn vị/s |
+| Nhịp | Startup / active / recovery (s) | Tầm / góc quạt | Sát thương gốc | Knockback / lao tới (đv/s) | Vận tốc Z lên dummy (đv/s) |
+| --- | --- | --- | --- | --- | --- |
+| Đất 1 | 0,08 / 0,08 / 0,24 | 95 / 0,65π | 15 | 160 / 220 | — |
+| Đất 2 | 0,09 / 0,08 / 0,26 | 105 / 0,80π | 20 | 220 / 260 | — |
+| Đất 3 | 0,14 / 0,10 / 0,36 | 130 / 1,15π | 35 | 520 / 360 | — |
+| Không 1 | 0,07 / 0,08 / 0,20 | 105 / 0,85π | 18 | 80 / 140 | +180 |
+| Không 2 | 0,08 / 0,08 / 0,22 | 115 / 0,95π | 24 | 100 / 160 | +210 |
+| Không 3 | 0,12 / 0,10 / 0,34 | 140 / 1,30π | 45 | 260 / 200 | −950 |
 
-- Trong active, `checkArcHit` yêu cầu chênh lệch Z nhỏ hơn 65, khoảng cách tối đa bằng tầm đánh cộng bán kính dummy và hướng nằm trong nửa góc quạt mỗi bên. Khi tâm người chơi nằm trong bán kính mục tiêu, phép thử bỏ qua góc. Mỗi cú chỉ áp dụng một lần. Đòn trên không đầu tiên giữ lực hất 180 đơn vị/s. Dummy đang stagger chịu hệ số 1,5, làm tròn theo bản offline.
+- Trong active, `checkArcHit` yêu cầu chênh lệch Z nhỏ hơn 65, khoảng cách tối đa bằng tầm đánh cộng bán kính dummy và hướng nằm trong nửa góc quạt mỗi bên. Khi tâm người chơi nằm trong bán kính mục tiêu, phép thử bỏ qua góc. Mỗi cú chỉ áp dụng sát thương một lần và làm mới cờ trúng khi bắt đầu nhịp tiếp theo. Dummy đang stagger chịu hệ số 1,5, làm tròn theo bản offline. Hai nhịp không đầu hất dummy lên và giữ vận tốc Z của người đánh ít nhất ở 170 đơn vị/s khi trúng trên không. Nhịp cuối đập dummy xuống. Khi dummy chạm sàn với vận tốc dọc dưới −650 đơn vị/s, snapshot có thời gian còn lại của vòng sóng đập đất 0,35 giây. Online dùng cùng hiệu ứng Canvas.
+- Hết recovery tự nhiên mới tiến chỉ số, kể cả đòn hụt. Nhịp ba quay vòng về nhịp một. Cửa sổ nối đòn 0,45 giây được đếm khi tự do. Bộ đệm gameplay chỉ chứa một thao tác trong 0,15 giây; thao tác mới thay thế thao tác cũ. Online đo hạn của `ATTACK` từ lúc máy chủ nhận để hàng đợi mạng không kéo dài cửa sổ.
+- Di chuyển thường giữ combo. Nhảy hợp lệ, dash hoặc trúng đòn reset chỉ số. Nhảy và dash có thể hủy recovery. Trúng đòn vào `STAGGER`, ngắt pha đánh và khóa đòn mới tới khi hết stagger. ATTACK đã đệm trước khi trúng sẽ hết hạn trong khoảng stagger 0,22 giây. Một yêu cầu mới đủ muộn trong stagger có thể mở nhịp một sau khi hồi phục. Khi gục hoặc rời phiên, trạng thái và bộ đệm bị loại bỏ.
+- Tiếp đất reset chỉ số nhưng giữ nguyên dữ liệu cú đang vung, gồm biến thể không chiến và nhịp đã chốt. Nếu cú đó kết thúc recovery sau lúc tiếp đất, quy tắc tăng chỉ số gốc vẫn chạy và cú kế tiếp có thể là nhịp hai trên đất. Không có nhịp nào phụ thuộc projectile.
 - Dummy online dùng chung một UUID trong suốt vòng đời máy chủ, bắt đầu tại (832, 360) với 100 HP. Dummy có trọng lực, knockback và stagger khi tiếp đất. Khi HP về 0, dummy đứng yên ở trạng thái `DEFEATED` trong 0,6 giây mô phỏng. Sau đó nó trở về điểm ban đầu, đầy HP và giữ UUID.
 - Trong mỗi tick, người chơi cập nhật theo thứ tự vào thế giới. Các cú trúng đọc và cập nhật cùng một HP; vị trí dummy chỉ được cập nhật sau khi xử lý toàn bộ người chơi. Cú kết liễu giới hạn sát thương thực nhận bằng HP còn lại. Người rời phiên trước tick tiếp theo mất cả thao tác đã đệm và cú đang vung. Chỉ dummy là mục tiêu của đánh thường online.
-- Client vẽ vùng quạt của đòn bằng pha rời rạc từ snapshot. Thanh HP, trạng thái dummy và số sát thương dùng cùng mốc snapshot trên dòng thời gian nội suy. Client giữ tỷ lệ và màu của vùng chém, bóng, dummy và thanh máu từ Canvas hiện có.
+- Client chọn vùng quạt theo bộ đòn, số nhịp và pha rời rạc trong snapshot. Thanh HP, trạng thái dummy và số sát thương dùng cùng mốc snapshot trên dòng thời gian nội suy. Snapshot 20 Hz thể hiện các pha diễn tiến bình thường, nhưng một pha bị hủy giữa hai mẫu hoặc nhiều tick bù có thể bị bỏ qua khi vẽ. Sự kiện hit được đệm tới snapshot kế tiếp.
+
+```mermaid
+stateDiagram-v2
+    [*] --> TuDo
+    TuDo --> Startup: ATTACK còn hạn, chọn nhịp theo Z
+    Startup --> Active: Hết startup
+    Active --> Recovery: Kết thúc hit window
+    Recovery --> TuDo: Tăng nhịp theo modulo 3, mở cửa sổ 0.45 giây
+    Startup --> Stagger: Dummy đánh trúng, reset chỉ số
+    Active --> Stagger: Dummy đánh trúng, reset chỉ số
+    Recovery --> Stagger: Dummy đánh trúng, reset chỉ số
+    Stagger --> TuDo: Hết hitstun
+    Recovery --> TuDo: Jump hoặc Dash hợp lệ, reset chỉ số
+    note right of Recovery
+        ATTACK có thể chờ trong bộ đệm 0.15 giây
+        và chỉ khởi động khi trở lại tự do.
+    end note
+```
 
 ```mermaid
 sequenceDiagram
@@ -103,4 +128,98 @@ sequenceDiagram
     W-->>S: Snapshot và sự kiện MELEE_HIT
     S-->>A: Pha đánh, HP và phản hồi
     S-->>B: Cùng pha đánh, HP và phản hồi
+```
+
+## Parry cận chiến online
+
+**E hoặc chuột phải** gửi một yêu cầu `PARRY`. `Player` dùng chung logic online và offline. Parry bắt đầu khi ở mặt đất, hết hồi chiêu và đang `IDLE`, `MOVE` hoặc thu đòn `ATTACK_RECOVERY`. Thao tác không hủy startup, active, dash, stagger hay pha thu parry. Jump, Dash và Attack chờ điều kiện hợp lệ nếu được đệm trong lúc parry. Khi kích hoạt, parry khóa hướng nhìn theo điểm ngắm và reset chỉ số combo.
+
+| Thông số gốc | Giá trị |
+| --- | --- |
+| Startup và active | Không có pha startup riêng, active 0,18 giây |
+| Recovery khi không đỡ được đòn | 0,28 giây |
+| Hồi chiêu từ lúc kích hoạt | 0,45 giây, về 0 nếu đỡ thành công |
+| Hệ số giảm vận tốc ngang mỗi tick | 0,70 trong active, 0,82 trong recovery |
+| Phản ứng khi thành công | Player về `IDLE`, giữ nguyên HP, vận tốc 120 đơn vị/s ngược hướng đòn |
+| Phản ứng của dummy trên đất | `STAGGER` 0,85 giây, hồi chiêu kế tiếp 1,5 giây |
+| Hit-stop khi parry thành công offline | 0,065 giây |
+
+Thứ tự mô phỏng giữ nguyên. Với từng player theo thứ tự vào trận, máy chủ chuyển thao tác đã xác thực vào bộ đệm, giảm hồi chiêu và tuổi thao tác, cập nhật độ cao và cửa sổ combo, thử kích hoạt, rồi cập nhật pha đánh, phòng thủ và vị trí. Sau khi tất cả player chạy xong, dummy xử lý pha đánh và thử người đã khóa trước, rồi người khác trong hình quạt theo thứ tự vào trận. Chỉ một người nhận tiếp xúc mỗi cú vung.
+
+Dummy chỉ gọi xử lý đòn khi đang active, chưa dùng tiếp xúc, người chơi còn HP, nằm trong hình quạt và chênh lệch Z nhỏ hơn 45. Dash được kiểm tra trước parry theo logic `receiveHit`. Hướng nhìn của player dùng để vẽ, không giới hạn hướng parry. Khi player đang `PARRY_ACTIVE`, tiếp xúc tiêu thụ cú vung, không trừ HP, áp dụng hai phản ứng trên và ghi một `PARRY_SUCCESS`. Khi không còn active, đòn hợp lệ trừ tối đa 20 HP, áp dụng knockback 380 và stagger 0,22 giây theo luồng cũ. Đòn hụt không tạo sự kiện. Nhịp mô phỏng online tiếp tục bình thường khi parry.
+
+Kích hoạt và giảm đồng hồ active diễn ra trước bước dummy trong cùng tick. Một yêu cầu hợp lệ có thể đỡ đòn ngay tick kích hoạt. Nếu đồng hồ xuống 0 ở tick có tiếp xúc, player đã vào recovery và chịu sát thương. Sau khi parry hoặc nhận sát thương, các thao tác đang đệm vẫn theo hạn và điều kiện cũ. Khi gục hoặc rời phiên, các thao tác cũ bị xóa. Player hồi sinh và dummy hồi sinh sau 0,6 giây với trạng thái mới; phiên mới không phát lại hiệu ứng.
+
+Client vẽ vòng xanh khi active, vòng đỏ khi thu parry và dòng chữ xác nhận sau sự kiện máy chủ. Player local vẽ pha mới nhất đã nhận. Player từ xa, HP, dummy và xác nhận dùng dòng thời gian nội suy khoảng 100 ms. Với 60 Hz mô phỏng, 30 Hz gửi input và 20 Hz snapshot, thời gian đợi kế tiếp có thể xấp xỉ 17, 33 và 50 ms tương ứng, cộng truyền tải và bộ đệm hiển thị. Dummy có thể đang ở xa hơn trong startup trên máy chủ so với hình đang nhìn thấy. Cửa sổ 0,18 giây được giữ nguyên. Offline không có độ trễ mạng và vẫn có hit-stop. Bản gốc chỉ có projectile từ người chơi đánh dummy. Pha 2.4A giữ mục tiêu này, nên projectile nằm ngoài luồng parry cận chiến.
+
+```mermaid
+sequenceDiagram
+    participant A as Client A
+    participant S as GameServer
+    participant W as GameWorld
+    participant D as Dummy
+    participant B as Client B
+    A->>S: Gửi PARRY với seq và action.id
+    S->>W: Chuyển yêu cầu đã xác thực
+    W->>W: Thử kích hoạt và cập nhật pha phòng thủ
+    W->>D: Cập nhật đòn dummy sau player
+    D->>W: Kiểm tra tiếp xúc rồi gọi receiveHit
+    alt PARRY_ACTIVE
+        W->>W: Giữ HP, hồi cooldown và stagger dummy
+        W-->>S: Snapshot cùng PARRY_SUCCESS
+    else Tiếp xúc hợp lệ khi không còn active
+        W->>W: Trừ HP và áp dụng hit reaction
+        W-->>S: Snapshot cùng MELEE_HIT
+    end
+    S-->>A: Client vẽ kết quả authoritative
+    S-->>B: Client vẽ cùng kết quả theo tick
+```
+
+## Phi kiếm authoritative
+
+Bản offline có một loại phi kiếm. Player dùng phím **2** để thi triển **Tam Kiếm Trận** (`SKILL_2`). Dummy chỉ đánh cận chiến. Online dùng chung logic cast và kinematics từ `Player` và `Projectile`. Người chơi đủ điều kiện cast khi hết cooldown và đang `IDLE`, `MOVE` hoặc `ATTACK_RECOVERY`. Cast giữ chỉ số combo, khóa hướng theo điểm ngắm của yêu cầu và có thể bắt đầu trên không. Jump, Dash và Parry không hủy trực tiếp pha cast. Dummy đánh trúng trước lúc phóng sẽ ngắt cast. Cast trên không áp dụng hệ số trọng lực 0,22 của bản gốc và phi kiếm giữ Z ở thời điểm xuất phát.
+
+| Thông số | Giá trị gốc |
+| --- | --- |
+| Số phi kiếm và độ xòe | 3, lệch hướng ngắm −0,22 / 0 / +0,22 radian |
+| Startup / recovery / hồi chiêu | 0,09 / 0,18 / 3,2 giây |
+| Điểm xuất phát | Bán kính player + 10, tức 32 đơn vị theo hướng từng phi kiếm |
+| Tốc độ / bán kính / tuổi thọ | 820 đơn vị/s / 10 đơn vị / 0,85 giây |
+| Sát thương và knockback gốc | 14 HP và 90 đơn vị/s |
+| Phản ứng khi trúng | Dummy stagger chịu 21 HP. Dummy đã ở trên không nhận vận tốc Z +150 đơn vị/s |
+| Tiếp xúc hợp lệ | Tâm phi kiếm cách tâm dummy không quá 34 đơn vị trong XY và chênh lệch Z nhỏ hơn 65 |
+
+- Offline thử vị trí cuối mỗi tick. Ở 60 Hz, phi kiếm tiến khoảng 13,67 đơn vị một tick. Dù bước này nhỏ hơn đường kính va chạm 68, một đường lướt sát mép có thể đi qua một dây cung ngắn với cả hai đầu nằm ngoài. Online thử đoạn di chuyển với hình tròn của dummy tại vị trí sau cập nhật trong tick và lấy điểm vào đầu tiên. Tuổi thọ và biên vẫn được kiểm tra trước va chạm. Offline giữ phép thử tại vị trí cuối và hit-stop 0,025 giây.
+- Mỗi phi kiếm có ID số tăng dần và UUID chủ sở hữu. Phi kiếm bay tới khi hết hạn, ra biên hoặc trúng một dummy còn HP. Đòn kết liễu chỉ ghi lượng HP thực tế mất. Phi kiếm có thể bay qua dummy đã gục; dummy hồi sinh ở cuối tick và có thể trúng từ tick tiếp theo.
+- Player và đòn cận chiến được cập nhật trước dummy, rồi mới cập nhật phi kiếm theo thứ tự mới nhất trước. Phi kiếm mới có thể bay và trúng ngay tick sinh. Dummy phản công và parry vẫn được xét trong bước dummy. Phi kiếm không xét player, kể cả chủ sở hữu hoặc player đang dash hay parry. Bản gốc không có projectile thù địch hoặc phản xạ.
+- Player bị hạ sẽ mất cast chưa hoàn tất, nhưng phi kiếm đã phóng vẫn bay qua lúc hồi sinh nếu còn tuổi thọ. Rời phiên xóa toàn bộ phi kiếm của UUID đó. Kết nối lại tạo UUID mới.
+- Giới hạn 384 phi kiếm bằng 64 phiên × hai đợt × ba kiếm. Một phiên chỉ có thể chồng hai đợt khi hồi sinh trước lúc đợt cũ hết hạn, do cooldown bình thường 3,2 giây dài hơn tuổi thọ 0,85 giây. Snapshot chứa ID, owner, vị trí, Z, góc và thời gian còn lại. Client nội suy XY và tuổi thọ theo cùng ID trên dòng thời gian trễ khoảng 100 ms, dựng vệt sáng từ thông số gốc và xóa kiếm tại tick snapshot chứa kết quả. Máy chủ mã hóa payload chung cho các phiên cùng xem được sự kiện.
+
+```mermaid
+sequenceDiagram
+    participant A as Client A
+    participant S as GameServer
+    participant W as GameWorld
+    participant D as Dummy
+    participant B as Client B
+    A->>S: SKILL_2, seq, action.id, aim
+    S->>W: Chuyển yêu cầu hợp lệ vào hàng đợi
+    W->>W: Kiểm tra pha và hồi chiêu, phóng ba phi kiếm
+    W->>W: Sau cập nhật Dummy, di chuyển phi kiếm và kiểm tra đoạn va chạm
+    W->>D: Trừ HP nếu đòn trúng hợp lệ
+    W-->>S: Snapshot và PROJECTILE_HIT
+    S-->>A: Vẽ phi kiếm, HP và hiệu ứng
+    S-->>B: Vẽ cùng kết quả theo tick
+```
+
+```mermaid
+stateDiagram-v2
+    [*] --> Spawn: Hết startup, gán id và owner
+    Spawn --> Active: Bước di chuyển đầu tiên
+    Active --> Active: Còn sống, chưa trúng Dummy
+    Active --> Hit: Tiếp xúc với Dummy còn HP
+    Hit --> Destroyed: Ghi sự kiện đúng một lần
+    Active --> Destroyed: Hết tuổi thọ hoặc ra biên
+    Active --> Destroyed: Chủ sở hữu rời phiên
+    Destroyed --> [*]
 ```
