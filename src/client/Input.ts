@@ -1,16 +1,24 @@
 import { type Vec2 } from '../shared/math';
-import { type QueuedAction } from '../shared/Player';
+import type { OnlineAction, QueuedAction } from '../shared/Player';
 
 export class Input {
   private keys = new Set<string>();
   mousePos: Vec2 = { x: 0, y: 0 };
   private queuedAction: QueuedAction | null = null;
 
-  constructor(canvas: HTMLCanvasElement) {
+  constructor(canvas: HTMLCanvasElement, onOnlineAction?: (action: OnlineAction, aim?: Vec2) => void) {
     window.addEventListener('keydown', (e) => {
+      const spaceWasDown = this.keys.has('Space');
+      const shiftWasDown = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
       this.keys.add(e.code);
-      if (e.code === 'Space') this.queuedAction = 'JUMP';
-      if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') this.queuedAction = 'DASH';
+      const action = e.code === 'Space' ? 'JUMP' : e.code === 'ShiftLeft' || e.code === 'ShiftRight' ? 'DASH' : null;
+      if (action) {
+        if (!onOnlineAction) this.queuedAction = action;
+        else {
+          const wasDown = action === 'JUMP' ? spaceWasDown : shiftWasDown;
+          if (!e.repeat && !wasDown) onOnlineAction(action);
+        }
+      }
       if (e.code === 'KeyE') this.queuedAction = 'PARRY';
       if (e.code === 'KeyQ') this.queuedAction = 'LAUNCHER';
       if (e.code === 'Digit1') this.queuedAction = 'SKILL_1';
@@ -30,16 +38,24 @@ export class Input {
       if (document.hidden) clear();
     });
 
-    canvas.addEventListener('mousemove', (e) => {
+    const updatePointer = (e: MouseEvent) => {
       const rect = canvas.getBoundingClientRect();
       this.mousePos = {
         x: e.clientX - rect.left,
         y: e.clientY - rect.top,
       };
-    });
+    };
+    canvas.addEventListener('mousemove', updatePointer);
 
     canvas.addEventListener('mousedown', (e) => {
-      if (e.button === 0) this.queuedAction = 'ATTACK';
+      if (e.button === 0) {
+        if (onOnlineAction) {
+          updatePointer(e);
+          onOnlineAction('ATTACK', this.mousePos);
+        } else {
+          this.queuedAction = 'ATTACK';
+        }
+      }
       if (e.button === 2) this.queuedAction = 'PARRY';
     });
 

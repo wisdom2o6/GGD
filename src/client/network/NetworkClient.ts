@@ -1,13 +1,23 @@
-import type { ArenaBounds } from '../../shared/Player';
-import { WORLD_SIZE } from '../../shared/config';
+import type { ArenaBounds, OnlineAction } from '../../shared/Player';
+import { INPUT_TIMEOUT_MS, WORLD_SIZE } from '../../shared/config';
 import { clamp, normalizeAngle, type Vec2 } from '../../shared/math';
 import {
   parseServerMessage,
   PROTOCOL_VERSION,
   type ClientMessage,
+  type ActionRequest,
+  type CombatHit,
+  type DummySnapshot,
   type PlayerSnapshot,
   type SnapshotMessage,
 } from '../../shared/protocol';
+import { CombatFeedback } from './CombatFeedback';
+
+export interface RenderFrame {
+  players: PlayerSnapshot[];
+  dummy?: DummySnapshot;
+  hits: CombatHit[];
+}
 
 interface ReceivedSnapshot {
   message: SnapshotMessage;
@@ -24,6 +34,11 @@ export class NetworkClient {
   world: ArenaBounds = WORLD_SIZE;
   private socket?: WebSocket;
   private sequence = 0;
+  private actionId = 0;
+  private movementAbilities = false;
+  private meleeCombat = false;
+  private actions: { request: ActionRequest; pressedAt: number; aim?: Vec2 }[] = [];
+  private feedback = new CombatFeedback();
   private snapshots: ReceivedSnapshot[] = [];
   private interpolationDelay = 100;
   private url: string;
@@ -60,11 +75,15 @@ export class NetworkClient {
         window.clearTimeout(timeout);
         this.playerId = message.playerId;
         this.world = message.world;
+        this.movementAbilities = message.movementAbilities === true;
+        this.meleeCombat = message.meleeCombat === true;
         this.interpolationDelay = 2000 / message.snapshotRate;
         this.report('Đã kết nối · Đang chờ trạng thái đấu trường…');
       } else if (message.type === 'snapshot' && this.playerId) {
         const latest = this.snapshots.at(-1);
         if (latest && message.tick <= latest.message.tick) return;
+        const events = [...(message.combatEvents ?? []), ...(message.counterattackEvents ?? [])];
+        if (events.length) this.feedback.receive(events.sort((a, b) => a.id - b.id), message.tick);
         this.snapshots.push({
           message,
           receivedAt: performance.now(),
@@ -83,43 +102,83 @@ export class NetworkClient {
       this.playerId = undefined;
       this.snapshots = [];
       this.sequence = 0;
+      this.actionId = 0;
+      this.movementAbilities = false;
+      this.meleeCombat = false;
+      this.actions = [];
+      this.feedback.reset();
       this.report(detail ? `Mất kết nối (${detail}) · Đang thử lại…` : 'Mất kết nối · Đang thử lại…');
       window.setTimeout(() => this.connect(), RECONNECT_MS);
     });
   }
 
+  queueAction(type: OnlineAction, aim?: Vec2) {
+    if (!this.playerId || !(type === 'ATTACK' ? this.meleeCombat : this.movementAbilities)) return;
+    this.actions.push({ request: { id: this.actionId++, type }, pressedAt: performance.now(), aim });
+  }
+
   sendInput(move: Vec2, aim: Vec2) {
     if (!this.playerId) return;
-    this.send({ version: PROTOCOL_VERSION, type: 'input', seq: this.sequence++, move, aim });
+    const now = performance.now();
+    while (this.actions.length && now - this.actions[0].pressedAt > INPUT_TIMEOUT_MS) {
+      this.actions.shift();
+    }
+    const pending = this.actions[0];
+    if (this.send({
+      version: PROTOCOL_VERSION, type: 'input', seq: this.sequence, move, aim: pending?.aim ?? aim, action: pending?.request,
+    })) {
+      this.sequence++;
+      if (pending) this.actions.shift();
+    }
   }
 
   private send(message: ClientMessage) {
     if (this.socket?.readyState === WebSocket.OPEN && this.socket.bufferedAmount < MAX_BACKLOG) {
       this.socket.send(JSON.stringify(message));
+      return true;
     }
+    return false;
   }
 
-  getRenderPlayers(now: number): PlayerSnapshot[] {
+  getRenderFrame(now: number): RenderFrame {
     const latest = this.snapshots.at(-1);
-    if (!latest) return [];
+    if (!latest) return { players: [], hits: [] };
     const target = now - this.interpolationDelay;
-    const nextIndex = this.snapshots.findIndex((snapshot) => snapshot.receivedAt >= target);
+    const nextIndex = this.snapshots.findIndex((snapshot) => snapshot.receivedAt > target);
     const next = this.snapshots[nextIndex] ?? latest;
     const previous = this.snapshots[nextIndex - 1] ?? next;
     const span = next.receivedAt - previous.receivedAt;
     const alpha = span > 0 ? clamp((target - previous.receivedAt) / span, 0, 1) : 1;
 
-    return latest.message.players.map((player) => {
-      if (player.id === this.playerId) return player;
+    const players = latest.message.players.map((player) => {
       const from = previous.players.get(player.id);
       const to = next.players.get(player.id);
       if (!from || !to) return player;
+      if (from.reaction === 'DEFEATED') return from;
+      if (player.id === this.playerId) {
+        return { ...player, hp: from.hp, maxHp: from.maxHp, reaction: from.reaction };
+      }
+      const fromZ = from.z ?? 0;
+      const toZ = to.z ?? 0;
       return {
-        ...player,
+        ...from,
         x: from.x + (to.x - from.x) * alpha,
         y: from.y + (to.y - from.y) * alpha,
-        facingAngle: normalizeAngle(from.facingAngle + normalizeAngle(to.facingAngle - from.facingAngle) * alpha),
+        z: fromZ > 0 ? fromZ + (toZ - fromZ) * alpha : 0,
+        facingAngle: from.attack ? from.facingAngle :
+          normalizeAngle(from.facingAngle + normalizeAngle(to.facingAngle - from.facingAngle) * alpha),
       };
     });
+    const from = previous.message.dummy;
+    const to = next.message.dummy;
+    const dummy = from && to && from.state !== 'DEFEATED' ? {
+      ...from,
+      x: from.x + (to.x - from.x) * alpha,
+      y: from.y + (to.y - from.y) * alpha,
+      z: from.z > 0 ? from.z + (to.z - from.z) * alpha : 0,
+      facingAngle: from.attack ? from.facingAngle :
+        normalizeAngle((from.facingAngle ?? Math.PI) + normalizeAngle((to.facingAngle ?? Math.PI) - (from.facingAngle ?? Math.PI)) * alpha),
+    } : from;
+    return { players, dummy, hits: this.feedback.takeThrough(previous.message.tick) };
   }
 }

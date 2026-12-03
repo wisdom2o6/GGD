@@ -1,7 +1,10 @@
 import type { Vec2 } from './math.ts';
+import { isAttackPhase, type AttackPhase } from './combat.ts';
+import type { OnlineAction } from './Player.ts';
 
 export const PROTOCOL_VERSION = 1;
 export const MAX_CLIENT_MESSAGE_BYTES = 1024;
+export const MAX_COMBAT_EVENTS = 128;
 
 export interface PlayerSnapshot {
   id: string;
@@ -9,22 +12,58 @@ export interface PlayerSnapshot {
   y: number;
   facingAngle: number;
   state: 'IDLE' | 'MOVE';
+  z?: number;
+  dashing?: boolean;
+  hp?: number;
+  maxHp?: number;
+  reaction?: 'STAGGER' | 'DEFEATED';
+  attack?: { phase: AttackPhase; air: boolean };
   lastProcessedSeq: number;
+}
+
+export interface ActionRequest {
+  id: number;
+  type: OnlineAction;
+}
+
+export interface DummySnapshot extends Vec2 {
+  id: string;
+  z: number;
+  hp: number;
+  maxHp: number;
+  state: 'IDLE' | 'AIRBORNE' | 'STAGGER' | 'DEFEATED';
+  facingAngle?: number;
+  attack?: { phase: AttackPhase; targetId?: string };
+}
+
+export interface CombatHit extends Vec2 {
+  type: 'MELEE_HIT';
+  id: number;
+  tick: number;
+  attackerId: string;
+  targetId: string;
+  damage: number;
 }
 
 type Versioned = { version: typeof PROTOCOL_VERSION };
 
 export type ClientMessage = Versioned & (
   | { type: 'join' }
-  | { type: 'input'; seq: number; move: Vec2; aim: Vec2 }
+  | { type: 'input'; seq: number; move: Vec2; aim: Vec2; action?: ActionRequest }
   | { type: 'ping'; nonce: number }
 );
 
 export type InputMessage = Extract<ClientMessage, { type: 'input' }>;
 
 export type ServerMessage = Versioned & (
-  | { type: 'welcome'; playerId: string; world: { width: number; height: number }; tickRate: number; snapshotRate: number }
-  | { type: 'snapshot'; tick: number; serverTime: number; players: PlayerSnapshot[] }
+  | {
+    type: 'welcome'; playerId: string; world: { width: number; height: number };
+    tickRate: number; snapshotRate: number; movementAbilities?: true; meleeCombat?: true;
+  }
+  | {
+    type: 'snapshot'; tick: number; serverTime: number; players: PlayerSnapshot[]; dummy?: DummySnapshot;
+    combatEvents?: CombatHit[]; counterattackEvents?: CombatHit[];
+  }
   | { type: 'pong'; nonce: number; serverTime: number }
   | { type: 'error'; code: string }
 );
@@ -58,6 +97,11 @@ function isVector(value: unknown, min: number, max: number): value is Vec2 {
     isInRange(value.x, min, max) && isInRange(value.y, min, max);
 }
 
+function isActionRequest(value: unknown): value is ActionRequest {
+  return isObject(value) && Object.keys(value).length === 2 &&
+    isCounter(value.id) && (value.type === 'JUMP' || value.type === 'DASH' || value.type === 'ATTACK');
+}
+
 export function parseClientMessage(text: string):
   { message: ClientMessage } | { error: string } {
   const data = readObject(text);
@@ -70,12 +114,15 @@ export function parseClientMessage(text: string):
     case 'join':
       if (fieldCount === 2) return { message: { version, type: 'join' } };
       break;
-    case 'input':
-      if (fieldCount === 5 && isCounter(data.seq) &&
-        isVector(data.move, -1, 1) && isVector(data.aim, 0, 1)) {
-        return { message: { version, type: 'input', seq: data.seq, move: data.move, aim: data.aim } };
+    case 'input': {
+      const { seq, move, aim, action } = data;
+      if (!isCounter(seq) || !isVector(move, -1, 1) || !isVector(aim, 0, 1)) break;
+      if (fieldCount === 5 && action === undefined) return { message: { version, type: 'input', seq, move, aim } };
+      if (fieldCount === 6 && isActionRequest(action)) {
+        return { message: { version, type: 'input', seq, move, aim, action } };
       }
       break;
+    }
     case 'ping':
       if (fieldCount === 3 && isCounter(data.nonce)) {
         return { message: { version, type: 'ping', nonce: data.nonce } };
@@ -92,7 +139,38 @@ function isPlayerSnapshot(value: unknown): value is PlayerSnapshot {
     isInRange(value.x, 0, Number.MAX_SAFE_INTEGER) && isInRange(value.y, 0, Number.MAX_SAFE_INTEGER) &&
     isInRange(value.facingAngle, -Math.PI, Math.PI) &&
     (value.state === 'IDLE' || value.state === 'MOVE') &&
+    (value.z === undefined || isInRange(value.z, 0, Number.MAX_SAFE_INTEGER)) &&
+    (value.dashing === undefined || typeof value.dashing === 'boolean') &&
+    ((value.hp === undefined && value.maxHp === undefined) || isHealth(value.hp, value.maxHp)) &&
+    (value.reaction === undefined ||
+      (value.reaction === 'STAGGER' && typeof value.hp === 'number' && value.hp > 0) ||
+      (value.reaction === 'DEFEATED' && value.hp === 0 && value.attack === undefined && value.dashing !== true)) &&
+    (value.attack === undefined ||
+      (isObject(value.attack) && isAttackPhase(value.attack.phase) && typeof value.attack.air === 'boolean')) &&
     (value.lastProcessedSeq === -1 || isCounter(value.lastProcessedSeq));
+}
+
+function isHealth(hp: unknown, maxHp: unknown): boolean {
+  return isCounter(maxHp) && maxHp > 0 && isCounter(hp) && hp <= maxHp;
+}
+
+function isDummySnapshot(value: unknown): value is DummySnapshot {
+  return isObject(value) && typeof value.id === 'string' &&
+    isInRange(value.x, 0, Number.MAX_SAFE_INTEGER) && isInRange(value.y, 0, Number.MAX_SAFE_INTEGER) &&
+    isInRange(value.z, 0, Number.MAX_SAFE_INTEGER) && isHealth(value.hp, value.maxHp) &&
+    (value.facingAngle === undefined || isInRange(value.facingAngle, -Math.PI, Math.PI)) &&
+    (value.attack === undefined || (value.state === 'IDLE' && isObject(value.attack) &&
+      isInRange(value.facingAngle, -Math.PI, Math.PI) && isAttackPhase(value.attack.phase) &&
+      (value.attack.targetId === undefined || typeof value.attack.targetId === 'string'))) &&
+    (value.state === 'DEFEATED' ? value.hp === 0 : value.hp !== 0 &&
+      (value.state === 'IDLE' || value.state === 'AIRBORNE' || value.state === 'STAGGER'));
+}
+
+function isCombatHit(value: unknown): value is CombatHit {
+  return isObject(value) && value.type === 'MELEE_HIT' && isCounter(value.id) && isCounter(value.tick) &&
+    typeof value.attackerId === 'string' && typeof value.targetId === 'string' &&
+    isCounter(value.damage) && value.damage > 0 &&
+    isInRange(value.x, 0, Number.MAX_SAFE_INTEGER) && isInRange(value.y, 0, Number.MAX_SAFE_INTEGER);
 }
 
 export function parseServerMessage(text: string): ServerMessage | undefined {
@@ -102,20 +180,33 @@ export function parseServerMessage(text: string): ServerMessage | undefined {
   const version = PROTOCOL_VERSION;
   switch (data.type) {
     case 'welcome': {
-      const { playerId, world, tickRate, snapshotRate } = data;
+      const { playerId, world, tickRate, snapshotRate, movementAbilities, meleeCombat } = data;
       if (typeof playerId === 'string' && isObject(world) && isInRange(world.width, 1, Number.MAX_SAFE_INTEGER) &&
         isInRange(world.height, 1, Number.MAX_SAFE_INTEGER) && isCounter(tickRate) &&
-        isCounter(snapshotRate) && snapshotRate > 0 && tickRate >= snapshotRate) {
-        return { version, type: 'welcome', playerId, world: { width: world.width, height: world.height }, tickRate, snapshotRate };
+        isCounter(snapshotRate) && snapshotRate > 0 && tickRate >= snapshotRate &&
+        (movementAbilities === undefined || movementAbilities === true) && (meleeCombat === undefined || meleeCombat === true)) {
+        return {
+          version, type: 'welcome', playerId, world: { width: world.width, height: world.height },
+          tickRate, snapshotRate, movementAbilities, meleeCombat,
+        };
       }
       break;
     }
     case 'snapshot': {
-      const { tick, serverTime, players } = data;
-      if (isCounter(tick) && isCounter(serverTime) && Array.isArray(players) && players.every(isPlayerSnapshot)) {
-        return { version, type: 'snapshot', tick, serverTime, players };
-      }
-      break;
+      const { tick, serverTime, players, dummy, combatEvents, counterattackEvents } = data;
+      if (!isCounter(tick) || !isCounter(serverTime) || !Array.isArray(players) || !players.every(isPlayerSnapshot)) break;
+      if (dummy !== undefined && !isDummySnapshot(dummy)) break;
+      if (combatEvents !== undefined && (!dummy || !Array.isArray(combatEvents) || combatEvents.length > MAX_COMBAT_EVENTS ||
+        !combatEvents.every((event) => isCombatHit(event) && event.tick <= tick && event.targetId === dummy.id))) break;
+      if (counterattackEvents !== undefined && (!dummy || !Array.isArray(counterattackEvents) ||
+        counterattackEvents.length + (combatEvents?.length ?? 0) > MAX_COMBAT_EVENTS ||
+        !counterattackEvents.every((event) => isCombatHit(event) && event.tick <= tick &&
+          event.attackerId === dummy.id && event.targetId !== dummy.id))) break;
+      const snapshot: SnapshotMessage = { version, type: 'snapshot', tick, serverTime, players };
+      if (dummy) snapshot.dummy = dummy;
+      if (combatEvents) snapshot.combatEvents = combatEvents;
+      if (counterattackEvents) snapshot.counterattackEvents = counterattackEvents;
+      return snapshot;
     }
     case 'pong':
       if (isCounter(data.nonce) && isCounter(data.serverTime)) {

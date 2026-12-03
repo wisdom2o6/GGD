@@ -1,13 +1,23 @@
-import { DUMMY_ATTACK, MAX_Z_VISUAL } from '../shared/combat';
-import { Dummy } from '../shared/Dummy';
+import { AIR_COMBO, BASIC_COMBO, DUMMY_ATTACK, isAttackPhase, MAX_Z_VISUAL, type AttackFrameData, type AttackPhase } from '../shared/combat';
+import { DUMMY_RADIUS, type Dummy } from '../shared/Dummy';
 import { type ArenaBounds, Player } from '../shared/Player';
 import { Projectile } from '../shared/Projectile';
-import { PLAYER_RADIUS } from '../shared/config';
-import type { PlayerSnapshot } from '../shared/protocol';
+import { PLAYER_RADIUS, SIMULATION_HZ } from '../shared/config';
+import type { Vec2 } from '../shared/math';
+import { MAX_COMBAT_EVENTS, type CombatHit, type DummySnapshot, type PlayerSnapshot } from '../shared/protocol';
+import type { RenderFrame } from './network/NetworkClient';
+
+interface OnlinePlayerEffects {
+  airborne: boolean;
+  ripples: { x: number; y: number; maxRadius: number; startedAt: number }[];
+  ghosts: { x: number; y: number; z: number; angle: number; startedAt: number }[];
+}
 
 export class Renderer {
   private ctx: CanvasRenderingContext2D;
   private canvas: HTMLCanvasElement;
+  private onlineEffects = new Map<string, OnlinePlayerEffects>();
+  private onlineHits: { event: CombatHit; shownAt: number }[] = [];
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -49,7 +59,7 @@ export class Renderer {
     };
   }
 
-  renderOnline(players: PlayerSnapshot[], localId: string | undefined, arena: ArenaBounds) {
+  renderOnline({ players, dummy, hits }: RenderFrame, localId: string | undefined, arena: ArenaBounds, now: number) {
     this.clear();
     const ctx = this.ctx;
     const viewport = this.getArenaViewport(arena);
@@ -58,15 +68,132 @@ export class Renderer {
     ctx.scale(viewport.scale, viewport.scale);
     this.drawArena(arena);
 
+    this.onlineHits = dummy
+      ? this.onlineHits.filter(({ shownAt }) => now - shownAt < 600)
+        .concat(hits.map((event) => ({ event, shownAt: now }))).slice(-MAX_COMBAT_EVENTS)
+      : [];
+    if (dummy) this.drawOnlineDummy(dummy, now);
+
+    const visible = new Set(players.map((player) => player.id));
+    for (const id of this.onlineEffects.keys()) {
+      if (!visible.has(id)) this.onlineEffects.delete(id);
+    }
     for (const player of players) {
-      ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
-      ctx.beginPath();
-      ctx.arc(player.x + 6, player.y + 8, PLAYER_RADIUS * 0.9, 0, Math.PI * 2);
-      ctx.fill();
+      const z = player.z ?? 0;
       const color = player.id === localId ? '#58a6ff' : '#3fb950';
-      this.drawTriangle(player.x, player.y, PLAYER_RADIUS, player.facingAngle, color, true);
+      this.drawOnlineEffects(player, z, now, player.id === localId);
+      if (player.attack) {
+        const attack = player.attack.air ? AIR_COMBO[0] : BASIC_COMBO[0];
+        this.drawAttackArc(player, z, player.facingAngle, attack, player.attack.phase);
+      }
+      this.drawPlayerGround(player.x, player.y, z, PLAYER_RADIUS);
+      const defeated = player.reaction === 'DEFEATED';
+      const flash = this.onlineHits.some(({ event, shownAt }) => event.targetId === player.id && now - shownAt < 140);
+      let bodyColor = color;
+      if (defeated) bodyColor = '#6e7681';
+      else if (flash) bodyColor = '#ffffff';
+      else if (player.reaction === 'STAGGER') bodyColor = '#d29922';
+      const radius = PLAYER_RADIUS * this.getZScale(z);
+      this.drawTriangle(player.x, player.y, radius, player.facingAngle, bodyColor, true);
+      if (player.hp !== undefined && player.maxHp !== undefined) {
+        const top = player.y - radius - 12;
+        this.drawHealthBar(player.x, top, 42, player.hp / player.maxHp, color);
+        ctx.save();
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#c9d1d9';
+        ctx.font = '12px monospace';
+        ctx.fillText(defeated ? 'Đã gục' : `${player.hp}/${player.maxHp}`, player.x, top - 4);
+        ctx.restore();
+      }
+    }
+    this.drawHitFeedback(now);
+    ctx.restore();
+  }
+
+  private drawOnlineDummy(dummy: DummySnapshot, now: number) {
+    const defeated = dummy.state === 'DEFEATED';
+    const flashing = this.onlineHits.some(({ event, shownAt }) => event.targetId === dummy.id && now - shownAt < 120);
+    const color = flashing ? '#ffffff' : defeated ? '#6e7681' : dummy.state === 'IDLE' ? '#f85149' : '#ffd33d';
+    const top = dummy.y - DUMMY_RADIUS * this.getZScale(dummy.z);
+    if (dummy.attack && dummy.facingAngle !== undefined) {
+      this.drawDummyAttackArc(dummy, dummy.facingAngle, dummy.attack.phase);
+    }
+    this.drawDummyBody(dummy, dummy.z, DUMMY_RADIUS, color);
+    if (!defeated && dummy.facingAngle !== undefined) {
+      const ctx = this.ctx;
+      ctx.strokeStyle = '#e6edf3';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(dummy.x, dummy.y);
+      ctx.lineTo(dummy.x + Math.cos(dummy.facingAngle) * 18, dummy.y + Math.sin(dummy.facingAngle) * 18);
+      ctx.stroke();
+    }
+    this.drawHealthBar(dummy.x, top - 14, 56, dummy.hp / dummy.maxHp, '#f85149');
+
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.font = '12px monospace';
+    ctx.fillStyle = '#c9d1d9';
+    ctx.fillText(defeated ? 'Dummy đã gục' : `Dummy ${dummy.hp}/${dummy.maxHp}`, dummy.x, top - 19);
+    ctx.restore();
+  }
+
+  private drawHitFeedback(now: number) {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.font = 'bold 16px monospace';
+    ctx.textAlign = 'center';
+    for (const { event, shownAt } of this.onlineHits) {
+      const progress = (now - shownAt) / 600;
+      ctx.globalAlpha = 1 - progress;
+      ctx.fillStyle = '#ffd33d';
+      const offset = ((event.id % 3) - 1) * 26;
+      ctx.fillText(`-${event.damage}`, event.x + offset, event.y - 62 - progress * 24);
     }
     ctx.restore();
+  }
+
+  private drawOnlineEffects(player: PlayerSnapshot, z: number, now: number, local: boolean) {
+    const airborne = z > 0;
+    let effects = this.onlineEffects.get(player.id);
+    if (!effects) {
+      effects = { airborne, ripples: [], ghosts: [] };
+      this.onlineEffects.set(player.id, effects);
+    }
+    if (airborne !== effects.airborne) {
+      effects.ripples.push({ x: player.x, y: player.y, maxRadius: airborne ? 44 : 52, startedAt: now });
+      effects.airborne = airborne;
+    }
+    effects.ripples = effects.ripples.filter((ripple) => {
+      const age = (now - ripple.startedAt) / 1000;
+      const radius = PLAYER_RADIUS * 0.6 + age * 110;
+      const alpha = 0.7 - age * 2.2;
+      if (radius >= ripple.maxRadius || alpha <= 0) return false;
+      this.drawRipple(ripple.x, ripple.y, radius, alpha);
+      return true;
+    });
+
+    const lastGhost = effects.ghosts.at(-1);
+    if (player.dashing && (!lastGhost || now - lastGhost.startedAt >= 1000 / SIMULATION_HZ)) {
+      effects.ghosts.push({ x: player.x, y: player.y, z, angle: player.facingAngle, startedAt: now });
+    }
+    const color = local ? '88, 166, 255' : '63, 185, 80';
+    effects.ghosts = effects.ghosts.filter((ghost) => {
+      const alpha = 0.45 - (now - ghost.startedAt) / 1000 * 4.5;
+      if (alpha <= 0) return false;
+      this.drawTriangle(ghost.x, ghost.y, PLAYER_RADIUS * this.getZScale(ghost.z), ghost.angle, `rgba(${color}, ${alpha})`, false);
+      return true;
+    });
+  }
+
+  private drawRipple(x: number, y: number, radius: number, alpha: number) {
+    const ctx = this.ctx;
+    ctx.strokeStyle = `rgba(121, 192, 255, ${alpha})`;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(x, y, radius, 0, Math.PI * 2);
+    ctx.stroke();
   }
 
   private clear() {
@@ -136,11 +263,7 @@ export class Renderer {
 
     // Vòng sóng mặt đất khi giậm nhảy / tiếp đất
     for (const r of player.groundRipples) {
-      ctx.strokeStyle = `rgba(121, 192, 255, ${r.alpha})`;
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(r.x, r.y, r.radius, 0, Math.PI * 2);
-      ctx.stroke();
+      this.drawRipple(r.x, r.y, r.radius, r.alpha);
     }
 
     // Dư ảnh Dash / Skill 1
@@ -151,31 +274,8 @@ export class Renderer {
     }
 
     // Vùng quạt chém
-    if (
-      player.state === 'ATTACK_STARTUP' ||
-      player.state === 'ATTACK_ACTIVE' ||
-      player.state === 'ATTACK_RECOVERY'
-    ) {
-      const atk = player.currentAttackData;
-      ctx.beginPath();
-      ctx.moveTo(player.pos.x, player.pos.y);
-      ctx.arc(
-        player.pos.x,
-        player.pos.y,
-        atk.range * scale,
-        player.facingAngle - atk.arcAngle / 2,
-        player.facingAngle + atk.arcAngle / 2
-      );
-      ctx.closePath();
-
-      if (player.state === 'ATTACK_STARTUP') {
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.1)';
-      } else if (player.state === 'ATTACK_ACTIVE') {
-        ctx.fillStyle = player.isLauncherSwing ? 'rgba(63, 185, 80, 0.45)' : 'rgba(88, 166, 255, 0.45)';
-      } else {
-        ctx.fillStyle = 'rgba(210, 153, 34, 0.22)';
-      }
-      ctx.fill();
+    if (isAttackPhase(player.state)) {
+      this.drawAttackArc(player.pos, player.z, player.facingAngle, player.currentAttackData, player.state, player.isLauncherSwing);
     }
 
     // Vòng chém xuyên khi dùng Skill 1
@@ -202,27 +302,7 @@ export class Renderer {
       ctx.stroke();
     }
 
-    // Bóng đổ trên mặt đất
-    const shadowOffset = player.z * 0.55;
-    const shadowScale = Math.max(0.45, 1 - (player.z / MAX_Z_VISUAL) * 0.4);
-    ctx.fillStyle = `rgba(0, 0, 0, ${0.45 * shadowScale})`;
-    ctx.beginPath();
-    ctx.arc(
-      player.pos.x + 6 + shadowOffset,
-      player.pos.y + 8 + shadowOffset,
-      player.radius * 0.9 * shadowScale,
-      0,
-      Math.PI * 2
-    );
-    ctx.fill();
-
-    if (player.z > 0) {
-      ctx.strokeStyle = 'rgba(88, 166, 255, 0.35)';
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.arc(player.pos.x, player.pos.y, player.radius, 0, Math.PI * 2);
-      ctx.stroke();
-    }
+    this.drawPlayerGround(player.pos.x, player.pos.y, player.z, player.radius);
 
     const bodyColor =
       player.hitFlashTimer > 0
@@ -234,6 +314,45 @@ export class Renderer {
             : '#58a6ff';
 
     this.drawTriangle(player.pos.x, player.pos.y, player.radius * scale, player.facingAngle, bodyColor, true);
+  }
+
+  private drawAttackArc(
+    pos: Vec2, z: number, angle: number, attack: AttackFrameData, phase: AttackPhase, launcher = false,
+  ) {
+    const ctx = this.ctx;
+    ctx.beginPath();
+    ctx.moveTo(pos.x, pos.y);
+    ctx.arc(pos.x, pos.y, attack.range * this.getZScale(z), angle - attack.arcAngle / 2, angle + attack.arcAngle / 2);
+    ctx.closePath();
+    if (phase === 'ATTACK_STARTUP') ctx.fillStyle = 'rgba(255, 255, 255, 0.1)';
+    else if (phase === 'ATTACK_ACTIVE') ctx.fillStyle = launcher ? 'rgba(63, 185, 80, 0.45)' : 'rgba(88, 166, 255, 0.45)';
+    else ctx.fillStyle = 'rgba(210, 153, 34, 0.22)';
+    ctx.fill();
+  }
+
+  private drawPlayerGround(x: number, y: number, z: number, radius: number) {
+    const ctx = this.ctx;
+    // Bóng đổ trên mặt đất
+    const shadowOffset = z * 0.55;
+    const shadowScale = Math.max(0.45, 1 - (z / MAX_Z_VISUAL) * 0.4);
+    ctx.fillStyle = `rgba(0, 0, 0, ${0.45 * shadowScale})`;
+    ctx.beginPath();
+    ctx.arc(
+      x + 6 + shadowOffset,
+      y + 8 + shadowOffset,
+      radius * 0.9 * shadowScale,
+      0,
+      Math.PI * 2
+    );
+    ctx.fill();
+
+    if (z > 0) {
+      ctx.strokeStyle = 'rgba(88, 166, 255, 0.35)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(x, y, radius, 0, Math.PI * 2);
+      ctx.stroke();
+    }
   }
 
   private drawDummy(dummy: Dummy) {
@@ -250,63 +369,18 @@ export class Renderer {
       ctx.stroke();
     }
 
-    if (
-      dummy.state === 'ATTACK_STARTUP' ||
-      dummy.state === 'ATTACK_ACTIVE' ||
-      dummy.state === 'ATTACK_RECOVERY'
-    ) {
-      ctx.beginPath();
-      ctx.moveTo(dummy.pos.x, dummy.pos.y);
-      ctx.arc(
-        dummy.pos.x,
-        dummy.pos.y,
-        DUMMY_ATTACK.range,
-        dummy.facingAngle - DUMMY_ATTACK.arcAngle / 2,
-        dummy.facingAngle + DUMMY_ATTACK.arcAngle / 2
-      );
-      ctx.closePath();
-
-      if (dummy.state === 'ATTACK_STARTUP') {
-        ctx.fillStyle = 'rgba(248, 81, 73, 0.16)';
-      } else if (dummy.state === 'ATTACK_ACTIVE') {
-        ctx.fillStyle = 'rgba(248, 81, 73, 0.55)';
-      } else {
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
-      }
-      ctx.fill();
+    if (isAttackPhase(dummy.state)) {
+      this.drawDummyAttackArc(dummy.pos, dummy.facingAngle, dummy.state);
     }
 
-    const shadowOffset = dummy.z * 0.55;
-    const shadowScale = Math.max(0.45, 1 - (dummy.z / MAX_Z_VISUAL) * 0.4);
-    const shadowSize = dummy.radius * 2 * shadowScale;
-    ctx.fillStyle = `rgba(0, 0, 0, ${0.45 * shadowScale})`;
-    ctx.fillRect(
-      dummy.pos.x - shadowSize / 2 + 6 + shadowOffset,
-      dummy.pos.y - shadowSize / 2 + 8 + shadowOffset,
-      shadowSize,
-      shadowSize
-    );
-
-    if (dummy.z > 0) {
-      ctx.strokeStyle = 'rgba(248, 81, 73, 0.45)';
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.arc(dummy.pos.x, dummy.pos.y, dummy.radius, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-
-    ctx.fillStyle =
+    const bodyColor =
       dummy.hitFlashTimer > 0
         ? '#ffffff'
         : dummy.state === 'STAGGER' || dummy.state === 'AIRBORNE'
           ? '#ffd33d'
           : '#f85149';
-    ctx.fillRect(dummy.pos.x - scaledRadius, dummy.pos.y - scaledRadius, scaledRadius * 2, scaledRadius * 2);
-
-    ctx.fillStyle = '#30363d';
-    ctx.fillRect(dummy.pos.x - 28, dummy.pos.y - scaledRadius - 14, 56, 6);
-    ctx.fillStyle = '#f85149';
-    ctx.fillRect(dummy.pos.x - 28, dummy.pos.y - scaledRadius - 14, 56 * (dummy.hp / dummy.maxHp), 6);
+    this.drawDummyBody(dummy.pos, dummy.z, dummy.radius, bodyColor);
+    this.drawHealthBar(dummy.pos.x, dummy.pos.y - scaledRadius - 14, 56, dummy.hp / dummy.maxHp, '#f85149');
 
     if (dummy.damageTextTimer > 0) {
       ctx.fillStyle = '#ffd33d';
@@ -319,6 +393,52 @@ export class Renderer {
       ctx.font = 'bold 14px monospace';
       ctx.fillText(dummy.statusText, dummy.pos.x - 45, dummy.pos.y - scaledRadius - 42);
     }
+  }
+
+  private drawDummyAttackArc(pos: Vec2, angle: number, phase: AttackPhase) {
+    const ctx = this.ctx;
+    ctx.beginPath();
+    ctx.moveTo(pos.x, pos.y);
+    ctx.arc(pos.x, pos.y, DUMMY_ATTACK.range, angle - DUMMY_ATTACK.arcAngle / 2, angle + DUMMY_ATTACK.arcAngle / 2);
+    ctx.closePath();
+    if (phase === 'ATTACK_STARTUP') ctx.fillStyle = 'rgba(248, 81, 73, 0.16)';
+    else if (phase === 'ATTACK_ACTIVE') ctx.fillStyle = 'rgba(248, 81, 73, 0.55)';
+    else ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
+    ctx.fill();
+  }
+
+  private drawDummyBody(pos: Vec2, z: number, radius: number, color: string) {
+    const ctx = this.ctx;
+    const scaledRadius = radius * this.getZScale(z);
+    const shadowOffset = z * 0.55;
+    const shadowScale = Math.max(0.45, 1 - (z / MAX_Z_VISUAL) * 0.4);
+    const shadowSize = radius * 2 * shadowScale;
+    ctx.fillStyle = `rgba(0, 0, 0, ${0.45 * shadowScale})`;
+    ctx.fillRect(
+      pos.x - shadowSize / 2 + 6 + shadowOffset,
+      pos.y - shadowSize / 2 + 8 + shadowOffset,
+      shadowSize,
+      shadowSize
+    );
+
+    if (z > 0) {
+      ctx.strokeStyle = 'rgba(248, 81, 73, 0.45)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(pos.x, pos.y, radius, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    ctx.fillStyle = color;
+    ctx.fillRect(pos.x - scaledRadius, pos.y - scaledRadius, scaledRadius * 2, scaledRadius * 2);
+  }
+
+  private drawHealthBar(x: number, y: number, width: number, ratio: number, color: string) {
+    const left = x - width / 2;
+    this.ctx.fillStyle = '#30363d';
+    this.ctx.fillRect(left, y, width, 6);
+    this.ctx.fillStyle = color;
+    this.ctx.fillRect(left, y, width * ratio, 6);
   }
 
   private drawHUD(player: Player, dummy: Dummy, arena: ArenaBounds) {

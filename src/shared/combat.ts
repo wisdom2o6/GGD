@@ -12,6 +12,11 @@ export interface AttackFrameData {
 
 export const GRAVITY = 1350;
 export const MAX_Z_VISUAL = 260;
+export type AttackPhase = 'ATTACK_STARTUP' | 'ATTACK_ACTIVE' | 'ATTACK_RECOVERY';
+
+export function isAttackPhase(value: unknown): value is AttackPhase {
+  return value === 'ATTACK_STARTUP' || value === 'ATTACK_ACTIVE' || value === 'ATTACK_RECOVERY';
+}
 
 export const BASIC_COMBO: AttackFrameData[] = [
   {

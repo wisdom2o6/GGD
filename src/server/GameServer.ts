@@ -6,6 +6,7 @@ import { GameWorld, MAX_PLAYERS } from './GameWorld.ts';
 
 interface ClientSession {
   playerId?: string;
+  joinedTick?: number;
   alive: boolean;
   tokens: number;
   lastRefill: number;
@@ -105,8 +106,12 @@ export async function startGameServer({
         return;
       }
       session.playerId = playerId;
+      session.joinedTick = world.currentTick;
       clearTimeout(session.joinTimeout);
-      reply(socket, { version: PROTOCOL_VERSION, type: 'welcome', playerId, world: WORLD_SIZE, tickRate, snapshotRate });
+      reply(socket, {
+        version: PROTOCOL_VERSION, type: 'welcome', playerId, world: WORLD_SIZE, tickRate, snapshotRate,
+        movementAbilities: true, meleeCombat: true,
+      });
       log(`Player joined: ${playerId}`);
       return;
     }
@@ -166,9 +171,27 @@ export async function startGameServer({
       }
     }
     if (broadcast) {
-      const snapshot = JSON.stringify(world.snapshot(Date.now()));
+      const snapshot = world.snapshot(Date.now());
+      const events = world.drainCombatEvents();
+      function encode(joinedTick: number) {
+        const visible = events.filter((event) => event.tick > joinedTick);
+        const combatEvents = visible.filter((event) => event.targetId === snapshot.dummy?.id);
+        const counterattackEvents = visible.filter((event) => event.attackerId === snapshot.dummy?.id);
+        return JSON.stringify({
+          ...snapshot,
+          combatEvents: combatEvents.length ? combatEvents : undefined,
+          counterattackEvents: counterattackEvents.length ? counterattackEvents : undefined,
+        });
+      }
+      const payload = encode(-1);
       for (const [socket, session] of sessions) {
-        if (session.playerId) send(socket, snapshot);
+        if (session.joinedTick === undefined) continue;
+        const joinedTick = session.joinedTick;
+        if (events.length && events[0].tick <= joinedTick) {
+          send(socket, encode(joinedTick));
+        } else {
+          send(socket, payload);
+        }
       }
     }
   }, Math.max(1, Math.floor(stepMs / 2)));

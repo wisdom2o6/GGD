@@ -3,13 +3,20 @@ import { type Vec2, checkArcHit, clamp } from './math.ts';
 import type { ArenaBounds, Player } from './Player.ts';
 
 export type DummyState = 'IDLE' | 'ATTACK_STARTUP' | 'ATTACK_ACTIVE' | 'ATTACK_RECOVERY' | 'STAGGER' | 'AIRBORNE';
+export const DUMMY_RADIUS = 24;
+export const DUMMY_HIT_HEIGHT = 45;
+
+interface Counterattack {
+  candidates: Iterable<Player>;
+  onHit: (player: Player, damage: number) => void;
+}
 
 export class Dummy {
   pos: Vec2;
   vel: Vec2 = { x: 0, y: 0 };
   z: number = 0;
   vz: number = 0;
-  radius: number = 24;
+  radius: number = DUMMY_RADIUS;
   facingAngle: number = Math.PI;
 
   hp: number = 100;
@@ -26,13 +33,18 @@ export class Dummy {
   statusText: string = '';
   statusTextTimer: number = 0;
   groundSlamEffectTimer: number = 0;
+  private resetHealthOnDefeat: boolean;
 
-  constructor(x: number, y: number) {
+  constructor(x: number, y: number, resetHealthOnDefeat = true) {
     this.pos = { x, y };
+    this.resetHealthOnDefeat = resetHealthOnDefeat;
   }
 
   takeHit(damage: number, knockback: number, hitAngle: number, launchVz: number = 0) {
+    if (this.hp === 0) return 0;
+    const previousHp = this.hp;
     this.hp = Math.max(0, this.hp - damage);
+    const applied = previousHp - this.hp;
     this.hitFlashTimer = 0.12;
     this.lastDamageTaken = damage;
     this.damageTextTimer = 0.6;
@@ -59,9 +71,10 @@ export class Dummy {
       this.attackCooldownTimer = 1.2;
     }
 
-    if (this.hp <= 0) {
+    if (this.hp === 0 && this.resetHealthOnDefeat) {
       this.hp = this.maxHp;
     }
+    return applied;
   }
 
   applyStagger(duration: number) {
@@ -73,7 +86,10 @@ export class Dummy {
     this.statusTextTimer = duration;
   }
 
-  update(dt: number, arena: ArenaBounds, player: Player, triggerHitStop: (duration: number) => void) {
+  update(
+    dt: number, arena: ArenaBounds, player?: Player, triggerHitStop?: (duration: number) => void,
+    counterattack?: Counterattack,
+  ) {
     this.hitFlashTimer = Math.max(0, this.hitFlashTimer - dt);
     this.damageTextTimer = Math.max(0, this.damageTextTimer - dt);
     this.statusTextTimer = Math.max(0, this.statusTextTimer - dt);
@@ -88,7 +104,7 @@ export class Dummy {
         // Nếu rơi xuống với vận tốc lớn (bị đập từ trên không xuống)
         if (this.vz < -650) {
           this.groundSlamEffectTimer = 0.35;
-          triggerHitStop(0.06);
+          triggerHitStop?.(0.06);
         }
         this.z = 0;
         this.vz = 0;
@@ -100,6 +116,7 @@ export class Dummy {
 
     switch (this.state) {
       case 'IDLE': {
+        if (!player) break;
         this.facingAngle = Math.atan2(player.pos.y - this.pos.y, player.pos.x - this.pos.x);
         this.attackCooldownTimer -= dt;
         if (this.attackCooldownTimer <= 0) {
@@ -111,7 +128,7 @@ export class Dummy {
       }
 
       case 'ATTACK_STARTUP': {
-        if (this.stateTimer > DUMMY_ATTACK.startup * 0.4) {
+        if (player && this.stateTimer > DUMMY_ATTACK.startup * 0.4) {
           this.facingAngle = Math.atan2(player.pos.y - this.pos.y, player.pos.x - this.pos.x);
         }
         this.stateTimer -= dt;
@@ -125,26 +142,22 @@ export class Dummy {
       }
 
       case 'ATTACK_ACTIVE': {
-        // Chỉ đánh trúng khi chênh lệch độ cao Z nhỏ
-        if (!this.hasHitCurrentSwing && Math.abs(this.z - player.z) < 45) {
-          if (
-            checkArcHit(
-              this.pos,
-              this.facingAngle,
-              DUMMY_ATTACK.range,
-              DUMMY_ATTACK.arcAngle,
-              player.pos,
-              player.radius
-            )
-          ) {
+        if (!this.hasHitCurrentSwing) {
+          const candidates = counterattack?.candidates ?? (player ? [player] : []);
+          for (const candidate of candidates) {
+            if (candidate.hp <= 0 || Math.abs(this.z - candidate.z) >= DUMMY_HIT_HEIGHT ||
+              !checkArcHit(this.pos, this.facingAngle, DUMMY_ATTACK.range, DUMMY_ATTACK.arcAngle, candidate.pos, candidate.radius)) continue;
             this.hasHitCurrentSwing = true;
-            const result = player.receiveHit(DUMMY_ATTACK.damage, DUMMY_ATTACK.knockback, this.facingAngle, this);
+            const before = candidate.hp;
+            const result = candidate.receiveHit(DUMMY_ATTACK.damage, DUMMY_ATTACK.knockback, this.facingAngle, this, !counterattack);
             if (result === 'PARRIED') {
-              triggerHitStop(0.065);
+              triggerHitStop?.(0.065);
               return;
             } else if (result === 'HIT') {
-              triggerHitStop(0.04);
+              counterattack?.onHit(candidate, before - candidate.hp);
+              triggerHitStop?.(0.04);
             }
+            break;
           }
         }
 

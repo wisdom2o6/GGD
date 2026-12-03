@@ -35,10 +35,11 @@ VITE_WS_URL=ws://127.0.0.1:8081
 
 1. Mở URL của Vite trong hai cửa sổ trình duyệt, có thể dùng hai kích thước cửa sổ khác nhau.
 2. Kiểm tra mỗi cửa sổ báo hai người chơi. Tam giác xanh dương là nhân vật của cửa sổ hiện tại. Tam giác xanh lá là người chơi còn lại.
-3. Dùng WASD hoặc phím mũi tên trong một cửa sổ và quan sát chuyển động ở cửa sổ kia. Chuột điều khiển hướng nhìn.
-4. Đóng một cửa sổ và kiểm tra cửa sổ còn lại chỉ còn một người chơi.
-5. Chọn **Luyện tập offline** hoặc thêm `?mode=offline` vào URL để thử toàn bộ điều khiển chiến đấu. Chế độ này chạy khi máy chủ WebSocket đã tắt.
+3. Dùng WASD hoặc phím mũi tên để di chuyển, Space để nhảy và Shift để dash. Dash theo hướng đang di chuyển hoặc hướng nhân vật đang nhìn khi đứng yên.
+4. Đến gần dummy màu đỏ và bấm chuột trái để chém. Dummy chọn người còn HP gần nhất trong tầm. Khi thấy vùng báo đòn, chạy ra ngoài, dash hoặc nhảy đủ cao để né. Cả hai cửa sổ thấy pha phản công, HP và số sát thương.
+5. Đóng một cửa sổ và mở lại. Phiên mới thấy HP hiện tại của dummy và người chơi còn lại thấy nhân vật cũ biến mất.
+6. Chọn **Luyện tập offline** hoặc thêm `?mode=offline` vào URL để thử combo, parry, kỹ năng và đạn. Chế độ này chạy khi máy chủ WebSocket đã tắt.
 
-Online hiện hỗ trợ di chuyển và hướng nhìn. Nhảy, dash, combo, parry, hất tung, kỹ năng, đạn và dummy chỉ có trong chế độ offline. Máy chủ giữ trạng thái trong RAM và mỗi lần kết nối lại cấp một ID mới.
+Dummy và người chơi gục ở 0 HP, sau đó trở lại điểm spawn với đầy HP sau 0,6 giây. Sát thương online chỉ áp dụng giữa dummy và người chơi. Trạng thái nằm trong RAM và mỗi lần kết nối lại cấp một ID người chơi mới.
 
 [Kiến trúc](docs/ARCHITECTURE.md) · [Giao thức](docs/NETWORK_PROTOCOL.md) · [Tiến độ](docs/PROGRESS.md) · [Quyết định](docs/DECISIONS.md) · [Lộ trình](docs/ROADMAP.md)
