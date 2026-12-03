@@ -6,8 +6,12 @@ try {
   if (port !== undefined && (!Number.isInteger(port) || port < 1 || port > 65535)) {
     throw new Error('WQL_SERVER_PORT must be an integer from 1 to 65535');
   }
-  const server = await startGameServer({ host, port });
-  console.log(`Game server listening on ${host}:${server.port}`);
+  const combatMode = (process.env.GAME_MODE ?? 'PVE').trim().toUpperCase();
+  if (combatMode !== 'PVE' && combatMode !== 'PVP') {
+    throw new Error('GAME_MODE must be pve or pvp');
+  }
+  const server = await startGameServer({ host, port, combatMode });
+  console.log(`Game server listening on ${host}:${server.port} (${combatMode})`);
 
   async function shutdown() {
     try {

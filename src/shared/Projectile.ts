@@ -38,10 +38,21 @@ export class Projectile {
   }
 
   update(dt: number, arena: ArenaBounds, dummy: Dummy, triggerHitStop?: (duration: number) => void, swept = false): number {
-    if (!this.alive) return 0;
+    const start = this.advance(dt, arena, !swept);
+    if (!start) return 0;
+    const time = this.contactTime(swept ? start : this.pos, dummy);
+    if (time === undefined) return 0;
+    this.stopAt(swept ? start : this.pos, time);
+    const damage = this.damageDummy(dummy);
+    triggerHitStop?.(0.025);
+    return damage;
+  }
+
+  advance(dt: number, arena: ArenaBounds, keepTrail = false): Vec2 | undefined {
+    if (!this.alive) return;
 
     const start = { x: this.pos.x, y: this.pos.y };
-    if (!swept) {
+    if (keepTrail) {
       this.trail.push(start);
       if (this.trail.length > PROJECTILE_CONFIG.trailLength) this.trail.shift();
     }
@@ -62,31 +73,30 @@ export class Projectile {
       this.pos.y > arena.height
     ) {
       this.alive = false;
-      return 0;
+      return;
     }
-
-    // Kiểm tra va chạm với Dummy (xét cả độ cao trục Z)
-    if (dummy.hp <= 0 || Math.abs(this.z - dummy.z) >= 65) return 0;
-    const radius = this.radius + dummy.radius;
-    const impact = swept ? this.findImpact(start, dummy.pos, radius) :
-      Math.hypot(dummy.pos.x - this.pos.x, dummy.pos.y - this.pos.y) <= radius ? this.pos : undefined;
-    if (!impact) return 0;
-
-    this.pos = impact;
-    const bonusMult = dummy.state === 'STAGGER' ? 1.5 : 1;
-    const damage = dummy.takeHit(Math.round(this.damage * bonusMult), this.knockback, this.angle, dummy.z > 0 ? 150 : 0);
-    this.alive = false;
-    triggerHitStop?.(0.025);
-    return damage;
+    return start;
   }
 
-  private findImpact(start: Vec2, center: Vec2, radius: number): Vec2 | undefined {
+  stopAt(start: Vec2, time: number) {
+    this.pos = { x: start.x + (this.pos.x - start.x) * time, y: start.y + (this.pos.y - start.y) * time };
+    this.alive = false;
+  }
+
+  damageDummy(dummy: Dummy) {
+    const bonusMult = dummy.state === 'STAGGER' ? 1.5 : 1;
+    return dummy.takeHit(Math.round(this.damage * bonusMult), this.knockback, this.angle, dummy.z > 0 ? 150 : 0);
+  }
+
+  contactTime(start: Vec2, target: Pick<Dummy, 'hp' | 'z' | 'pos' | 'radius'>): number | undefined {
+    if (target.hp <= 0 || Math.abs(this.z - target.z) >= 65) return;
+    const radius = this.radius + target.radius;
     const dx = this.pos.x - start.x;
     const dy = this.pos.y - start.y;
     const length = Math.hypot(dx, dy);
-    const offsetX = center.x - start.x;
-    const offsetY = center.y - start.y;
-    if (Math.hypot(offsetX, offsetY) <= radius) return start;
+    const offsetX = target.pos.x - start.x;
+    const offsetY = target.pos.y - start.y;
+    if (offsetX ** 2 + offsetY ** 2 <= radius ** 2) return 0;
     if (length === 0) return;
 
     const ux = dx / length;
@@ -96,6 +106,6 @@ export class Projectile {
     if (Math.abs(across) > radius) return;
     const entry = along - Math.sqrt(radius ** 2 - across ** 2);
     if (entry < 0 || entry > length) return;
-    return { x: start.x + ux * entry, y: start.y + uy * entry };
+    return entry / length;
   }
 }

@@ -76,7 +76,7 @@ export class Renderer {
     ctx.scale(viewport.scale, viewport.scale);
     this.drawArena(arena);
 
-    this.onlineEvents = dummy
+    this.onlineEvents = localId
       ? this.onlineEvents.filter(({ event, shownAt }) => now - shownAt < this.feedbackDuration(event))
         .concat(events.map((event) => ({ event, shownAt: now }))).slice(-MAX_COMBAT_EVENTS)
       : [];
@@ -98,7 +98,8 @@ export class Renderer {
       if (player.parry) this.drawParryRing(player, PLAYER_RADIUS, this.getZScale(z), player.parry);
       this.drawPlayerGround(player.x, player.y, z, PLAYER_RADIUS);
       const defeated = player.reaction === 'DEFEATED';
-      const flash = this.onlineEvents.some(({ event, shownAt }) => event.type === 'MELEE_HIT' && event.targetId === player.id && now - shownAt < 140);
+      const flash = this.onlineEvents.some(({ event, shownAt }) =>
+        event.type !== 'PARRY_SUCCESS' && event.targetId === player.id && now - shownAt < 140);
       let bodyColor = color;
       if (defeated) bodyColor = '#6e7681';
       else if (flash) bodyColor = '#ffffff';

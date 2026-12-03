@@ -35,6 +35,8 @@ Client vẽ nhân vật local từ snapshot mới nhất. Vị trí và góc nh�
 
 ## Đánh thường và dummy online
 
+Các quy tắc thứ tự và mục tiêu trong những mục về dummy, parry và phi kiếm mô tả PvE. Mục PvP bổ sung quy tắc dành cho giao tranh giữa người chơi.
+
 Offline dùng chuột trái để mở hoặc nối combo. Đòn khóa hướng ngắm khi bắt đầu, giảm vận tốc trong startup, lao nhẹ vào active, rồi giảm vận tốc trong recovery. Dummy có 100 HP, nhận knockback, có thể bị hất lên hoặc stagger khi đáp đất. Offline dummy theo dõi người chơi và tự tung đòn, khôi phục đầy HP ngay khi cạn, và dùng hit-stop khi trúng.
 
 Online và offline dùng chung cả sáu nhịp cận chiến của `Player`. Máy chủ giảm tuổi bộ đệm, cập nhật độ cao và cửa sổ combo, thử thao tác, xử lý đòn hoặc di chuyển, rồi kẹp tọa độ. Đánh thường bắt đầu từ `IDLE` hoặc `MOVE` và chọn bộ đất hoặc không theo Z của tick bắt đầu. Hướng ngắm khóa theo gói chứa yêu cầu. Máy chủ giữ nhịp mô phỏng đều khi trúng đòn.
@@ -146,7 +148,7 @@ sequenceDiagram
 
 Thứ tự mô phỏng giữ nguyên. Với từng player theo thứ tự vào trận, máy chủ chuyển thao tác đã xác thực vào bộ đệm, giảm hồi chiêu và tuổi thao tác, cập nhật độ cao và cửa sổ combo, thử kích hoạt, rồi cập nhật pha đánh, phòng thủ và vị trí. Sau khi tất cả player chạy xong, dummy xử lý pha đánh và thử người đã khóa trước, rồi người khác trong hình quạt theo thứ tự vào trận. Chỉ một người nhận tiếp xúc mỗi cú vung.
 
-Dummy chỉ gọi xử lý đòn khi đang active, chưa dùng tiếp xúc, người chơi còn HP, nằm trong hình quạt và chênh lệch Z nhỏ hơn 45. Dash được kiểm tra trước parry theo logic `receiveHit`. Hướng nhìn của player dùng để vẽ, không giới hạn hướng parry. Khi player đang `PARRY_ACTIVE`, tiếp xúc tiêu thụ cú vung, không trừ HP, áp dụng hai phản ứng trên và ghi một `PARRY_SUCCESS`. Khi không còn active, đòn hợp lệ trừ tối đa 20 HP, áp dụng knockback 380 và stagger 0,22 giây theo luồng cũ. Đòn hụt không tạo sự kiện. Nhịp mô phỏng online tiếp tục bình thường khi parry.
+Dummy chỉ gọi xử lý đòn khi đang active, chưa dùng tiếp xúc, người chơi còn HP, nằm trong hình quạt và chênh lệch Z nhỏ hơn 45. Dash được kiểm tra trước parry trong `receiveMeleeHit`. Hướng nhìn của player dùng để vẽ, không giới hạn hướng parry. Khi player đang `PARRY_ACTIVE`, tiếp xúc tiêu thụ cú vung, không trừ HP, áp dụng hai phản ứng trên và ghi một `PARRY_SUCCESS`. Khi không còn active, đòn hợp lệ trừ tối đa 20 HP, áp dụng knockback 380 và stagger 0,22 giây theo luồng cũ. Đòn hụt không tạo sự kiện. Nhịp mô phỏng online tiếp tục bình thường khi parry.
 
 Kích hoạt và giảm đồng hồ active diễn ra trước bước dummy trong cùng tick. Một yêu cầu hợp lệ có thể đỡ đòn ngay tick kích hoạt. Nếu đồng hồ xuống 0 ở tick có tiếp xúc, player đã vào recovery và chịu sát thương. Sau khi parry hoặc nhận sát thương, các thao tác đang đệm vẫn theo hạn và điều kiện cũ. Khi gục hoặc rời phiên, các thao tác cũ bị xóa. Player hồi sinh và dummy hồi sinh sau 0,6 giây với trạng thái mới; phiên mới không phát lại hiệu ứng.
 
@@ -163,7 +165,7 @@ sequenceDiagram
     S->>W: Chuyển yêu cầu đã xác thực
     W->>W: Thử kích hoạt và cập nhật pha phòng thủ
     W->>D: Cập nhật đòn dummy sau player
-    D->>W: Kiểm tra tiếp xúc rồi gọi receiveHit
+    D->>W: Kiểm tra tiếp xúc rồi gọi receiveMeleeHit
     alt PARRY_ACTIVE
         W->>W: Giữ HP, hồi cooldown và stagger dummy
         W-->>S: Snapshot cùng PARRY_SUCCESS
@@ -223,3 +225,52 @@ stateDiagram-v2
     Active --> Destroyed: Chủ sở hữu rời phiên
     Destroyed --> [*]
 ```
+
+## PvP authoritative
+
+`GAME_MODE=pvp` bật PvP toàn máy chủ khi khởi động. PvE là mặc định. Máy chủ thông báo chế độ qua WebSocket và client hiển thị trên thanh trạng thái. Cả hai chế độ dùng đấu trường 1280 × 720 và tối đa 64 phiên.
+
+| Nguồn → mục tiêu còn HP | PvE | PvP |
+| --- | --- | --- |
+| Player cận chiến → Dummy | Có | Có |
+| Dummy cận chiến → Player | Có | Có |
+| Player cận chiến → Player khác | — | Có |
+| Phi kiếm → Dummy | Có | Có |
+| Phi kiếm → Player khác owner | — | Có |
+| Đòn hoặc phi kiếm → chính người đánh | — | — |
+
+- **Cận chiến.** Mỗi cú vung có tối đa một tiếp xúc với toàn bộ mục tiêu. Máy chủ thử hình quạt gốc, hướng khóa khi bắt đầu, bán kính mục tiêu và chênh lệch Z nhỏ hơn 65. Chọn tâm gần nhất theo XY. Nếu bằng nhau, ưu tiên dummy rồi đến ID player nhỏ hơn theo thứ tự chuỗi. Hụt trong XY hoặc Z giữ lượt tiếp xúc. Dash và parry trong hình quạt dùng hết lượt, kể cả khi có mục tiêu khác trong tầm.
+- **Combo và sát thương.** Giữ cả ba nhịp đất và ba nhịp trên không, timing, bộ đệm, lunge và các quy tắc hủy/reset. Player nhận sát thương gốc của nhịp, kẹp theo HP còn lại, knockback ngang theo hướng đòn và stagger 0,22 giây. Hệ số ×1,5 khi stagger, hất tung và đập đất áp dụng cho dummy. Player trúng đòn giữ vận tốc Z hiện tại. Hai nhịp không đầu vẫn nâng vận tốc Z của người đánh lên ít nhất 170 đơn vị/s nếu trúng.
+- **Parry.** Giữ active 0,18 giây, recovery 0,28 giây và cooldown 0,45 giây. Đỡ cận chiến hợp lệ từ mọi hướng giữ HP, đưa defender về `IDLE` với cooldown 0 và vận tốc 120 đơn vị/s ngược hướng đòn. Player bị đỡ mất đòn, vận tốc ngang về 0, reset combo, xóa cờ trúng cùng thao tác đang chờ và vào stagger `PVP_PARRY_STAGGER_SECONDS = 0.85`. Các cooldown tiếp tục đếm. Một lần parry chỉ thưởng một lần. Đòn khác cùng tick có thể trúng sau khi defender về `IDLE`.
+- **Tam Kiếm Trận.** Giữ thông số, ID, owner và vòng đời ở mục phi kiếm. Mỗi phi kiếm chọn mục tiêu hợp lệ đầu tiên theo điểm vào vòng tròn trên đoạn bay, kể cả khi cả hai đầu đoạn nằm ngoài hình tròn. Phá hòa theo dummy rồi ID player. Player nhận 14 HP sát thương gốc, knockback 90 đơn vị/s và stagger 0,22 giây, giữ vận tốc Z. Ra biên hoặc hết hạn được xét trước va chạm. Phi kiếm dừng tại điểm tiếp xúc và biến mất.
+- **Phòng thủ phi kiếm.** Dùng khoảng cách XY và chênh lệch Z nhỏ hơn 65. Phi kiếm đi xuyên người đang dash và có thể chạm người phía sau. Parry không chặn hoặc phản xạ phi kiếm. Trúng phi kiếm trong parry active vẫn gây sát thương và ngắt parry, giữ hồi chiêu còn lại.
+- **Gục và hồi sinh.** Máy chủ bỏ người 0 HP khỏi tập mục tiêu, ngừng điều khiển, xóa thao tác cũ và dừng chuyển động. Sau 0,6 giây, người chơi về slot ban đầu với đầy HP, trạng thái mới, cùng ID và các watermark phiên. Trong PvP, hồi sinh diễn ra sau va chạm và có thể trúng từ tick kế tiếp. Slot luôn trong biên. Các nhân vật có thể đứng chồng vì đấu trường dùng di chuyển xuyên qua nhau. Phi kiếm đã phóng vẫn sống đến khi hết điều kiện bay hoặc owner rời phiên.
+
+### Thứ tự một tick PvP
+
+1. Chuyển thao tác hợp lệ vào bộ đệm từng player. Cập nhật timer, độ cao, kích hoạt thao tác, pha phòng thủ, cast và vị trí của toàn bộ player. Cast đủ startup tạo phi kiếm ở bước này. Ghi lại các cú vung đã bước vào xử lý active, gồm tick cuối chuyển sang recovery.
+2. Sắp xếp danh sách cú vung theo ID và bắt đầu tại chỉ số `tick % số cú vung`. Xét theo vòng, dùng hình học sau di chuyển của hai phía. Player đánh player và player đánh dummy dùng chung lượt tiếp xúc. Áp dụng sát thương và parry ngay. Đòn trúng hoặc kết liễu hủy cú vung của người bị trúng nếu cú đó còn chờ xử lý. Hai đòn trực tiếp đánh nhau vì thế không đổi sát thương trong cùng tick. Quy tắc xoay tránh đặc quyền theo thứ tự kết nối, nhưng kết quả vẫn phụ thuộc tick và tập người đang vung.
+3. Cập nhật dummy và phản công theo quy tắc cũ. Rồi di chuyển phi kiếm mới nhất trước, gồm kiếm vừa phóng. Kiếm đã sinh trong bước 1 vẫn tiếp tục nếu owner gục trong bước 2 hoặc 3.
+4. Hồi sinh entity đủ thời gian rồi phát snapshot đầy đủ khi tới kỳ 20 Hz. Giữ sự kiện từ tick tiếp xúc đến kỳ phát theo bộ lọc phiên và giới hạn hàng đợi.
+
+```mermaid
+sequenceDiagram
+    participant A as Client A
+    participant S as GameServer
+    participant W as GameWorld
+    participant B as Client B
+    A->>S: ATTACK với seq, action.id và aim
+    S->>W: Xác thực và đưa thao tác vào hàng đợi phiên A
+    W->>W: Cập nhật di chuyển, timer và phòng thủ của A và B
+    W->>W: Xét hình quạt và độ cao, chọn B, kiểm tra Dash và Parry
+    alt B parry hợp lệ
+        W->>W: Giữ HP của B, gián đoạn A, ghi PARRY_SUCCESS
+    else B nhận đòn
+        W->>W: Cập nhật HP, knockback và trạng thái gục, ghi MELEE_HIT
+    end
+    W-->>S: Snapshot và sự kiện từ mô phỏng
+    S-->>A: Phát kết quả theo phiên để A vẽ
+    S-->>B: Phát cùng trạng thái theo tick để B vẽ
+```
+
+Chi phí kiểm tra PvP tăng theo bình phương số player cho melee và theo tích số phi kiếm với số player cho đạn. 64 player và 384 phi kiếm cho tối đa 24.576 cặp phi kiếm–mục tiêu, gồm dummy và bỏ owner, trước khi lọc theo trạng thái. Máy chủ giữ 60 Hz mô phỏng, 20 Hz snapshot, 384 phi kiếm và ngắt socket khi hàng chờ gửi vượt 64 KiB ở lần gửi tiếp theo. Client giữ nội suy khoảng 100 ms, đồng bộ HP và phản hồi xác nhận theo snapshot.

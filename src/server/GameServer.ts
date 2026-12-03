@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { WebSocket, WebSocketServer, type RawData } from 'ws';
-import { DEFAULT_SERVER_PORT, MAX_PLAYERS, SIMULATION_HZ, SNAPSHOT_HZ, WORLD_SIZE } from '../shared/config.ts';
-import { MAX_CLIENT_MESSAGE_BYTES, parseClientMessage, PROTOCOL_VERSION, type ServerMessage } from '../shared/protocol.ts';
+import { DEFAULT_SERVER_PORT, MAX_PLAYERS, SIMULATION_HZ, SNAPSHOT_HZ, WORLD_SIZE, type CombatMode } from '../shared/config.ts';
+import { MAX_CLIENT_MESSAGE_BYTES, parseClientMessage, PROTOCOL_VERSION, PVP_SUBPROTOCOL, type ServerMessage } from '../shared/protocol.ts';
 import { GameWorld } from './GameWorld.ts';
 
 interface ClientSession {
@@ -18,6 +18,7 @@ interface ServerOptions {
   port?: number;
   tickRate?: number;
   snapshotRate?: number;
+  combatMode?: CombatMode;
   log?: (message: string) => void;
 }
 
@@ -30,6 +31,7 @@ export async function startGameServer({
   port = DEFAULT_SERVER_PORT,
   tickRate = SIMULATION_HZ,
   snapshotRate = SNAPSHOT_HZ,
+  combatMode = 'PVE',
   log = console.log,
 }: ServerOptions = {}) {
   if (!Number.isSafeInteger(tickRate) || !Number.isSafeInteger(snapshotRate) ||
@@ -37,7 +39,7 @@ export async function startGameServer({
     throw new RangeError('Expected 1 <= snapshotRate <= tickRate <= 1000');
   }
 
-  const world = new GameWorld();
+  const world = new GameWorld(combatMode);
   const sessions = new Map<WebSocket, ClientSession>();
   const webSocketOptions = {
     host,
@@ -99,6 +101,11 @@ export async function startGameServer({
         rejectMessage(socket, 'ALREADY_JOINED');
         return;
       }
+      if (combatMode === 'PVP' && socket.protocol !== PVP_SUBPROTOCOL) {
+        rejectMessage(socket, 'PVP_CLIENT_REQUIRED');
+        socket.close(1008, 'PvP client required');
+        return;
+      }
       const playerId = randomUUID();
       if (!world.spawn(playerId)) {
         rejectMessage(socket, 'SERVER_FULL');
@@ -109,7 +116,7 @@ export async function startGameServer({
       session.joinedTick = world.currentTick;
       clearTimeout(session.joinTimeout);
       reply(socket, {
-        version: PROTOCOL_VERSION, type: 'welcome', playerId, world: WORLD_SIZE, tickRate, snapshotRate,
+        version: PROTOCOL_VERSION, type: 'welcome', playerId, world: WORLD_SIZE, tickRate, snapshotRate, combatMode,
         movementAbilities: true, meleeCombat: true, meleeParry: true, projectileCombat: true,
       });
       log(`Player joined: ${playerId}`);
@@ -175,7 +182,7 @@ export async function startGameServer({
       const events = world.drainCombatEvents();
       function encode(joinedTick: number) {
         const visible = events.filter((event) => event.tick > joinedTick);
-        const combatEvents = visible.filter((event) => event.type === 'MELEE_HIT' && event.targetId === snapshot.dummy?.id);
+        const combatEvents = visible.filter((event) => event.type === 'MELEE_HIT' && event.attackerId !== snapshot.dummy?.id);
         const counterattackEvents = visible.filter((event) => event.type === 'MELEE_HIT' && event.attackerId === snapshot.dummy?.id);
         const parryEvents = visible.filter((event) => event.type === 'PARRY_SUCCESS');
         const projectileEvents = visible.filter((event) => event.type === 'PROJECTILE_HIT');

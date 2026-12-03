@@ -1,4 +1,4 @@
-import { DUMMY_ATTACK, DUMMY_GROUND_SLAM_SECONDS, GRAVITY } from './combat.ts';
+import { DUMMY_ATTACK, DUMMY_GROUND_SLAM_SECONDS, GRAVITY, PARRY_CONFIG } from './combat.ts';
 import { type Vec2, checkArcHit, clamp } from './math.ts';
 import type { ArenaBounds, Player } from './Player.ts';
 
@@ -150,7 +150,8 @@ export class Dummy {
               !checkArcHit(this.pos, this.facingAngle, DUMMY_ATTACK.range, DUMMY_ATTACK.arcAngle, candidate.pos, candidate.radius)) continue;
             this.hasHitCurrentSwing = true;
             const before = candidate.hp;
-            const result = candidate.receiveHit(DUMMY_ATTACK.damage, DUMMY_ATTACK.knockback, this.facingAngle, this, !counterattack);
+            const result = candidate.receiveMeleeHit(DUMMY_ATTACK.damage, DUMMY_ATTACK.knockback, this.facingAngle,
+              () => this.applyStagger(PARRY_CONFIG.staggerInflicted), !counterattack);
             if (result === 'PARRIED') {
               counterattack?.onParry(candidate);
               triggerHitStop?.(0.065);

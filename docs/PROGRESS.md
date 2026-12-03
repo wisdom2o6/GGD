@@ -60,8 +60,17 @@
 - Chrome đã kiểm tra combo đất, parry cận chiến và phi kiếm offline. Kiểm thử riêng giữ nguyên vệt sáng, sát thương và hit-stop 0,025 giây offline.
 - Một snapshot mẫu có 64 player và 192 phi kiếm thật sau khi đồng thời thi triển là 45.728 byte JSON. Khi nhân bản danh sách lên 384 phi kiếm để đo riêng kích thước, payload mẫu là 77.335 byte, chưa tính sự kiện. Đây là số đo kích thước mẫu, không phải kiểm thử tải mạng hoặc công suất 64 phiên.
 
+## Phase 2.4B
+
+- Baseline Phase 2.4A đạt typecheck, build và 64/64 bài kiểm thử. Sau triển khai, `npm run typecheck`, `npm run build` và `npm run test` đạt 80/80 trên Windows với Node.js 24.11.1. Chạy thử entry point máy chủ xác nhận bỏ `GAME_MODE` dùng PvE, `pvp` dùng PvP và giá trị sai dừng khởi động.
+- 15 bài kiểm thử mô phỏng mới bao phủ hai chế độ, sáu nhịp combo, trạng thái phòng thủ, thứ tự cùng tick, nhiều mục tiêu, va chạm đoạn bay, gục, hồi sinh, rời phiên và trần 128 sự kiện. Một bài WebSocket mới dùng ba phiên quan sát để đối chiếu melee, parry, phi kiếm và HP theo cùng tick. Bài này cũng kiểm tra từ chối client cũ trong PvP, trường mode và ID giả, sát thương/nhịp do client gửi, action trùng, vào sau và kết nối lại. Bộ test hồi quy PvE và offline vẫn đạt.
+- Hai phiên Chrome headless 1000 × 650 và 720 × 900 xác nhận PvE giữ B ở 100 HP sau chém và phi kiếm. PvP hiển thị đúng chế độ và cả A lẫn B đánh đối phương từ 100 xuống 85 HP, với snapshot khớp theo tick. Parry hai chiều giữ HP ở 85 và hiện xác nhận trên Canvas.
+- Trong các kịch bản Chrome cần vị trí chính xác, harness đặt XY/Z trước khi gửi phím và chuột thật. Combo đất đưa B từ 100 xuống 85, 65, 30. Combo trên không đưa B từ 100 xuống 82, 58, 13. Dash cận chiến và nhảy đủ cao giữ B ở 13. Một phi kiếm kết liễu B từ 13 xuống 0 trong lúc parry, sau đó B hồi sinh với 100 HP. A giữ 85 HP. Dummy trong PvP giảm 100 xuống 85. Tự kết nối lại xóa ID cũ và cấp ID mới với 100 HP. Offline vẽ pha đánh và nhảy, phi kiếm gây 14 HP lên dummy khi không mở socket game.
+- Phiên Chrome thứ ba 900 × 700 xác nhận khi A vung vào hai người, B gần hơn giảm 100 xuống 85 HP và C giữ 100 HP. Khi B dash, cả ba phiên thấy B và A giữ 85 HP. C giảm từ 100 xuống 86 ở lần quan sát một phi kiếm trúng và xuống 58 ở lần cả ba phi kiếm trúng.
+- Đo mô phỏng cục bộ với 64 player và hai bộ phi kiếm tổng hợp, sau 200 tick làm nóng và 1.000 mẫu mỗi bộ. 192 phi kiếm cho payload 37.201 byte và p95 bước mô phỏng 1,27 ms. 384 phi kiếm cho 62.839 byte và p95 2,88 ms. Mẫu không có sự kiện, mã hóa diễn ra ngoài phép đo thời gian, vị trí phi kiếm được đặt trước tick và không có socket. Số liệu mô tả workload này. Kiểm tra tải 64 phiên thật thuộc Phase 2.5.
+
 ## Giới hạn
 
-Online hỗ trợ sáu nhịp combo, dummy phản công, parry cận chiến và Tam Kiếm Trận vào dummy. PvP, projectile thù địch và phòng thủ projectile nằm ngoài phase này. Thế giới online nằm trong RAM, giới hạn 64 phiên và cho phép người chơi đi xuyên qua nhau. Dummy, phi kiếm, HP, hiệu ứng xác nhận và người chơi từ xa hiển thị trễ thêm khoảng 100 ms ở cấu hình mặc định. Kiếm tồn tại giữa hai snapshot có thể chỉ hiện vòng impact và số sát thương. Máy chủ chưa dùng prediction, rollback hoặc kiểm thử tải production.
+Thế giới online nằm trong RAM, giới hạn 64 phiên và cho phép người chơi đi xuyên qua nhau. Dummy, phi kiếm, HP, hiệu ứng xác nhận và người chơi từ xa hiển thị trễ khoảng 100 ms ở cấu hình mặc định. Kiếm tồn tại giữa hai snapshot có thể chỉ hiện vòng impact và số sát thương. Hai đòn PvP cùng tick chịu quy tắc ưu tiên xoay. Lượt tiếp xúc tại nơi đông người, stagger Parry và khả năng né phi kiếm cần kiểm thử cân bằng dưới độ trễ thật. Máy chủ chưa dùng prediction, rollback hoặc kiểm thử tải production.
 
-Xem [lộ trình Phase 2.4B](ROADMAP.md) cho PvP.
+Xem [lộ trình Phase 2.5](ROADMAP.md) cho kiểm thử chiến đấu và tối ưu mạng.

@@ -197,30 +197,45 @@ export class Player {
     return false;
   }
 
-  receiveHit(
-    damage: number, knockback: number, hitAngle: number, attacker: Dummy, resetHealthOnDefeat = true,
+  get evadesContact() {
+    return this.state === 'DASH' || this.state === 'SKILL_PIERCE';
+  }
+
+  receiveMeleeHit(
+    damage: number, knockback: number, hitAngle: number, onParry: () => void, resetHealthOnDefeat = true,
   ): 'DODGED' | 'PARRIED' | 'HIT' {
-    if (this.state === 'DASH' || this.state === 'SKILL_PIERCE') return 'DODGED';
+    if (this.evadesContact) return 'DODGED';
 
     if (this.state === 'PARRY_ACTIVE') {
       this.parryCooldownTimer = 0;
       this.state = 'IDLE';
       this.vel.x = -Math.cos(hitAngle) * 120;
       this.vel.y = -Math.sin(hitAngle) * 120;
-      attacker.applyStagger(PARRY_CONFIG.staggerInflicted);
+      onParry();
       return 'PARRIED';
     }
 
+    this.applyDamage(damage, knockback, hitAngle, resetHealthOnDefeat);
+    return 'HIT';
+  }
+
+  applyDamage(damage: number, knockback: number, hitAngle: number, resetHealthOnDefeat = false) {
+    const before = this.hp;
     this.hp = Math.max(0, this.hp - damage);
+    const applied = before - this.hp;
     if (this.hp === 0 && resetHealthOnDefeat) this.hp = this.maxHp;
 
     this.hitFlashTimer = 0.14;
     this.vel.x = Math.cos(hitAngle) * knockback;
     this.vel.y = Math.sin(hitAngle) * knockback;
+    this.applyStagger(0.22);
+    return applied;
+  }
+
+  applyStagger(duration: number) {
     this.state = 'STAGGER';
-    this.stateTimer = 0.22;
+    this.stateTimer = duration;
     this.comboIndex = 0;
-    return 'HIT';
   }
 
   update(
@@ -271,7 +286,7 @@ export class Player {
       case 'ATTACK_STARTUP':
       case 'ATTACK_ACTIVE':
       case 'ATTACK_RECOVERY':
-        this.updateAttack(dt, dummy, () => triggerHitStop(this.isLauncherSwing ? 0.05 : 0.035));
+        this.updateAttack(dt, () => this.hitDummy(dummy, () => triggerHitStop(this.isLauncherSwing ? 0.05 : 0.035)));
         break;
 
       case 'DASH': {
@@ -364,7 +379,27 @@ export class Player {
     this.hasHitCurrentSwing = false;
   }
 
-  private updateAttack(dt: number, dummy: Dummy, onHit: (damage: number) => void) {
+  hitDummy(dummy: Dummy, onHit: (damage: number) => void) {
+    const atk = this.currentAttackData;
+    if (!this.canContact(dummy)) return;
+    const bonusMult = dummy.state === 'STAGGER' ? 1.5 : 1;
+    const applied = dummy.takeHit(Math.round(atk.damage * bonusMult), atk.knockback, this.facingAngle, atk.launchVz);
+    this.hasHitCurrentSwing = true;
+    this.sustainAerialHit();
+    onHit(applied);
+  }
+
+  canContact(target: Pick<Player, 'hp' | 'z' | 'pos' | 'radius'>) {
+    const atk = this.currentAttackData;
+    return !this.hasHitCurrentSwing && target.hp > 0 && Math.abs(this.z - target.z) < 65 &&
+      checkArcHit(this.pos, this.facingAngle, atk.range, atk.arcAngle, target.pos, target.radius);
+  }
+
+  sustainAerialHit() {
+    if (this.z > 0 && (this.currentAttackData.launchVz ?? 0) > 0) this.vz = Math.max(this.vz, 170);
+  }
+
+  private updateAttack(dt: number, onActive: () => void) {
     switch (this.state) {
       case 'ATTACK_STARTUP': {
         this.vel.x *= 0.82;
@@ -385,14 +420,7 @@ export class Player {
         this.vel.x *= 0.8;
         this.vel.y *= 0.8;
 
-        if (!this.hasHitCurrentSwing && dummy.hp > 0 && Math.abs(this.z - dummy.z) < 65 &&
-          checkArcHit(this.pos, this.facingAngle, atk.range, atk.arcAngle, dummy.pos, dummy.radius)) {
-          const bonusMult = dummy.state === 'STAGGER' ? 1.5 : 1;
-          const applied = dummy.takeHit(Math.round(atk.damage * bonusMult), atk.knockback, this.facingAngle, atk.launchVz);
-          this.hasHitCurrentSwing = true;
-          if (this.z > 0 && (atk.launchVz ?? 0) > 0) this.vz = Math.max(this.vz, 170);
-          onHit(applied);
-        }
+        onActive();
 
         this.stateTimer -= dt;
         if (this.stateTimer <= 0) {
@@ -421,7 +449,7 @@ export class Player {
 
   updateMovement(
     dt: number, moveInput: Vec2, aimPos: Vec2, arena: ArenaBounds,
-    combat?: { dummy: Dummy; actionAim?: Vec2; onHit: (damage: number) => void; spawnVolley?: (...shots: Projectile[]) => void },
+    combat?: { actionAim?: Vec2; onActive: () => void; spawnVolley?: (...shots: Projectile[]) => void },
   ) {
     this.dashCooldownTimer = Math.max(0, this.dashCooldownTimer - dt);
     this.parryCooldownTimer = Math.max(0, this.parryCooldownTimer - dt);
@@ -448,7 +476,7 @@ export class Player {
     } else if (this.state === 'SKILL_CAST' && combat?.spawnVolley) {
       this.updateSwordVolley(dt, combat.spawnVolley);
     } else if (combat && isAttackPhase(this.state)) {
-      this.updateAttack(dt, combat.dummy, combat.onHit);
+      this.updateAttack(dt, combat.onActive);
     } else {
       this.updateFreeMovement(dt, moveInput, aimPos);
     }

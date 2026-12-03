@@ -9,7 +9,9 @@ import {
   parseClientMessage,
   parseServerMessage,
   PROTOCOL_VERSION,
+  PVP_SUBPROTOCOL,
   type ClientMessage,
+  type InputMessage,
   type ServerMessage,
 } from '../src/shared/protocol.ts';
 import { startGameServer } from '../src/server/GameServer.ts';
@@ -18,12 +20,12 @@ const version = PROTOCOL_VERSION;
 const join = { version, type: 'join' } as const;
 const aim = { x: 0.5, y: 0.5 };
 
-function movement(seq: number, x: number, y = 0): ClientMessage {
+function movement(seq: number, x: number, y = 0): InputMessage {
   return { version, type: 'input', seq, move: { x, y }, aim };
 }
 
-function connect(port: number) {
-  const socket = new WebSocket(`ws://127.0.0.1:${port}`);
+function connect(port: number, protocol?: string) {
+  const socket = new WebSocket(`ws://127.0.0.1:${port}`, protocol);
   const messages: ServerMessage[] = [];
   socket.on('message', (data) => {
     const message = parseServerMessage(data.toString());
@@ -51,6 +53,105 @@ function connect(port: number) {
     },
   };
 }
+
+test('three PvP sockets agree on melee, parry and projectile results with session-scoped replay protection',
+  { timeout: 12000 }, async (t) => {
+    const server = await startGameServer({ port: 0, log: () => {}, combatMode: 'PVP' });
+    t.after(() => server.close());
+    const legacy = connect(server.port);
+    await legacy.opened;
+    legacy.send(join);
+    await legacy.wait('error', (message) => message.code === 'PVP_CLIENT_REQUIRED');
+
+    const a = connect(server.port, PVP_SUBPROTOCOL);
+    const b = connect(server.port, PVP_SUBPROTOCOL);
+    const c = connect(server.port, PVP_SUBPROTOCOL);
+    const clients = [a, b, c];
+    const ids: string[] = [];
+    for (const client of clients) {
+      await client.opened;
+      client.send(join);
+      const welcome = await client.wait('welcome');
+      assert.equal(welcome.combatMode, 'PVP');
+      ids.push(welcome.playerId);
+    }
+    const [idA, idB, idC] = ids;
+    const action = (seq: number, id: number, type: 'ATTACK' | 'PARRY' | 'SKILL_2', right = true): ClientMessage => ({
+      ...movement(seq, 0), aim: { x: right ? 1 : 0, y: 0.35 }, action: { id, type },
+    });
+    const hp = (frame: { players: { id: string; hp?: number }[] }, id: string) => frame.players.find((p) => p.id === id)?.hp;
+    await c.wait('snapshot', (frame) => frame.players.length === 3 && frame.combatMode === 'PVP');
+
+    a.socket.send(JSON.stringify({ ...action(0, 0, 'ATTACK'), playerId: idB, combatMode: 'PVE' }));
+    await a.wait('error', (message) => message.code === 'INVALID_MESSAGE');
+    a.socket.send(JSON.stringify({ ...action(0, 0, 'ATTACK'), action: { id: 0, type: 'ATTACK', damage: 99, stage: 3 } }));
+    await a.wait('error', (message) => message.code === 'INVALID_MESSAGE' &&
+      a.messages.filter((entry) => entry.type === 'error').length >= 2);
+    a.send(action(0, 0, 'ATTACK'));
+    a.send(action(1, 0, 'ATTACK'));
+    const hit = await a.wait('snapshot', (frame) => frame.combatEvents?.some((event) => event.targetId === idB) === true);
+    for (const client of clients) {
+      const result = await client.wait('snapshot', (frame) => frame.tick === hit.tick);
+      assert.deepEqual(result.combatEvents, hit.combatEvents);
+      assert.deepEqual([hp(result, idA), hp(result, idB), hp(result, idC)], [100, 85, 100]);
+    }
+    assert.equal(hit.combatEvents?.length, 1);
+
+    await delay(500);
+    // Move A into reach again after knockback pushed B away.
+    a.send(movement(2, 1));
+    await a.wait('snapshot', (frame) => {
+      const first = frame.players.find((p) => p.id === idA);
+      const second = frame.players.find((p) => p.id === idB);
+      return !!first && !!second && second.x - first.x < 92;
+    });
+    a.send({ ...movement(3, 0), aim: { x: 1, y: 0.35 } });
+    b.send(action(0, 0, 'ATTACK', false));
+    a.send(action(4, 1, 'PARRY'));
+    const parry = await c.wait('snapshot', (frame) => frame.parryEvents?.some((event) => event.targetId === idA) === true);
+    for (const client of clients) {
+      const result = await client.wait('snapshot', (frame) => frame.tick === parry.tick);
+      assert.deepEqual(result.parryEvents, parry.parryEvents);
+      assert.equal(result.parryEvents?.[0].attackerId, idB);
+      assert.equal(hp(result, idA), 100);
+      assert.equal(result.players.find((p) => p.id === idB)?.reaction, 'STAGGER');
+    }
+
+    a.send(action(5, 2, 'SKILL_2'));
+    const impact = await b.wait('snapshot', (frame) => frame.projectileEvents?.some((event) => event.targetId === idB) === true);
+    for (const client of clients) {
+      const result = await client.wait('snapshot', (frame) => frame.tick === impact.tick);
+      assert.deepEqual(result.projectileEvents, impact.projectileEvents);
+      assert.equal(hp(result, idB), 85 - impact.projectileEvents!
+        .filter((event) => event.targetId === idB).reduce((sum, event) => sum + event.damage, 0));
+      assert.equal(hp(result, idA), 100);
+    }
+
+    const fourth = connect(server.port, PVP_SUBPROTOCOL);
+    await fourth.opened;
+    fourth.send(join);
+    await fourth.wait('welcome');
+    const initial = await fourth.wait('snapshot');
+    assert.ok(hp(initial, idB)! < 85);
+    for (const frame of [initial, ...fourth.messages.filter((message) => message.type === 'snapshot')]) {
+      for (const event of [...(frame.combatEvents ?? []), ...(frame.parryEvents ?? []), ...(frame.projectileEvents ?? [])]) {
+        assert.ok(event.id > impact.projectileEvents![0].id);
+      }
+    }
+    b.socket.close();
+    await a.wait('snapshot', (frame) => !frame.players.some((p) => p.id === idB));
+    const replacement = connect(server.port, PVP_SUBPROTOCOL);
+    await replacement.opened;
+    replacement.send(join);
+    const welcome = await replacement.wait('welcome');
+    assert.notEqual(welcome.playerId, idB);
+    const rejoined = await replacement.wait('snapshot');
+    assert.equal(hp(rejoined, welcome.playerId), 100);
+    assert.equal(rejoined.combatEvents, undefined);
+    assert.equal(rejoined.parryEvents, undefined);
+    replacement.send(action(0, 0, 'PARRY'));
+    await a.wait('snapshot', (frame) => frame.players.some((p) => p.id === welcome.playerId && p.parry === 'PARRY_ACTIVE'));
+  });
 
 test('two clients share authoritative movement, snapshots and despawning', { timeout: 10000 }, async (t) => {
   const server = await startGameServer({ port: 0, log: () => {} });

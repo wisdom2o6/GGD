@@ -21,3 +21,9 @@
 | Kiểm tra đoạn bay online | Đạn ở 60 Hz vẫn có thể lướt qua sát mép hitbox giữa hai mẫu. Kiểm tra giao đoạn với vòng tròn của Dummy ở tick hiện tại, giữ thứ tự hết hạn và ra biên trước tiếp xúc. Offline giữ phép thử tại vị trí cuối như bản gốc. |
 | Giữ phi kiếm sau khi chủ bị đánh bại | Phi kiếm đã tạo có vòng đời riêng. Rời phiên xóa kiếm của UUID đó. Giới hạn chung được suy ra từ số phiên và hai đợt có thể chồng trong khoảng hồi sinh. |
 | Dùng cùng mốc hiển thị cho phi kiếm và impact | Nội suy các mẫu cùng ID và dùng roster của tick đang hiển thị. Client dựng vệt theo vận tốc gốc và dùng sự kiện để vẽ cả impact của kiếm trúng trước khi xuất hiện trong snapshot. |
+| Cấu hình PvP toàn máy chủ, mặc định PvE | Chế độ cố định từ lúc khởi động. WebSocket subprotocol xác nhận client hiểu cách đọc PvP. UUID và quyền điều khiển vẫn gắn với socket. |
+| Một tiếp xúc mỗi cú vung PvP | Hình quạt và Z lọc mục tiêu. Khoảng cách XY, ưu tiên dummy và ID player quyết định lựa chọn. Đòn hụt giữ lượt, Dash hoặc Parry bên trong hitbox dùng hết lượt. |
+| Cập nhật mọi player trước melee PvP | Phòng thủ có hiệu lực nhất quán cùng tick. Dùng tick để xoay danh sách cú vung sắp theo ID. Đòn trúng gián đoạn cú vung còn chờ cùng tick. |
+| Parry PvP gây stagger 0,85 giây | Dùng cấu hình riêng cho player, xóa thao tác trước đó và giữ đồng hồ cooldown. Đòn vào player dùng sát thương gốc, phản ứng ngang và vật lý Z của player. |
+| Phi kiếm chọn tiếp xúc đầu tiên dọc đoạn bay | Phi kiếm gây sát thương một mục tiêu. Phi kiếm đi qua người đang dash. Phi kiếm có thể ngắt parry cận chiến và không phản xạ. |
+| Player PvP hồi sinh sau bước va chạm | Giữ delay 0,6 giây, slot trong biên và ID phiên. Mục tiêu nhận sát thương trở lại từ tick kế tiếp. |

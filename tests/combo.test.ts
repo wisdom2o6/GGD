@@ -292,7 +292,7 @@ test('offline and online share combo phase, aim and reset timing across misses a
       online.queueAction(press);
     }
     offline.update(DT, STILL, aim, WORLD_SIZE, dummy, [], () => {});
-    online.updateMovement(DT, STILL, aim, WORLD_SIZE, { dummy, onHit: () => {} });
+    online.updateMovement(DT, STILL, aim, WORLD_SIZE, { onActive: () => online.hitDummy(dummy, () => {}) });
     assert.deepEqual(online.pos, offline.pos);
     assert.equal(online.z, offline.z);
     assert.equal(online.state, offline.state);

@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { AIR_COMBO, BASIC_COMBO, DUMMY_ATTACK, isAttackPhase, isParryPhase } from '../shared/combat.ts';
-import { ACTION_BUFFER_SECONDS, INPUT_TIMEOUT_MS, MAX_ACTIVE_PROJECTILES, MAX_PENDING_ACTIONS, MAX_PLAYERS, WORLD_SIZE } from '../shared/config.ts';
+import {
+  ACTION_BUFFER_SECONDS, INPUT_TIMEOUT_MS, MAX_ACTIVE_PROJECTILES, MAX_PENDING_ACTIONS, MAX_PLAYERS,
+  PVP_PARRY_STAGGER_SECONDS, WORLD_SIZE, type CombatMode,
+} from '../shared/config.ts';
 import { Dummy } from '../shared/Dummy.ts';
 import { normalizeAngle, type Vec2 } from '../shared/math.ts';
 import { Player, type OnlineAction } from '../shared/Player.ts';
@@ -51,7 +54,7 @@ function playerSpawn(slot: number): Vec2 {
 export class GameWorld {
   private players = new Map<string, WorldPlayer>();
   private tick = 0;
-  private dummyId = randomUUID();
+  private dummyId: string = randomUUID();
   private dummy = new Dummy(DUMMY_SPAWN.x, DUMMY_SPAWN.y, false);
   private dummyTargetId?: string;
   private dummyResetRemaining = 0;
@@ -59,10 +62,16 @@ export class GameWorld {
   private combatEvents: CombatEvent[] = [];
   private nextProjectileId = 0;
   private projectiles: { id: number; ownerId: string; shot: Projectile }[] = [];
+  readonly combatMode: CombatMode;
+
+  constructor(combatMode: CombatMode = 'PVE') {
+    this.combatMode = combatMode;
+  }
 
   get currentTick() { return this.tick; }
 
   spawn(id: string): boolean {
+    if (this.players.has(id)) return false;
     const occupied = new Set([...this.players.values()].map(({ spawnSlot }) => spawnSlot));
     let slot = 0;
     while (occupied.has(slot)) slot++;
@@ -109,14 +118,16 @@ export class GameWorld {
   step(dt: number, now: number) {
     this.tick++;
     const wasDefeated = this.dummy.hp === 0;
-    // Map insertion order resolves hits before the shared Dummy moves this tick.
+    const pvp = this.combatMode === 'PVP';
+    const activeSwings: string[] = [];
+    const respawning: WorldPlayer[] = [];
     for (const [id, entry] of this.players) {
       const { player, input } = entry;
       if (player.hp === 0) {
         entry.resetRemaining -= dt;
         if (entry.resetRemaining <= 1e-9) {
-          const { x, y } = playerSpawn(entry.spawnSlot);
-          entry.player = new Player(x, y);
+          if (pvp) respawning.push(entry);
+          else this.respawn(entry);
         }
         continue;
       }
@@ -143,9 +154,14 @@ export class GameWorld {
         x: input.aim.x * WORLD_SIZE.width,
         y: input.aim.y * WORLD_SIZE.height,
       }, WORLD_SIZE, {
-        dummy: this.dummy,
         actionAim: entry.bufferedAction?.aim,
-        onHit: (damage) => this.recordHit(id, this.dummyId, damage, this.dummy.pos),
+        onActive: () => {
+          if (pvp) {
+            if (!player.hasHitCurrentSwing) activeSwings.push(id);
+          } else {
+            player.hitDummy(this.dummy, (damage) => this.recordHit(id, this.dummyId, damage, this.dummy.pos));
+          }
+        },
         spawnVolley: (...shots) => {
           if (this.projectiles.length + shots.length > MAX_ACTIVE_PROJECTILES) return;
           for (const shot of shots) this.projectiles.push({ id: this.nextProjectileId++, ownerId: id, shot });
@@ -154,18 +170,24 @@ export class GameWorld {
       if (fresh) entry.lastProcessedSeq = input.seq;
     }
 
+    if (activeSwings.length) {
+      // Rotate stable IDs each tick so connection order does not grant attack priority.
+      activeSwings.sort();
+      const first = this.tick % activeSwings.length;
+      for (let i = 0; i < activeSwings.length; i++) {
+        this.resolveMelee(activeSwings[(first + i) % activeSwings.length]);
+      }
+    }
+
     if (this.dummy.hp > 0) this.updateDummy(dt);
     // Match offline ordering: new shots move on their spawn tick, newest first, after Dummy.
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       const { id, ownerId, shot } = this.projectiles[i];
-      const damage = shot.update(dt, WORLD_SIZE, this.dummy, undefined, true);
-      if (damage > 0) {
-        this.recordEvent({
-          type: 'PROJECTILE_HIT', projectileId: id, attackerId: ownerId, targetId: this.dummyId, damage, z: shot.z, ...shot.pos,
-        });
-      }
+      if (pvp) this.resolveProjectile(dt, id, ownerId, shot);
+      else this.recordProjectileHit(id, ownerId, this.dummyId, shot, shot.update(dt, WORLD_SIZE, this.dummy, undefined, true));
       if (!shot.alive) this.projectiles.splice(i, 1);
     }
+    for (const entry of respawning) this.respawn(entry);
     if (this.dummy.hp > 0) return;
     if (!wasDefeated) {
       this.dummyTargetId = undefined;
@@ -173,6 +195,94 @@ export class GameWorld {
     } else {
       this.dummyResetRemaining -= dt;
       if (this.dummyResetRemaining <= 1e-9) this.dummy = new Dummy(DUMMY_SPAWN.x, DUMMY_SPAWN.y, false);
+    }
+  }
+
+  private respawn(entry: WorldPlayer) {
+    const { x, y } = playerSpawn(entry.spawnSlot);
+    entry.player = new Player(x, y);
+  }
+
+  private *playerTargets(attackerId: string) {
+    if (this.combatMode !== 'PVP') return;
+    for (const [id, entry] of this.players) {
+      if (id !== attackerId && entry.player.hp > 0) yield [id, entry] as const;
+    }
+  }
+
+  private resolveMelee(attackerId: string) {
+    const attacker = this.players.get(attackerId)!;
+    const { player } = attacker;
+    // The last active tick may already have advanced to recovery. Stagger cancels either phase.
+    if (!isAttackPhase(player.state) || player.hp === 0) return;
+    const distanceTo = ({ pos }: Player | Dummy) => (pos.x - player.pos.x) ** 2 + (pos.y - player.pos.y) ** 2;
+    let targetId = this.dummyId;
+    let distance = player.canContact(this.dummy) ? distanceTo(this.dummy) : Infinity;
+    let target: WorldPlayer | undefined;
+    for (const [id, entry] of this.playerTargets(attackerId)) {
+      if (!player.canContact(entry.player)) continue;
+      const candidate = distanceTo(entry.player);
+      if (candidate < distance || (candidate === distance && target && id < targetId)) {
+        target = entry;
+        targetId = id;
+        distance = candidate;
+      }
+    }
+    if (!target) {
+      if (distance < Infinity) player.hitDummy(this.dummy, (damage) => this.recordHit(attackerId, this.dummyId, damage, this.dummy.pos));
+      return;
+    }
+
+    const { damage, knockback } = player.currentAttackData;
+    const defender = target.player;
+    const before = defender.hp;
+    player.hasHitCurrentSwing = true;
+    const result = defender.receiveMeleeHit(damage, knockback, player.facingAngle, () => {
+      player.applyStagger(PVP_PARRY_STAGGER_SECONDS);
+      player.hasHitCurrentSwing = false;
+      player.bufferedAction = null;
+      player.bufferTimer = 0;
+      player.vel = { ...ZERO_MOVE };
+      attacker.actions.length = 0;
+      attacker.bufferedAction = undefined;
+    }, false);
+    if (result === 'PARRIED') {
+      this.recordEvent({ type: 'PARRY_SUCCESS', attackerId, targetId, ...player.pos });
+    } else if (result === 'HIT') {
+      player.sustainAerialHit();
+      this.recordHit(attackerId, targetId, before - defender.hp, defender.pos);
+      if (defender.hp === 0) this.defeatPlayer(targetId, target);
+    }
+  }
+
+  private resolveProjectile(dt: number, id: number, ownerId: string, shot: Projectile) {
+    const start = shot.advance(dt, WORLD_SIZE);
+    if (!start) return;
+    let targetId = this.dummyId;
+    let time = shot.contactTime(start, this.dummy) ?? Infinity;
+    let target: WorldPlayer | undefined;
+    for (const [candidateId, entry] of this.playerTargets(ownerId)) {
+      if (entry.player.evadesContact) continue;
+      const candidate = shot.contactTime(start, entry.player);
+      if (candidate === undefined) continue;
+      if (candidate < time || (candidate === time && target && candidateId < targetId)) {
+        time = candidate;
+        targetId = candidateId;
+        target = entry;
+      }
+    }
+    if (time === Infinity) return;
+    shot.stopAt(start, time);
+    const damage = target
+      ? target.player.applyDamage(shot.damage, shot.knockback, shot.angle)
+      : shot.damageDummy(this.dummy);
+    this.recordProjectileHit(id, ownerId, targetId, shot, damage);
+    if (target?.player.hp === 0) this.defeatPlayer(targetId, target);
+  }
+
+  private recordProjectileHit(id: number, ownerId: string, targetId: string, shot: Projectile, damage: number) {
+    if (damage > 0) {
+      this.recordEvent({ type: 'PROJECTILE_HIT', projectileId: id, attackerId: ownerId, targetId, damage, z: shot.z, ...shot.pos });
     }
   }
 
@@ -218,19 +328,24 @@ export class GameWorld {
         break;
       }
       this.recordHit(this.dummyId, id, damage, player.pos);
-      if (player.hp === 0) {
-        entry.resetRemaining = PLAYER_RESET_SECONDS;
-        entry.input = undefined;
-        entry.actions = [];
-        entry.bufferedAction = undefined;
-        player.bufferedAction = null;
-        player.z = 0;
-        player.vz = 0;
-        player.vel = { ...ZERO_MOVE };
-        if (this.dummyTargetId === id) this.dummyTargetId = undefined;
-      }
+      if (player.hp === 0) this.defeatPlayer(id, entry);
       break;
     }
+  }
+
+  private defeatPlayer(id: string, entry: WorldPlayer) {
+    const { player } = entry;
+    entry.resetRemaining = PLAYER_RESET_SECONDS;
+    entry.input = undefined;
+    entry.actions.length = 0;
+    entry.bufferedAction = undefined;
+    player.bufferedAction = null;
+    player.bufferTimer = 0;
+    player.hasHitCurrentSwing = false;
+    player.z = 0;
+    player.vz = 0;
+    player.vel = { ...ZERO_MOVE };
+    if (this.dummyTargetId === id) this.dummyTargetId = undefined;
   }
 
   private recordHit(attackerId: string, targetId: string, damage: number, pos: Vec2) {
@@ -252,6 +367,7 @@ export class GameWorld {
       type: 'snapshot',
       tick: this.tick,
       serverTime,
+      combatMode: this.combatMode,
       players: Array.from(this.players, ([id, { player, lastProcessedSeq }]) => {
         let attack: PlayerSnapshot['attack'];
         if (isAttackPhase(player.state)) {

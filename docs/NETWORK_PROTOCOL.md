@@ -77,3 +77,10 @@ Phiên bản vẫn là 1. Client hiện tại gửi `JUMP` hoặc `DASH` khi `we
 | Close 1001 | Máy chủ đang tắt |
 
 Máy chủ còn gửi WebSocket control ping mỗi 15 giây và kết thúc socket nếu đến lần kiểm tra kế tiếp vẫn chưa nhận control pong. Đây là heartbeat ở tầng WebSocket và chạy độc lập với tin nhắn JSON `ping`. Socket có hơn 64 KiB dữ liệu chờ gửi cũng bị ngắt.
+
+## Chế độ chiến đấu Phase 2.4B
+
+- `welcome.combatMode` và `snapshot.combatMode` nhận `"PVE"` hoặc `"PVP"`. Trường thiếu được hiểu là PvE để đọc server v1 cũ. Chế độ phải trùng từ welcome đến hết phiên. Client mới đề nghị WebSocket subprotocol `ggd-pvp-v1` để báo rằng nó đọc được snapshot PvP. PvE vẫn nhận client cũ. Trên máy chủ PvP, yêu cầu `join` thiếu subprotocol nhận `PVP_CLIENT_REQUIRED` và socket đóng với mã 1008.
+- JSON v1 giữ nguyên lệnh, `seq`, `action.id`, kích thước tin, giới hạn lưu lượng và quyền điều khiển gắn với phiên socket. Subprotocol chỉ xác nhận client hiểu PvP. Máy chủ quyết định chế độ và mục tiêu. Runtime validation loại trường thừa như mode, ID người bị đánh, ID owner, HP, sát thương, nhịp combo hoặc xác nhận tiếp xúc do client gửi.
+- Với snapshot PvP, `combatEvents` có thể chứa `MELEE_HIT` từ player sang player hoặc dummy. `parryEvents` nhận `PARRY_SUCCESS` từ tiếp xúc với attacker là player hoặc dummy, với `targetId` là player đã đỡ. `projectileEvents` có thể có mục tiêu player hoặc dummy. `counterattackEvents` vẫn dành cho đòn dummy. Các mảng PvE giữ nhóm sự kiện như các mục trên. ID sự kiện có thể trỏ đến entity vừa rời phiên giữa lúc tiếp xúc và lúc phát snapshot.
+- Mọi nhóm dùng chung trần 128 sự kiện. Khi đầy, máy chủ bỏ sự kiện cũ nhất và giữ ID tăng dần. Client cũng giới hạn phản hồi chờ hiển thị và bỏ sự kiện trùng. HP, phản ứng, gục và hồi sinh tiếp tục được gửi trong snapshot đầy đủ khi mất phản hồi nhất thời do giới hạn. Client vào sau hoặc kết nối lại chỉ nhận sự kiện xảy ra sau tick join của phiên mới.

@@ -3,12 +3,13 @@ import {
   AIR_COMBO, BASIC_COMBO, DUMMY_GROUND_SLAM_SECONDS, PROJECTILE_CONFIG, isAttackPhase, isParryPhase,
   type AttackPhase, type ParryPhase,
 } from './combat.ts';
-import { MAX_ACTIVE_PROJECTILES } from './config.ts';
+import { MAX_ACTIVE_PROJECTILES, type CombatMode } from './config.ts';
 import type { OnlineAction } from './Player.ts';
 
 export const PROTOCOL_VERSION = 1;
 export const MAX_CLIENT_MESSAGE_BYTES = 1024;
 export const MAX_COMBAT_EVENTS = 128;
+export const PVP_SUBPROTOCOL = 'ggd-pvp-v1';
 
 export interface PlayerSnapshot {
   id: string;
@@ -91,9 +92,11 @@ export type ServerMessage = Versioned & (
   | {
     type: 'welcome'; playerId: string; world: { width: number; height: number };
     tickRate: number; snapshotRate: number; movementAbilities?: true; meleeCombat?: true; meleeParry?: true; projectileCombat?: true;
+    combatMode?: CombatMode;
   }
   | {
     type: 'snapshot'; tick: number; serverTime: number; players: PlayerSnapshot[]; dummy?: DummySnapshot;
+    combatMode?: CombatMode;
     combatEvents?: CombatHit[]; counterattackEvents?: CombatHit[]; parryEvents?: ParrySuccess[];
     projectiles?: ProjectileSnapshot[]; projectileEvents?: ProjectileHit[];
   }
@@ -213,7 +216,7 @@ function isDummySnapshot(value: unknown): value is DummySnapshot {
 
 function isCombatContact(value: Record<string, unknown>): boolean {
   return isCounter(value.id) && isCounter(value.tick) &&
-    typeof value.attackerId === 'string' && typeof value.targetId === 'string' &&
+    typeof value.attackerId === 'string' && typeof value.targetId === 'string' && value.attackerId !== value.targetId &&
     isInRange(value.x, 0, Number.MAX_SAFE_INTEGER) && isInRange(value.y, 0, Number.MAX_SAFE_INTEGER);
 }
 
@@ -238,11 +241,17 @@ function isProjectileHit(value: unknown): value is ProjectileHit {
     isInRange(value.z, 0, Number.MAX_SAFE_INTEGER);
 }
 
+function isCombatMode(value: unknown): value is CombatMode | undefined {
+  return value === undefined || value === 'PVE' || value === 'PVP';
+}
+
 export function parseServerMessage(text: string): ServerMessage | undefined {
   const data = readObject(text);
   if (!data || data.version !== PROTOCOL_VERSION) return;
 
   const version = PROTOCOL_VERSION;
+  const { combatMode } = data;
+  if (!isCombatMode(combatMode)) return;
   switch (data.type) {
     case 'welcome': {
       const { playerId, world, tickRate, snapshotRate, movementAbilities, meleeCombat, meleeParry, projectileCombat } = data;
@@ -254,16 +263,19 @@ export function parseServerMessage(text: string): ServerMessage | undefined {
         return {
           version, type: 'welcome', playerId, world: { width: world.width, height: world.height },
           tickRate, snapshotRate, movementAbilities, meleeCombat, meleeParry, projectileCombat,
+          ...(combatMode === undefined ? {} : { combatMode }),
         };
       }
       break;
     }
     case 'snapshot': {
       const { tick, serverTime, players, dummy, combatEvents, counterattackEvents, parryEvents, projectiles, projectileEvents } = data;
+      const pvp = combatMode === 'PVP';
       if (!isCounter(tick) || !isCounter(serverTime) || !Array.isArray(players) || !players.every(isPlayerSnapshot)) break;
       if (dummy !== undefined && !isDummySnapshot(dummy)) break;
       if (combatEvents !== undefined && (!dummy || !Array.isArray(combatEvents) || combatEvents.length > MAX_COMBAT_EVENTS ||
-        !combatEvents.every((event) => isCombatHit(event) && event.tick <= tick && event.targetId === dummy.id))) break;
+        !combatEvents.every((event) => isCombatHit(event) && event.tick <= tick &&
+          event.attackerId !== dummy.id && (event.targetId === dummy.id || pvp)))) break;
       if (counterattackEvents !== undefined && (!dummy || !Array.isArray(counterattackEvents) ||
         counterattackEvents.length + (combatEvents?.length ?? 0) > MAX_COMBAT_EVENTS ||
         !counterattackEvents.every((event) => isCombatHit(event) && event.tick <= tick &&
@@ -271,7 +283,7 @@ export function parseServerMessage(text: string): ServerMessage | undefined {
       if (parryEvents !== undefined && (!dummy || !Array.isArray(parryEvents) ||
         parryEvents.length + (combatEvents?.length ?? 0) + (counterattackEvents?.length ?? 0) > MAX_COMBAT_EVENTS ||
         !parryEvents.every((event) => isParrySuccess(event) && event.tick <= tick &&
-          event.attackerId === dummy.id && event.targetId !== dummy.id))) break;
+          (event.attackerId === dummy.id || pvp) && event.targetId !== dummy.id))) break;
       if (projectiles !== undefined) {
         if (!Array.isArray(projectiles) || projectiles.length > MAX_ACTIVE_PROJECTILES || !projectiles.every(isProjectile)) break;
         const owners = new Set(players.map((player) => player.id));
@@ -281,8 +293,10 @@ export function parseServerMessage(text: string): ServerMessage | undefined {
       if (projectileEvents !== undefined && (!dummy || !Array.isArray(projectileEvents) ||
         projectileEvents.length + (combatEvents?.length ?? 0) + (counterattackEvents?.length ?? 0) +
           (parryEvents?.length ?? 0) > MAX_COMBAT_EVENTS ||
-        !projectileEvents.every((event) => isProjectileHit(event) && event.tick <= tick && event.targetId === dummy.id))) break;
+        !projectileEvents.every((event) => isProjectileHit(event) && event.tick <= tick &&
+          event.attackerId !== dummy.id && (event.targetId === dummy.id || pvp)))) break;
       const snapshot: SnapshotMessage = { version, type: 'snapshot', tick, serverTime, players };
+      if (combatMode) snapshot.combatMode = combatMode;
       if (dummy) snapshot.dummy = dummy;
       if (combatEvents) snapshot.combatEvents = combatEvents;
       if (counterattackEvents) snapshot.counterattackEvents = counterattackEvents;

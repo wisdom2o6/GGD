@@ -30,11 +30,11 @@ Hoàn thành Tam Kiếm Trận, ownership, vòng đời, va chạm XY/Z và sự
 
 ## Phase 2.4B | PvP authoritative
 
-Định nghĩa mục tiêu hợp lệ, quyền gây sát thương, thứ tự tiếp xúc, góc trúng và tương tác với Jump/Dash/Parry trước khi bật đánh giữa người chơi. Kiểm thử quyền owner và điều kiện kết thúc khi người chơi rời phiên hoặc gục.
+Hoàn thành PvP tùy chọn ở máy chủ, với combo, phản ứng, Parry và Tam Kiếm Trận theo cùng snapshot authoritative. PvE mặc định và offline tiếp tục hoạt động. Kiểm thử ưu tiên nhiều mục tiêu, thứ tự cùng tick, quyền owner, rời phiên, gục và hồi sinh.
 
 ## Phase 2.5 | Kiểm thử chiến đấu và tối ưu mạng
 
-Đo thời gian từ lúc server bắt đầu telegraph đến lúc client vẽ, từ lúc bấm parry đến lúc server xử lý và từ lúc xử lý đến lúc client xác nhận. Đo thêm jitter, tải và chi phí snapshot. Mở rộng các bài kiểm thử về input đồng thời, rời phiên và chính xác hitbox.
+Đo thời gian từ lúc server bắt đầu telegraph đến lúc client vẽ, từ lúc bấm parry đến lúc server xử lý và từ lúc xử lý đến lúc client xác nhận. Đo CPU, jitter, băng thông và hàng đợi gửi với 64 socket thật khi giao tranh dày. Đo riêng chi phí va chạm và mã hóa snapshot, tỷ lệ tràn phản hồi và số tick bù trước khi chọn tối ưu. Kiểm thử cơ chế ưu tiên cùng tick dưới độ trễ khác nhau, công bằng theo mẫu input, mật độ spawn, combo trên không, stagger PvP 0,85 giây và quy tắc dash xuyên phi kiếm.
 
 ## Phase 3 | Xác thực và cơ sở dữ liệu
 

@@ -1,9 +1,10 @@
 import type { ArenaBounds, OnlineAction } from '../../shared/Player';
-import { ACTION_BUFFER_SECONDS, INPUT_TIMEOUT_MS, MAX_PENDING_ACTIONS, WORLD_SIZE } from '../../shared/config';
+import { ACTION_BUFFER_SECONDS, INPUT_TIMEOUT_MS, MAX_PENDING_ACTIONS, WORLD_SIZE, type CombatMode } from '../../shared/config';
 import { clamp, normalizeAngle, type Vec2 } from '../../shared/math';
 import {
   parseServerMessage,
   PROTOCOL_VERSION,
+  PVP_SUBPROTOCOL,
   type ClientMessage,
   type ActionRequest,
   type CombatEvent,
@@ -42,6 +43,7 @@ export class NetworkClient {
   private meleeCombat = false;
   private meleeParry = false;
   private projectileCombat = false;
+  private combatMode: CombatMode = 'PVE';
   private actions: { request: ActionRequest; pressedAt: number; aim?: Vec2 }[] = [];
   private feedback = new CombatFeedback();
   private snapshots: ReceivedSnapshot[] = [];
@@ -59,7 +61,7 @@ export class NetworkClient {
     this.report('Đang kết nối…');
     let socket: WebSocket;
     try {
-      socket = new WebSocket(this.url);
+      socket = new WebSocket(this.url, PVP_SUBPROTOCOL);
     } catch {
       this.report('URL WebSocket không hợp lệ.');
       return;
@@ -84,9 +86,15 @@ export class NetworkClient {
         this.meleeCombat = message.meleeCombat === true;
         this.meleeParry = message.meleeParry === true;
         this.projectileCombat = message.projectileCombat === true;
+        this.combatMode = message.combatMode ?? 'PVE';
         this.interpolationDelay = 2000 / message.snapshotRate;
-        this.report('Đã kết nối · Đang chờ trạng thái đấu trường…');
+        this.report(`Đã kết nối · ${this.combatMode === 'PVP' ? 'PvP bật' : 'PvE'} · Đang chờ đấu trường…`);
       } else if (message.type === 'snapshot' && this.playerId) {
+        if ((message.combatMode ?? 'PVE') !== this.combatMode) {
+          detail = 'Chế độ đấu trường không đúng.';
+          socket.close(4000, 'Combat mode mismatch');
+          return;
+        }
         const latest = this.snapshots.at(-1);
         if (latest && message.tick <= latest.message.tick) return;
         const events = [
@@ -101,7 +109,7 @@ export class NetworkClient {
           projectiles: new Map(message.projectiles?.map((shot) => [shot.id, shot])),
         });
         if (this.snapshots.length > 8) this.snapshots.shift();
-        this.report(`Đã kết nối · ${message.players.length} người chơi`);
+        this.report(`Đã kết nối · ${this.combatMode === 'PVP' ? 'PvP bật' : 'PvE'} · ${message.players.length} người chơi`);
       } else if (message.type === 'error') {
         detail = message.code;
         this.report(`Máy chủ báo lỗi (${message.code}).`);

@@ -10,3 +10,5 @@ export const MAX_PLAYERS = 64;
 // Three swords per volley; an earlier volley may survive an owner's 0.6 s respawn.
 export const MAX_ACTIVE_PROJECTILES = MAX_PLAYERS * 6;
 export const DEFAULT_SERVER_PORT = 8080;
+export type CombatMode = 'PVE' | 'PVP';
+export const PVP_PARRY_STAGGER_SECONDS = 0.85;
