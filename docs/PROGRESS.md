@@ -95,6 +95,16 @@
 - Trace hữu hạn ghi nhận thực thi action, melee/parry và ba phi kiếm từ một cast. Legacy/compact dùng cùng wire schema và acknowledgement hướng cũ. Quét parry 14.976 trial và thử phím E theo telegraph trên Chrome cho thấy cửa sổ nhập dịch theo latency.
 - Baseline 97/97 test, bản mới 102/102, build và typecheck đạt. Chrome mixed/legacy, PvE, PvP và offline đã kiểm tra. Hai lượt 64 PvP với tám socket pause ngắt đúng tám socket mỗi lượt và giữ nhóm khỏe. [Đo độ trễ và lệnh tái lập](benchmarks/LATENCY_RESPONSIVENESS.md)
 
+## Phase 2.5E
+
+- Đối chiếu 400 fixture thứ tự/arrival, 54 combo, 100 duel WebSocket gồm tải nền 8/32/64 client, và 51.968 lượt parry xác định. Parity cố định ưu tiên một ID trong fixture. Đổi uplink đảo kết quả duel có lịch gửi cùng lúc.
+- Chrome đo riêng mốc startup snapshot, receipt và Canvas. Cue ở receipt giúp Ground 1 loopback, còn tải 50/50 chưa cho kết quả tương tự. Runtime giữ timeline, luật chiến đấu, giao thức và thông số sản phẩm. [Báo cáo và lệnh tái lập](benchmarks/PVP_FAIRNESS_BALANCE.md)
+- Typecheck, build và 107/107 test đạt. Hai lượt 64 client đo 20 giây giữ gần 60/20 Hz. Slow receiver chỉ ngắt socket dừng đọc.
+
+## Phase 2.5F
+
+Đo tải với compact mặc định, chạy hồi quy WebSocket và Chrome, kiểm tra giới hạn transport, ownership và cleanup. Soak, ma trận, stress và các cổng có trạng thái riêng trong [báo cáo nghiệm thu](PHASE_2_ACCEPTANCE.md). [Technical debt](TECHNICAL_DEBT.md) · [Protocol playtest](PLAYTEST_PROTOCOL.md)
+
 ## Giới hạn
 
 Thế giới online nằm trong RAM, giới hạn 64 phiên và cho phép người chơi đi xuyên qua nhau. Dummy, phi kiếm, HP, hiệu ứng xác nhận và người chơi từ xa hiển thị trễ khoảng 100 ms ở cấu hình mặc định. Kiếm tồn tại giữa hai snapshot có thể chỉ hiện vòng impact và số sát thương. Hai đòn PvP cùng tick chịu quy tắc ưu tiên xoay. Lượt tiếp xúc tại nơi đông người, stagger Parry và khả năng né phi kiếm cần kiểm thử cân bằng dưới độ trễ thật. Baseline hiện đo loopback và delay JSON mô phỏng. Máy chủ chưa dùng prediction, rollback hoặc kiểm thử tải production.

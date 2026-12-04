@@ -53,6 +53,8 @@ test('benchmark runs with detailed instrumentation disabled and closes sockets a
     assert.equal(result.client.unexpectedCloses, 0);
     assert.ok(result.cleanup.ok);
     assert.equal(result.cleanup.afterShutdown.activeConnections, 0);
+    assert.equal(result.cleanup.afterShutdown.activeTimers, 0);
+    assert.deepEqual(result.cleanup.workerExit, { code: 0, signal: null });
   });
 
 test('load client preserves the capacity rejection code and keeps it separate from established socket loss',
@@ -69,6 +71,45 @@ test('load client preserves the capacity rejection code and keeps it separate fr
     assert.equal(stats.connects, MAX_PLAYERS);
     await Promise.all(clients.map((client) => client.close()));
   });
+
+test('repeated receiver pauses resume and retain separate healthy measurements', { timeout: 6000 }, async () => {
+  const result = await runBenchmark({
+    scenario: 'slow', mode: 'PVE', clientCount: 2, instrumentation: 'on', warmup: 0.1,
+    duration: 1, cooldown: 0, seed: 7, format: 'compact', slowClients: 1,
+    slowPause: 0.15, slowRepeat: 0.3, slowShortPause: 0.05, slowReconnect: true,
+  });
+  assert.ok(result.slowTransitions.paused >= 3);
+  assert.ok(result.slowTransitions.resumed >= 2);
+  assert.equal(result.slowTransitions.disconnected, 0);
+  assert.equal(result.cohorts.healthy.size, 1);
+  assert.ok(result.cohorts.healthy.snapshotIntervalMs.count > 0);
+  assert.ok(result.cohorts.congested.snapshotIntervalMs.count > 0);
+  assert.equal(result.cohorts.healthy.unexpectedCloses, 0);
+  assert.ok(result.cleanup.ok);
+});
+
+test('buffered snapshots after a pause do not hide a close from the paused interval', { timeout: 6000 }, async t => {
+  const server = await startGameServer({ port: 0, log: () => {} });
+  t.after(() => server.close());
+  const stats = createMeasurements();
+  stats.active = true;
+  const client = new LoadClient(server.port, 'PVE', stats);
+  t.after(() => client.close());
+  await client.joined;
+  const reset = Object.assign(new Error('write ECONNRESET'), { code: 'ECONNRESET' });
+  client.recordTransportError(reset);
+  client.pauseReception();
+  await delay(150);
+  const stopped = server.close();
+  client.resumeReception();
+  client.recordTransportError(reset);
+  await Promise.all([stopped, client.closed]);
+  assert.ok(stats.snapshotCount > 0);
+  assert.equal(stats.expectedCloses, 1);
+  assert.equal(stats.unexpectedCloses, 0);
+  assert.equal(stats.failures, 1);
+  assert.deepEqual(stats.pausedTransportErrors, { ECONNRESET: 1 });
+});
 
 test('rotating priority is independent of join order but depends on tick parity, ID and arrival lag', () => {
   const report = fairnessReport();

@@ -77,4 +77,23 @@ npm.cmd run benchmark:parry
 
 Bộ đo trình duyệt dùng Chrome headless. Dùng `--chrome` hoặc `GGD_CHROME` nếu Chrome nằm ngoài đường dẫn cài mặc định trên Windows. [Kết quả Phase 2.5D và lệnh tái lập](docs/benchmarks/LATENCY_RESPONSIVENESS.md)
 
+```powershell
+npm.cmd run benchmark:balance -- --trials 40 --seed 2025
+npm.cmd run benchmark:parry -- --phase25e --trials 8
+node scripts/benchmark/duel-network.mjs --trials 4
+```
+
+Phase 2.5E tách đối chiếu thứ tự đòn cùng tick, fixture mạng bất đối xứng và phép đo cue trên Canvas. [Fairness và cân bằng PvP](docs/benchmarks/PVP_FAIRNESS_BALANCE.md)
+
+### Nghiệm thu Phase 2
+
+```powershell
+npm.cmd run benchmark:acceptance -- --suite matrix
+npm.cmd run benchmark:acceptance -- --suite stress
+npm.cmd run benchmark:acceptance -- --suite impairment
+npm.cmd run benchmark:acceptance -- --suite soak --case a,b
+```
+
+Mỗi lần chạy ghi manifest và giữ kết quả riêng trong `benchmarks/results/phase25f/`. Thời lượng mặc định của ma trận là 105 lượt × 75 giây trước overhead. Các suite đo tải tách khỏi `npm test`. [Phạm vi và lệnh tái lập](docs/benchmarks/FINAL_STRESS_TEST.md) · [Trạng thái nghiệm thu](docs/PHASE_2_ACCEPTANCE.md)
+
 [Kiến trúc](docs/ARCHITECTURE.md) · [Giao thức](docs/NETWORK_PROTOCOL.md) · [Tiến độ](docs/PROGRESS.md) · [Quyết định](docs/DECISIONS.md) · [Lộ trình](docs/ROADMAP.md)

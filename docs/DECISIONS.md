@@ -41,3 +41,6 @@
 | Gửi sớm input theo cạnh với giới hạn chung | Giảm chờ timer ở thao tác đầu tiên hoặc khi đổi hướng. Giữ nhịp định kỳ, FIFO action và luật nhận input cũ. |
 | Đo Canvas và server trong từng miền clock | Giữ `lastProcessedSeq` cho hướng. Trace nội bộ đối chiếu action, combat event và phi kiếm bằng UUID/tick/ID, với 0 byte bổ sung trên wire. |
 | Giữ dòng thời gian remote 100 ms | Các cấu hình thấp hơn giảm tuổi mẫu kèm nhiều underrun khi có spike. Chưa chọn prediction, reconciliation hay rewind. [Đối chiếu độ trễ](benchmarks/LATENCY_RESPONSIVENESS.md) |
+| Giữ ưu tiên xoay theo tick trong Phase 2.5E | Parity cố định có thể thiên về một ID trong fixture. Xoay theo lượt gặp cân được fixture hai người và cần thêm quy tắc cho giao tranh nhiều người. |
+| Giữ cue chiến đấu đồng bộ với timeline | Bấm sớm tại receipt cải thiện loopback cho Ground 1 trong Chrome. Lượt 50/50 vẫn trễ và cue tách riêng cần xử lý ngắt đòn, mất mẫu và trùng hình. [Kết quả fairness PvP](benchmarks/PVP_FAIRNESS_BALANCE.md) |
+| Đóng băng cấu hình Phase 2 khi nghiệm thu | Dùng bộ ngưỡng cố định và lưu từng lần thử. Đưa trạng thái kỹ thuật, hạn chế fairness và bằng chứng playtest vào quyết định chuyển pha. [Nghiệm thu](PHASE_2_ACCEPTANCE.md) |

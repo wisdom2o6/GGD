@@ -13,9 +13,10 @@ import {
 import { MAX_COMBAT_EVENTS } from '../../src/shared/protocol.ts';
 import { Samples } from '../../src/server/metrics/ServerMetrics.ts';
 
-async function startWorker(mode, instrumentation, compression, serverRoot) {
-  const child = fork(new URL('./worker.mjs', import.meta.url), [mode, instrumentation, compression ?? 'off', ...(serverRoot ? [serverRoot] : [])], {
-    stdio: ['ignore', 'ignore', 'inherit', 'ipc'], execArgv: [],
+async function startWorker({ mode, instrumentation, compression = 'off', serverRoot = '', serverTrace, heapDiagnostics }) {
+  const args = [mode, instrumentation, compression, serverRoot, serverTrace ? 'on' : 'off'];
+  const child = fork(new URL('./worker.mjs', import.meta.url), args, {
+    stdio: ['ignore', 'ignore', 'inherit', 'ipc'], execArgv: heapDiagnostics ? ['--expose-gc'] : [],
   });
   const pending = new Map();
   let sequence = 0;
@@ -23,7 +24,7 @@ async function startWorker(mode, instrumentation, compression, serverRoot) {
   let rejectReady;
   const ready = new Promise((resolve, reject) => { resolveReady = resolve; rejectReady = reject; });
   const startupTimeout = setTimeout(() => rejectReady(new Error('Server startup timed out')), 8000);
-  const exited = new Promise((resolve) => child.once('exit', resolve));
+  const exited = new Promise((resolve) => child.once('exit', (code, signal) => resolve({ code, signal })));
   function fail(error) {
     rejectReady(error);
     for (const request of pending.values()) request.done(error);
@@ -39,7 +40,7 @@ async function startWorker(mode, instrumentation, compression, serverRoot) {
     if (child.pid) {
       const deadline = setTimeout(() => child.kill(), 3500);
       try {
-        await exited;
+        return await exited;
       } finally {
         clearTimeout(deadline);
       }
@@ -92,13 +93,13 @@ export function environment() {
 }
 
 export async function runBenchmark(config, signal) {
-  const worker = await startWorker(config.mode, config.instrumentation, config.compression, config.serverRoot);
+  const worker = await startWorker(config);
   const stats = createMeasurements();
   const trace = config.trace ? [] : undefined;
   const healthy = createMeasurements();
   const congested = createMeasurements();
   const reconnectMs = new Samples();
-  const slowTransitions = { paused: 0, resumed: 0, disconnected: 0 };
+  const slowTransitions = { scheduled: 0, skipped: 0, paused: 0, short: 0, resumed: 0, disconnected: 0, rejoined: 0 };
   const slowTimers = new Set();
   const slowTasks = new Set();
   const clients = new Set();
@@ -189,7 +190,7 @@ export async function runBenchmark(config, signal) {
       churnTimer = setInterval(() => {
         if (churn || !running) return;
         const selected = Array.from({ length: churnCount }, () => slots[churnIndex++ % slots.length])
-          .filter((slot) => !slot.managedSlow);
+          .filter((slot) => !slot.managedSlow && (slot.cohort !== congested || !config.slowRepeat));
         const closing = selected.map((slot) => {
           const previous = slot.client;
           slot.client = undefined;
@@ -230,33 +231,50 @@ export async function runBenchmark(config, signal) {
       }, seconds * 1000);
       slowTimers.add(timer);
     }
-    function pauseSlot(slot) {
+    function pauseSlot(slot, seconds) {
+      slowTransitions.scheduled++;
       const paused = slot.client;
-      if (!paused || paused.socket.readyState !== paused.socket.OPEN) return;
+      if (slot.managedSlow || !paused || paused.socket.readyState !== paused.socket.OPEN) {
+        slowTransitions.skipped++;
+        return;
+      }
       slot.managedSlow = true;
       paused.pauseReception();
       slowTransitions.paused++;
-      if (config.slowPause > 0) scheduleSlow(() => {
+      if (seconds > 0) scheduleSlow(() => {
         if (slot.client !== paused || paused.socket.readyState !== paused.socket.OPEN) return;
         paused.resumeReception();
         slowTransitions.resumed++;
         slot.managedSlow = false;
-      }, config.slowPause);
-      const task = paused.closed.then(async () => {
-        if (!running || slot.client !== paused) return;
-        slowTransitions.disconnected++;
-        if (config.slowReconnect) {
-          const began = performance.now();
-          await reconnect(slot);
-          if (stats.active && slot.client) reconnectMs.add(performance.now() - began);
-        }
-        slot.managedSlow = false;
-      }).catch((error) => { if (running) stats.error(error.message); });
-      slowTasks.add(task);
-      void task.then(() => slowTasks.delete(task));
+      }, seconds);
     }
     for (const [index, slot] of slots.slice(0, slowCount).entries()) {
-      scheduleSlow(() => pauseSlot(slot), (config.slowStart ?? 0) + index * (config.slowStagger ?? 0));
+      const watch = (client) => {
+        const task = client.closed.then(async () => {
+          if (!running || slot.client !== client || !client.wasSlow) return;
+          slowTransitions.disconnected++;
+          if (config.slowReconnect) {
+            const began = performance.now();
+            await reconnect(slot);
+            if (slot.client !== client) {
+              slowTransitions.rejoined++;
+              if (stats.active) reconnectMs.add(performance.now() - began);
+              watch(slot.client);
+            }
+          }
+          slot.managedSlow = false;
+        }).catch((error) => { if (running) stats.error(error.message); });
+        slowTasks.add(task);
+        void task.then(() => slowTasks.delete(task));
+      };
+      if (slot.client) watch(slot.client);
+      const cycle = (round) => {
+        const short = config.slowShortPause > 0 && round % 2 === 0;
+        if (short) slowTransitions.short++;
+        pauseSlot(slot, short ? config.slowShortPause : config.slowPause);
+        if (config.slowRepeat > 0) scheduleSlow(() => cycle(round + 1), config.slowRepeat);
+      };
+      scheduleSlow(() => cycle(0), (config.slowStart ?? 0) + index * (config.slowStagger ?? 0));
     }
     await delay(config.duration * 1000, undefined, { signal });
     const server = await worker.request('finish');
@@ -267,7 +285,7 @@ export async function runBenchmark(config, signal) {
     const client = stats.report();
     function cohortReport(group, size) {
       return {
-        size, snapshotCount: group.snapshotCount, snapshotBytes: group.snapshotBytes, unexpectedCloses: group.unexpectedCloses,
+        size, snapshotCount: group.snapshotCount, snapshotBytes: group.snapshotBytes, unexpectedCloses: size ? group.unexpectedCloses : null,
         rttMs: group.rtt.summary(), snapshotIntervalMs: group.intervals.summary(), snapshotJitterMs: group.jitter.summary(),
         snapshotHzPerInitialClient: size ? group.snapshotCount / generatorElapsed / size : null,
         inboundBytesPerSecond: group.inboundBytes / generatorElapsed };
@@ -287,7 +305,9 @@ export async function runBenchmark(config, signal) {
       await delay(20, undefined, { signal });
     } while (performance.now() < deadline);
     const afterShutdown = await worker.request('close');
-    const cleanupOk = ['activeConnections', 'sessionCount', 'players', 'projectiles', 'pendingActions', 'bufferedActions', 'queuedEvents',
+    const workerExit = await worker.disconnect();
+    const cleanupOk = workerExit?.code === 0 && afterShutdown.activeTimers === 0 &&
+      ['activeConnections', 'sessionCount', 'players', 'projectiles', 'pendingActions', 'bufferedActions', 'queuedEvents',
       ...(!config.serverRoot ? ['pendingHandshakes', 'closingSockets'] : [])]
       .every((key) => afterDisconnect[key] === 0 && afterShutdown[key] === 0);
     return {
@@ -315,7 +335,7 @@ export async function runBenchmark(config, signal) {
         clientInboundBytesPerSecond: client.inboundBytes / generatorElapsed,
         clientOutboundBytesPerSecond: client.outboundBytes / generatorElapsed,
       },
-      cleanup: { ok: cleanupOk, initialResources, beforeDisconnect, afterDisconnect, afterShutdown },
+      cleanup: { ok: cleanupOk, initialResources, beforeDisconnect, afterDisconnect, afterShutdown, workerExit },
       limitations: [
         'Loopback with server and generator sharing host resources. Clients parse snapshots without rendering.',
         'Payload bytes exclude WebSocket framing, TCP/IP headers and retransmission. Outbound server counts represent accepted sends.',
@@ -345,8 +365,9 @@ async function main() {
   [--repetitions COUNT] [--seed INTEGER] [--output DIRECTORY] [--metrics on,off]
   [--latency MS] [--uplink MS] [--downlink MS] [--jitter MS] [--spike MS]
   [--slow-clients COUNT] [--slow-start SECONDS] [--slow-stagger SECONDS]
-  [--slow-pause SECONDS] [--slow-reconnect] [--traffic movement|pve|pvp|burst] [--server-root DIR]
-  [--format legacy|compact] [--compression off|on] [--trace]
+  [--slow-pause SECONDS] [--slow-repeat SECONDS] [--slow-short-pause SECONDS] [--slow-reconnect]
+  [--traffic movement|pve|pvp|burst] [--server-root DIR]
+  [--format legacy|compact] [--compression off|on] [--trace] [--server-trace] [--heap-diagnostics]
   [--churn-clients COUNT] [--churn-interval SECONDS] [--reconnect-timing client-close|early|slot-release]`);
     return;
   }
@@ -374,8 +395,10 @@ async function main() {
               jitter: options.jitter, spike: options.spike, slowClients: options.slowClients,
               churnClients: options.churnClients, churnInterval: options.churnInterval,
               format: options.format, compression: options.compression, trace: options.trace,
+              serverTrace: options.serverTrace, heapDiagnostics: options.heapDiagnostics,
               traffic, slowStart: options.slowStart, slowStagger: options.slowStagger, slowPause: options.slowPause,
-              slowReconnect: options.slowReconnect, reconnectTiming: options.reconnectTiming, serverRoot: options.serverRoot,
+              slowReconnect: options.slowReconnect, slowRepeat: options.slowRepeat, slowShortPause: options.slowShortPause,
+              reconnectTiming: options.reconnectTiming, serverRoot: options.serverRoot,
             };
             try {
               const { trace, ...result } = await runBenchmark({ ...config, environment: machine }, controller.signal);

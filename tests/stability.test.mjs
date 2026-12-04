@@ -91,6 +91,31 @@ test('join deadline and control heartbeat release stalled sockets and leave a re
     assert.equal(metrics.counts.slotsReleased, 2);
   });
 
+test('server shutdown clears joined and pending sockets and ends a concurrent reconnect attempt',
+  { timeout: 7000 }, async (t) => {
+    const server = await startGameServer({ port: 0, log: () => {} });
+    t.after(() => server.close());
+    const url = `ws://127.0.0.1:${server.port}`;
+    const active = new WebSocket(url);
+    const pending = new WebSocket(url);
+    await Promise.all([once(active, 'open'), once(pending, 'open')]);
+    const welcome = once(active, 'message');
+    active.send('{"version":1,"type":"join"}');
+    assert.equal(JSON.parse((await welcome)[0].toString()).type, 'welcome');
+    const activeClose = once(active, 'close');
+    const pendingClose = once(pending, 'close');
+    const stopping = server.close();
+    const replacement = new WebSocket(url);
+    replacement.on('error', () => {});
+    const replacementClose = new Promise(resolve => replacement.once('close', resolve));
+    await Promise.all([stopping, replacementClose]);
+    assert.equal((await activeClose)[0], 1001);
+    assert.equal((await pendingClose)[0], 1001);
+    const { activeConnections, sessionCount, pendingHandshakes, players, projectiles, pendingActions, queuedEvents } = server.readResources();
+    assert.deepEqual([activeConnections, sessionCount, pendingHandshakes, players, projectiles, pendingActions, queuedEvents],
+      [0, 0, 0, 0, 0, 0, 0]);
+  });
+
 test('browser client backs off, ignores an obsolete socket, resets on snapshots, and stops on incompatibility',
   (t) => {
     const timers = new Map();

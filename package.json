@@ -14,7 +14,9 @@
     "benchmark:smoke": "node scripts/benchmark/run.mjs --preset smoke",
     "benchmark:full": "node scripts/benchmark/run.mjs --preset full",
     "benchmark:soak": "node scripts/benchmark/run.mjs --preset soak",
+    "benchmark:acceptance": "node scripts/benchmark/acceptance.mjs",
     "benchmark:fairness": "node scripts/benchmark/fairness.mjs",
+    "benchmark:balance": "node scripts/benchmark/balance.mjs",
     "benchmark:responsiveness": "node scripts/benchmark/responsiveness.mjs",
     "benchmark:parry": "node scripts/benchmark/parry-latency.mjs",
     "preview": "vite preview"

@@ -1,5 +1,7 @@
 # Kiến trúc GGD
 
+Phase 2.5F kiểm thử biên vòng đời của socket, slot và Player runtime trên cùng cấu hình gameplay. UUID runtime giữ qua respawn và đổi khi reconnect. Các biên danh tính bền vững, nạp nhân vật và phần trạng thái trong RAM được mô tả trong [tài liệu bàn giao Phase 3](PHASE_3_HANDOFF.md).
+
 ## Bản gốc
 
 Entry point `src/client/main.ts` dùng `requestAnimationFrame` để gom thời gian, chạy mô phỏng từng bước `1/60` giây rồi vẽ Canvas. Nó lấy kích thước window làm biên đấu trường, cập nhật biên khi resize và dừng mô phỏng ngắn để tạo hit-stop. Mỗi bước cập nhật `Player`, `Dummy` rồi các `Projectile`.
@@ -327,6 +329,8 @@ sequenceDiagram
 Chi phí kiểm tra PvP tăng theo bình phương số player cho melee và theo tích số phi kiếm với số player cho đạn. 64 player và 384 phi kiếm cho tối đa 24.576 cặp phi kiếm–mục tiêu, gồm dummy và bỏ owner, trước khi lọc theo trạng thái. Máy chủ giữ 60 Hz mô phỏng, 20 Hz snapshot, 384 phi kiếm và ngắt socket khi hàng chờ gửi vượt 64 KiB ở lần gửi tiếp theo. Client giữ nội suy khoảng 100 ms, đồng bộ HP và phản hồi xác nhận theo snapshot.
 
 ## Quan sát hiệu năng
+
+Bộ đo Phase 2.5E giữ các fixture ngoài runtime. `balance.mjs` chạy GameWorld với tick điều khiển được, `duel-network.mjs` đặt fixture có client WebSocket thật, còn probe Chrome so mốc receipt, Canvas và contact server. Cấu hình thử xoay theo lượt gặp chỉ sống trong một fixture hai người. [Phương pháp và kết quả fairness](benchmarks/PVP_FAIRNESS_BALANCE.md)
 
 `ServerMetrics` là tham số tùy chọn của `startGameServer`. Nó đo mô phỏng và bước projectile, scheduler, tạo snapshot, JSON serialization, vòng gửi và các bộ đếm socket/gameplay. Mẫu chi tiết có trần, CPU/heap lấy từ tiến trình server, và việc ghi kết quả diễn ra ngoài vòng tick. Server thường chạy không bật hook đo. Benchmark dùng tiến trình server riêng, load client WebSocket và IPC lấy số liệu tổng hợp. Các phép đo không thêm route hoặc message gameplay. [Phương pháp benchmark](BENCHMARK_METHODOLOGY.md)
 

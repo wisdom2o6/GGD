@@ -313,12 +313,14 @@ test('server rejects invalid messages, oversized frames and excessive traffic wh
 
 test('input schema rejects invalid values and extra fields', () => {
   for (const message of [
-    null, [], { ...join, playerId: 'chosen' },
+    null, [], { ...join, playerId: 'chosen' }, { ...join, combatMode: 'PVP' },
     movement(-1, 1), movement(0.5, 1), movement(Number.MAX_SAFE_INTEGER + 1, 1),
     movement(0, NaN), { ...movement(0, 1), aim: { x: -0.01, y: 1 } },
     { ...movement(0, 1), move: { x: '1', y: 0 } },
     { ...movement(0, 1), move: { x: 1, y: 0, z: 1 } },
     { version, type: 'ping', nonce: -1 },
+    ...Object.entries({ playerId: 'other', damage: 100, combatMode: 'PVP', ownerId: 'other', stage: 3 })
+      .map(([key, value]) => ({ ...movement(1, 0), [key]: value })),
     ...[
       null, [], { id: 0, type: 'SKILL_1' }, { id: 0, type: 'DASH', speed: 999 },
       { id: 0, type: 'JUMP', height: 99 }, { id: -1, type: 'JUMP' },
@@ -327,6 +329,7 @@ test('input schema rejects invalid values and extra fields', () => {
   ]) {
     assert.ok('error' in parseClientMessage(JSON.stringify(message)));
   }
+  assert.ok('error' in parseClientMessage(JSON.stringify(movement(0, 1)).replace('"x":1', '"x":1e999')));
   const valid = movement(0, 1, -1);
   assert.deepEqual(parseClientMessage(JSON.stringify(valid)), { message: valid });
   const jump = { ...movement(1, 0), action: { id: 0, type: 'JUMP' } };

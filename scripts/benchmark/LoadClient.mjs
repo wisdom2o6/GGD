@@ -49,7 +49,7 @@ export function createMeasurements() {
   return {
     active: false, started: 0, snapshotCount: 0, snapshotBytes: 0, inboundBytes: 0, outboundBytes: 0,
     sentActions: {}, pings: 0, pongs: 0, connects: 0, expectedCloses: 0, unexpectedCloses: 0,
-    capacityRetries: 0, failures: 0, errors: [],
+    capacityRetries: 0, failures: 0, errors: [], pausedTransportErrors: {},
     tcpInboundBytes: 0, decode: new Samples(65536),
     rtt: new Samples(65536), intervals: new Samples(65536), jitter: new Samples(65536),
     error(message) {
@@ -62,7 +62,8 @@ export function createMeasurements() {
         outboundBytes: this.outboundBytes, sentActions: this.sentActions, pings: this.pings, pongs: this.pongs,
         connects: this.connects, expectedCloses: this.expectedCloses, unexpectedCloses: this.unexpectedCloses,
         capacityRetries: this.capacityRetries,
-        failures: this.failures, errors: this.errors, rttMs: this.rtt.summary(),
+        failures: this.failures, errors: this.errors, pausedTransportErrors: this.pausedTransportErrors,
+        rttMs: this.rtt.summary(),
         tcpInboundBytes: this.tcpInboundBytes, snapshotDecodeMs: this.decode.summary(),
         snapshotIntervalMs: this.intervals.summary(), snapshotJitterMs: this.jitter.summary(),
       };
@@ -105,9 +106,7 @@ export class LoadClient {
         }
         this.send({ version: PROTOCOL_VERSION, type: 'join' });
       });
-      this.socket.on('error', (error) => {
-        if (!this.intentionalClose && !this.joinError) measurements.error(error.message);
-      });
+      this.socket.on('error', (error) => this.recordTransportError(error));
       this.socket.on('unexpected-response', (_request, response) => {
         this.joinError = response.statusCode === 503 ? 'UPGRADE_BUSY' : `HTTP_${response.statusCode}`;
         response.resume();
@@ -228,6 +227,10 @@ export class LoadClient {
   receivePong(nonce) {
     const started = this.pendingPings.get(nonce);
     this.pendingPings.delete(nonce);
+    if (!this.slowReceiver && nonce === this.resumeProbeNonce) {
+      this.resumeProbeNonce = undefined;
+      this.wasSlow = false;
+    }
     if (!this.measurements.active || started === undefined || started < this.measurements.started) return;
     const rtt = performance.now() - started;
     this.measurements.rtt.add(rtt);
@@ -241,7 +244,7 @@ export class LoadClient {
       if (this.socket.readyState !== WebSocket.OPEN) return;
       const payload = JSON.stringify(message);
       this.socket.send(payload, (error) => {
-        if (error && !this.intentionalClose) this.measurements.error(error.message);
+        if (error) this.recordTransportError(error);
       });
       if (!this.measurements.active) return;
       this.measurements.outboundBytes += Buffer.byteLength(payload, 'utf8');
@@ -249,6 +252,16 @@ export class LoadClient {
       const action = message.action?.type;
       if (action) this.measurements.sentActions[action] = (this.measurements.sentActions[action] ?? 0) + 1;
     })) this.delayOverflow();
+  }
+
+  recordTransportError(error) {
+    if (this.intentionalClose || this.joinError) return;
+    if (this.id && this.wasSlow && ['ECONNRESET', 'EPIPE', 'ERR_STREAM_DESTROYED'].includes(error.code)) {
+      const errors = this.measurements.pausedTransportErrors;
+      errors[error.code] = (errors[error.code] ?? 0) + 1;
+      return;
+    }
+    this.measurements.error(error.message);
   }
 
   delayOverflow() {
@@ -259,12 +272,17 @@ export class LoadClient {
   pauseReception() {
     this.wasSlow = true;
     this.slowReceiver = true;
+    this.resumeProbeNonce = undefined;
     this.socket.pause();
   }
 
   resumeReception() {
     this.slowReceiver = false;
     this.socket.resume();
+    // Buffered snapshots may arrive before a close that happened during the pause.
+    // A pong for this new ping proves the server was reachable after resuming.
+    this.resumeProbeNonce = this.nonce;
+    this.ping();
   }
 
   async close() {

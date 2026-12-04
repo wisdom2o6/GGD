@@ -50,12 +50,12 @@ Triển khai snapshot compact đầy đủ, thương lượng với fallback leg
 
 ## Phase 2.5E | PvP Fairness & Combat Balance
 
-Tách lợi thế thấy telegraph sớm khỏi ưu tiên đánh cùng tick. Đối chiếu uplink/downlink bất đối xứng, nhiều ID/thứ tự join, combo trên không, stagger Parry PvP và Dash trước phi kiếm. Đo thực nghiệm timing với người chơi trước khi thử chính sách bù trễ có giới hạn.
+Đã đo độc lập parity/ID, uplink/downlink, cue trên Canvas, parry theo stage, combo, crowd control, Dash và spawn. Giữ luật sản phẩm và thử xoay encounter cùng cue ở receipt trong harness. [Báo cáo Phase 2.5E](benchmarks/PVP_FAIRNESS_BALANCE.md)
 
 ## Phase 2.5F | Final Stress Test & Phase 2 Acceptance
 
-Chạy ma trận dài, soak và điều kiện mạng đại diện. Đối chiếu baseline, ổn định, hồi quy gameplay và tiêu chí nghiệm thu trước Phase 3.
+Theo dõi trạng thái kỹ thuật của ma trận 60 giây × 3, soak 64 client, churn, slow receiver và delay bất đối xứng. Dùng protocol người thật để xác nhận cue theo stage, ưu tiên cùng tick, thoát spawn và giao tranh nhiều attacker. [Nghiệm thu và phần còn lại](PHASE_2_ACCEPTANCE.md)
 
 ## Phase 3 | Xác thực và cơ sở dữ liệu
 
-Xác định tài khoản, dữ liệu nhân vật cần lưu và cách nối phiên online với danh tính bền vững. Phi kiếm và trạng thái giao tranh ngắn hạn tiếp tục nằm trong RAM.
+Xác định tài khoản, dữ liệu nhân vật cần lưu và cách nối phiên online với danh tính bền vững sau khi xem xét cổng Phase 2. Phi kiếm và trạng thái giao tranh ngắn hạn tiếp tục nằm trong RAM. [Tài liệu bàn giao](PHASE_3_HANDOFF.md)

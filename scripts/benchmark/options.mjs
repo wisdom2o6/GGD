@@ -14,10 +14,12 @@ export function parseOptions(args) {
     'preset', 'clients', 'scenario', 'mode', 'warmup', 'duration', 'cooldown', 'repetitions', 'seed',
     'output', 'metrics', 'latency', 'uplink', 'downlink', 'jitter', 'spike', 'slow-clients', 'slow-start', 'slow-stagger', 'slow-pause',
     'churn-clients', 'churn-interval', 'traffic', 'reconnect-timing', 'server-root', 'format', 'compression',
+    'slow-repeat', 'slow-short-pause',
   ];
   const { values } = parseArgs({
     args, options: { ...Object.fromEntries(keys.map((key) => [key, { type: 'string' }])),
-      help: { type: 'boolean' }, trace: { type: 'boolean' }, 'slow-reconnect': { type: 'boolean' } },
+      help: { type: 'boolean' }, trace: { type: 'boolean' }, 'server-trace': { type: 'boolean' },
+      'heap-diagnostics': { type: 'boolean' }, 'slow-reconnect': { type: 'boolean' } },
   });
   if (values.help) return { help: true };
   const preset = Object.hasOwn(PRESETS, values.preset ?? 'default') ? PRESETS[values.preset ?? 'default'] : undefined;
@@ -51,7 +53,7 @@ export function parseOptions(args) {
   return {
     clients, scenarios, mode: modes?.[0].toUpperCase(), output: options.output ?? 'benchmarks/results',
     warmup: number('warmup', options.warmup, 0, 3600),
-    duration: number('duration', options.duration, 0.1, 3600),
+    duration: number('duration', options.duration, 0.1, 7200),
     cooldown: number('cooldown', options.cooldown, 0, 60),
     repetitions: number('repetitions', options.repetitions, 1, 20, true),
     seed: number('seed', options.seed ?? '2025', 0, 2 ** 32 - 1, true),
@@ -65,12 +67,16 @@ export function parseOptions(args) {
     slowStart: number('slow-start', options['slow-start'] ?? '0', 0, 3600),
     slowStagger: number('slow-stagger', options['slow-stagger'] ?? '0', 0, 60),
     slowPause: number('slow-pause', options['slow-pause'] ?? '0', 0, 3600),
+    slowRepeat: number('slow-repeat', options['slow-repeat'] ?? '0', 0, 3600),
+    slowShortPause: number('slow-short-pause', options['slow-short-pause'] ?? '0', 0, 3600),
     slowReconnect: values['slow-reconnect'] ?? false,
     traffic: one('traffic', ['movement', 'pve', 'pvp', 'burst']),
     reconnectTiming: one('reconnect-timing', ['client-close', 'early', 'slot-release']) ?? 'client-close',
     format: one('format', ['legacy', 'compact']) ?? 'legacy',
     compression: one('compression', ['off', 'on']) ?? 'off',
     trace: values.trace ?? false,
+    serverTrace: values['server-trace'] ?? false,
+    heapDiagnostics: values['heap-diagnostics'] ?? false,
     serverRoot: options['server-root'],
     churnClients: number('churn-clients', options['churn-clients'] ?? '2', 1, MAX_PLAYERS, true),
     churnInterval: number('churn-interval', options['churn-interval'] ?? '2', 0.5, 120),

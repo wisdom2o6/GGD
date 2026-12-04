@@ -12,7 +12,9 @@ import { LatencyTrace } from '../../src/server/metrics/LatencyTrace.ts';
 
 const { values } = parseArgs({ options: { ...Object.fromEntries([
   'root', 'output', 'up', 'down', 'jitter', 'spike', 'seed', 'trials', 'sweep', 'chrome', 'mode',
-].map((key) => [key, { type: 'string' }])), periodic: { type: 'boolean' }, 'live-parry': { type: 'boolean' } } });
+  'attacker-up', 'attacker-down', 'cue-source',
+].map((key) => [key, { type: 'string' }])), periodic: { type: 'boolean' }, 'live-parry': { type: 'boolean' },
+  'cue-only': { type: 'boolean' }, simultaneous: { type: 'boolean' } } });
 const root = resolve(values.root ?? '.');
 const output = resolve(values.output ?? 'benchmarks/results/phase25d/browser');
 const integer = (key, fallback, max) => {
@@ -26,7 +28,10 @@ const config = {
   trials: integer('trials', 12, 128), combatMode: values.mode === 'PVE' ? 'PVE' : 'PVP',
   periodic: values.periodic ?? false,
 };
-const settings = (values.sweep ?? '100').split(',').map(Number);
+const settings = values['cue-only'] ? [] : (values.sweep ?? '100').split(',').map(Number);
+const cueSource = values['cue-source'] ?? 'canvas';
+if (!['canvas', 'receipt'].includes(cueSource)) throw Error('Expected --cue-source canvas|receipt');
+const attackerNetwork = { up: integer('attacker-up', config.up, 250), down: integer('attacker-down', config.down, 250) };
 if (!config.trials || settings.some((value) => !Number.isInteger(value) || value < 50 || value > 150)) {
   throw Error('Expected positive trials and a 50–150 ms interpolation sweep');
 }
@@ -43,6 +48,17 @@ GameWorld.prototype.snapshot = function (...args) {
   world = this;
   return snapshot.apply(this, args);
 };
+const dummyTiming = [];
+if (values['live-parry']) {
+  const updateDummy = GameWorld.prototype.updateDummy;
+  GameWorld.prototype.updateDummy = function (...args) {
+    const before = this.dummy.state;
+    updateDummy.apply(this, args);
+    if (before !== this.dummy.state && dummyTiming.length < 128) {
+      dummyTiming.push({ state: this.dummy.state, tick: this.currentTick, at: performance.now() });
+    }
+  };
+}
 const game = await startGameServer({
   port: 0, combatMode: config.combatMode, log() {},
   trace,
@@ -111,7 +127,7 @@ try {
       socket.send(JSON.stringify({ id, method, params, sessionId }));
     });
   }
-  async function page(width, height, legacy = false) {
+  async function page(width, height, legacy = false, network = {}) {
     const { browserContextId } = await call('Target.createBrowserContext');
     const { targetId } = await call('Target.createTarget', { url: 'about:blank', browserContextId });
     const { sessionId } = await call('Target.attachToTarget', { targetId, flatten: true });
@@ -119,7 +135,7 @@ try {
     await send('Page.enable');
     await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
     await send('Page.addScriptToEvaluateOnNewDocument', { source:
-      `window.ggdProbeConfig = ${JSON.stringify({ ...config, port: game.port, legacy })}` });
+      `window.ggdProbeConfig = ${JSON.stringify({ ...config, ...network, port: game.port, legacy })}` });
     const evaluate = async (expression) => {
       const response = await send('Runtime.evaluate', { expression, returnByValue: true });
       if (response.exceptionDetails) throw Error(response.exceptionDetails.exception?.description ?? expression);
@@ -143,7 +159,7 @@ try {
     return { go, evaluate, key, tap, pointer, snapshot, welcome, clock, readAfter };
   }
   const actor = await page(1000, 650);
-  const observer = await page(720, 900);
+  const observer = await page(720, 900, false, attackerNetwork);
   const legacy = await page(900, 700, true);
   await actor.go();
   const own = (await actor.welcome()).playerId;
@@ -211,7 +227,8 @@ try {
         lagTicks: samples(valid.map((frame) => frame.latestTick - frame.tick)), maxStep: Math.max(...jumps) });
     }
   }
-  for (const [type, code] of [['JUMP', 'Space'], ['DASH', 'ShiftLeft'], ['ATTACK', undefined], ['SKILL_2', 'Digit2']]) {
+  const actionCases = values['cue-only'] ? [] : [['JUMP', 'Space'], ['DASH', 'ShiftLeft'], ['ATTACK', undefined], ['SKILL_2', 'Digit2']];
+  for (const [type, code] of actionCases) {
     await fixture(type === 'ATTACK' ? 476 : type === 'SKILL_2' ? 620 : 1000);
     await actor.pointer('mouseMoved', 620, 450);
     const [from, remoteFrom] = await Promise.all([actor.clock(), observer.clock()]);
@@ -239,10 +256,24 @@ try {
       remoteAfterSnapshotMs: delayed.at - b.snapshots.find(visible).at,
       feedbackMs: event ? event.at - input.at : null, eventIds, feedbackSnapshotTick: eventFrame?.tick });
   }
+  async function clockOffset(page) {
+    let narrowest;
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const start = performance.now();
+      const browser = await page.clock();
+      const end = performance.now();
+      const bounds = { min: start - browser - 0.1, max: end - browser + 0.1 };
+      if (!narrowest || bounds.max - bounds.min < narrowest.max - narrowest.min) narrowest = bounds;
+    }
+    return narrowest;
+  }
   const liveParry = [];
   if (values['live-parry']) {
-    for (const offset of [0, 100, 200]) {
+    const offsets = values['cue-only'] && config.combatMode === 'PVP' ? Array(config.trials).fill(0) : [0, 100, 200];
+    for (const offset of offsets) {
       await fixture(config.combatMode === 'PVP' ? 480 : 1000);
+      const sync = await clockOffset(actor);
+      const fixtureTick = world.currentTick;
       const from = await actor.clock();
       if (config.combatMode === 'PVE') {
         world.dummy = new Dummy(480, 450, false);
@@ -253,22 +284,63 @@ try {
       }
       const predicate = config.combatMode === 'PVE' ? 'f.dummy?.attack' :
         `f.players.find(p => p.id === ${JSON.stringify(remote)})?.attack`;
-      const cue = await until(() => actor.evaluate(`ggdProbe.frames.find(f =>
-        f.at >= ${from} && (${predicate})?.phase === 'ATTACK_STARTUP')`), 'drawn parry telegraph');
-      const remaining = Math.max(0, cue.at + offset - await actor.clock());
+      const source = cueSource === 'receipt' ? 'snapshots' : 'frames';
+      const cue = await until(() => actor.evaluate(`ggdProbe.${source}.find(f =>
+        f.at >= ${from} && (${predicate})?.phase === 'ATTACK_STARTUP')`).then((match) => match || (
+          actor.evaluate(`ggdProbe.frames.some(f => f.at >= ${from} && f.events.some(e => e.targetId === ${JSON.stringify(own)}))`)
+            .then((didContact) => didContact ? { missed: true } : undefined)
+        )), 'parry cue or resolved contact');
+      const remaining = cue.missed ? 0 : Math.max(0, (cue.handledAt ?? cue.at) + offset - await actor.clock());
       if (remaining) await delay(remaining);
-      await actor.tap('KeyE');
+      if (!cue.missed) await actor.tap('KeyE');
       await delay(800 + config.up + config.down);
       const a = await actor.readAfter(from);
       const press = a.inputs.find((event) => event.key === 'KeyE' && event.type === 'keydown');
       const action = a.actions.find((item) => item.type === 'PARRY');
       const defense = a.frames.find((frame) => frame.events?.some((event) => event.targetId === own));
       const event = defense?.events.find((item) => item.targetId === own);
-      const activation = trace.read().find((item) => item.playerId === own && item.stage === 'executed' && item.origin?.id === action?.id);
-      assert.ok(press && action && event, 'Expected an authoritative contact');
-      liveParry.push({ offset, observedOffsetMs: press.at - cue.at, actionId: action.id,
+      assert.ok(event, 'Expected an authoritative contact');
+      const rows = trace.read();
+      const incoming = rows.find((item) => item.stage === 'event' && item.eventId === event.id);
+      const activation = rows.find((item) => item.playerId === own && item.stage === 'executed' && item.origin?.id === action?.id);
+      const receipt = rows.find((item) => item.playerId === own && item.stage === 'received' && item.origin?.id === action?.id);
+      const attackMark = (stage, state) => config.combatMode === 'PVE' ?
+        dummyTiming.find((item) => item.tick > fixtureTick && item.state === state) :
+        rows.find((item) => item.playerId === remote && item.tick > fixtureTick && item.stage === stage &&
+          item.origin?.type === 'ATTACK');
+      const startup = attackMark('executed', 'ATTACK_STARTUP'), active = attackMark('active', 'ATTACK_ACTIVE');
+      const attack = (frame) => config.combatMode === 'PVE' ? frame.dummy?.attack : frame.players?.find((p) => p.id === remote)?.attack;
+      const startupPacket = a.snapshots.find((frame) => attack(frame)?.phase === 'ATTACK_STARTUP');
+      const drawnStartup = a.frames.find((frame) => attack(frame)?.phase === 'ATTACK_STARTUP');
+      const send = rows.find((item) => item.stage === 'send' && item.playerId === own && item.tick === startupPacket?.tick);
+      const margin = (mark) => mark && incoming && [incoming.at - mark - sync.max, incoming.at - mark - sync.min];
+      liveParry.push({ offset, cueSource, missedCue: cue.missed === true,
+        observedOffsetMs: press && press.at - (cue.handledAt ?? cue.at), actionId: action?.id, sync,
+        attackStartTick: startup?.tick, activeTick: active?.tick, startupSnapshotTick: startupPacket?.tick,
+        startToSendMs: startup && send && send.at - startup.at,
+        receiptToDecodeMs: startupPacket && startupPacket.handledAt - startupPacket.at,
+        receiptToCanvasMs: startupPacket && drawnStartup && drawnStartup.at - startupPacket.at,
+        receiptMarginMs: margin(startupPacket?.handledAt), canvasMarginMs: margin(drawnStartup?.at),
+        serverArrivalMarginMs: incoming && receipt && incoming.at - receipt.at,
         activationTick: activation?.tick, contactTick: event.tick, hp: defense.players.find((player) => player.id === own).hp,
-        success: event.type === 'PARRY_SUCCESS', contactRenderMs: defense.at - press.at });
+        success: event.type === 'PARRY_SUCCESS', contactRenderMs: press && defense.at - press.at });
+    }
+  }
+  const simultaneous = [];
+  if (values.simultaneous && config.combatMode === 'PVP') {
+    for (let i = 0; i < config.trials; i++) {
+      await fixture(480);
+      const before = world.currentTick;
+      await Promise.all([actor.pointer('mousePressed', 480, 450, 'left'), observer.pointer('mousePressed', 400, 450, 'left')]);
+      await Promise.all([actor.pointer('mouseReleased', 480, 450, 'left'), observer.pointer('mouseReleased', 400, 450, 'left')]);
+      await delay(260 + Math.max(config.up, attackerNetwork.up) + config.down);
+      const rows = trace.read();
+      const executed = (id) => rows.find((row) => row.tick > before && row.playerId === id && row.stage === 'executed' && row.origin.type === 'ATTACK');
+      const contact = rows.find((row) => row.tick > before && row.stage === 'hit');
+      assert.ok(contact);
+      simultaneous.push({ attackA: executed(own)?.tick, attackB: executed(remote)?.tick, contactTick: contact.tick,
+        winner: contact.playerId === own ? 'A' : 'B', eventId: contact.eventId,
+        hp: [world.players.get(own).player.hp, world.players.get(remote).player.hp] });
     }
   }
   const latest = await actor.readAfter(await actor.clock() - 700);
@@ -300,7 +372,8 @@ try {
     };
   }
   const result = {
-    config, root, chrome: await call('Browser.getVersion'), playerId: own, movements, actions, interpolation, liveParry, trace: records,
+    config, attackerNetwork, root, chrome: await call('Browser.getVersion'), playerId: own,
+    movements, actions, interpolation, liveParry, simultaneous, trace: records,
     decodeAndDispatchMs: samples(snapshots.map((item) => item.handledAt - item.at)),
     snapshotIntervalsMs: samples(snapshots.slice(1).map((item, index) => item.at - snapshots[index].at)),
     summary: settings.map((setting) => {
@@ -330,9 +403,24 @@ try {
     'Remote receive-Canvas p50 ms', 'Underrun %', 'Max step'];
   const rows = result.summary.map((item) => [item.setting, item.trials, item.sendMs.p50, item.localMs.p50, item.localMs.p95,
     item.remoteAfterSnapshotMs.p50, item.underrunRate * 100, item.maxStep].map((n) => n.toFixed(3)));
-  await writeFile(join(output, 'browser.csv'), [headers, ...rows].map((row) => row.join(',')).join('\n') + '\n');
+  const tables = [];
+  if (rows.length) tables.push({ name: 'browser', columns: headers, rows });
+  if (liveParry.length) tables.push({ name: 'telegraph', columns: [
+    'Cue', 'Offset ms', 'First startup tick', 'Snapshot tick', 'Active tick', 'Contact tick', 'Activation tick',
+    'Receipt-to-Canvas ms', 'Canvas margin lower ms', 'Canvas margin upper ms', 'Input arrival margin ms', 'Parried', 'HP',
+  ], rows: liveParry.map((item) => [item.cueSource, item.observedOffsetMs, item.attackStartTick, item.startupSnapshotTick,
+    item.activeTick, item.contactTick, item.activationTick, item.receiptToCanvasMs, item.canvasMarginMs?.[0],
+    item.canvasMarginMs?.[1], item.serverArrivalMarginMs, item.success, item.hp]) });
+  if (simultaneous.length) tables.push({ name: 'simultaneous', columns: [
+    'Attack A tick', 'Attack B tick', 'Contact tick', 'Winner', 'HP A', 'HP B',
+  ], rows: simultaneous.map((item) => [item.attackA, item.attackB, item.contactTick, item.winner, ...item.hp]) });
+  const cell = (value) => typeof value === 'number' ? Number(value.toFixed(3)) : value ?? '';
+  await Promise.all(tables.map((table) => writeFile(join(output, table.name + '.csv'), [table.columns, ...table.rows]
+    .map((row) => row.map(cell).join(',')).join('\n') + '\n')));
   await writeFile(join(output, 'browser.md'), ['# Chrome responsiveness', '',
-    ...[headers, headers.map(() => '---'), ...rows].map((row) => `| ${row.join(' | ')} |`), ''].join('\n'));
+    ...tables.flatMap(({ name, columns, rows }) => [`## ${name}`, '',
+      ...[columns, columns.map(() => '---'), ...rows].map((row) => `| ${row.map(cell).join(' | ')} |`), '']),
+  ].join('\n'));
   console.log(output);
 } finally {
   if (socket?.readyState === WebSocket.OPEN) socket.close();

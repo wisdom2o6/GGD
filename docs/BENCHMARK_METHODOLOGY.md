@@ -1,5 +1,7 @@
 # Phương pháp benchmark GGD
 
+Phase 2.5F dùng `benchmark:acceptance` với kế hoạch cố định, khóa theo suite, manifest lần thử và report theo nhóm. Mỗi lượt đo ghi cả cờ ngưỡng và trạng thái tiến trình. `--include` tổng hợp các thư mục kết quả cùng cấu hình. `groups.json` cho mỗi chỉ số ghi số mẫu ở cấp lượt, trung vị, min, max và range. Percentile trong một lượt áp dụng trên mẫu giữ lại, kể cả với soak dài. [Cấu hình và ngưỡng Phase 2.5F](benchmarks/FINAL_STRESS_TEST.md)
+
 Phase 2.5A đo GGD trên WebSocket thật với JSON v1, mô phỏng 60 Hz, snapshot 20 Hz và tối đa 64 phiên. `run.mjs` khởi động một tiến trình Node riêng chạy `startGameServer` trên cổng loopback do hệ điều hành cấp. Tiến trình tạo tải dùng `ws`, join theo giao thức và chỉ gửi input như client online. IPC cục bộ bắt đầu/kết thúc đo, lấy số liệu tổng hợp và đóng server. Bài mô phỏng tính công bằng là phép đo riêng có thể đặt trạng thái ban đầu.
 
 ## Định dạng snapshot Phase 2.5C
@@ -73,6 +75,8 @@ Trong `slow`, `ws.pause()` dừng đọc socket bên nhận và cho phép bộ �
 Giao thức hiện tại không gắn action ID vào combat event. `lastProcessedSeq` xác nhận input đã dùng để cập nhật player. Báo cáo vì thế không gán RTT cho một hit cụ thể. Trình duyệt còn có khoảng 100 ms nội suy cộng thời gian vẽ.
 
 ## Lưu kết quả và dọn tài nguyên
+
+Phase 2.5E xuất JSON/CSV/Markdown trong `benchmarks/results/phase25e/`. Fixture GameWorld, duel WebSocket có kiểm soát, tải thường và Chrome được báo riêng. Các phép đo cue dùng bounds từ trao đổi CDP để đối chiếu với clock server. Phép mô phỏng dùng chung một clock 60 Hz, nên không cần đồng bộ clock. [Thí nghiệm, cấu hình và lệnh](benchmarks/PVP_FAIRNESS_BALANCE.md)
 
 Bộ đo chi tiết được truyền tùy chọn qua `startGameServer({ metrics })`. Lệnh server thường không dùng bộ đo. Worker dùng `reset()` khi bắt đầu và `stop()` khi kết thúc để tắt event-loop monitor. `--metrics off` bỏ các hook trên đường gameplay và vẫn đo CPU, ELU, bộ nhớ, tick counter tổng và telemetry client. Benchmark không mở endpoint hoặc chép input, payload, ID người chơi hay biến môi trường vào report.
 

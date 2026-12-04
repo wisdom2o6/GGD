@@ -1,5 +1,9 @@
 # Giao thức WebSocket v1
 
+Phase 2.5F dùng giao thức v1 hiện hành. Browser đề nghị compact và legacy, server chọn compact khi được đề nghị, còn server Phase 2.5B chọn legacy. Các phép thử tương thích, admission, validation và replay theo socket có liên kết trong [báo cáo nghiệm thu](PHASE_2_ACCEPTANCE.md).
+
+PvP yêu cầu một trong hai WebSocket subprotocol hỗ trợ PvP. PvE có thể dùng snapshot legacy với đề nghị khả năng mở rộng mà server chưa hiểu. Kiểm tra phiên bản và schema của tin JSON v1 vẫn áp dụng trên mỗi socket.
+
 Mỗi WebSocket text message chứa một JSON object. Tin điều khiển và snapshot legacy dùng `version: 1` và `type`. Snapshot compact dùng envelope riêng sau khi thương lượng WebSocket subprotocol. Kết nối mới gửi `join` trong 5 giây. Mỗi phiên đã join có một UUID do máy chủ cấp. Thời gian `serverTime` tính bằng mili giây Unix và `tick` đếm bước mô phỏng từ khi máy chủ bắt đầu chạy.
 
 ## Client → máy chủ
@@ -88,6 +92,8 @@ Máy chủ còn gửi WebSocket control ping mỗi 15 giây và kết thúc sock
 - Mọi nhóm dùng chung trần 128 sự kiện. Khi đầy, máy chủ bỏ sự kiện cũ nhất và giữ ID tăng dần. Client cũng giới hạn phản hồi chờ hiển thị và bỏ sự kiện trùng. HP, phản ứng, gục và hồi sinh tiếp tục được gửi trong snapshot đầy đủ khi mất phản hồi nhất thời do giới hạn. Client vào sau hoặc kết nối lại chỉ nhận sự kiện xảy ra sau tick join của phiên mới.
 
 ## Benchmark Phase 2.5A
+
+Phase 2.5E dùng `attack.phase` để tìm snapshot startup đã xác nhận và ID sự kiện để đối chiếu contact với trace nội bộ. Cue thử ở mốc receipt dùng cùng snapshot legacy/compact. Action trên wire vẫn v1 và chịu thời điểm nhận của server. [Thí nghiệm PvP](benchmarks/PVP_FAIRNESS_BALANCE.md)
 
 Load client dùng `join`, `input`, `ping`, `pong`, snapshot và subprotocol hiện có. RTT benchmark lấy chênh lệch đồng hồ monotonic quanh ping/pong cùng nonce. Kích thước ghi nhận là byte UTF-8 của payload ứng dụng. Combat event hiện không có action ID để ghép một lần gửi với kết quả trúng đòn. IPC điều khiển tiến trình benchmark hoạt động riêng với WebSocket game. [Phương pháp đo](BENCHMARK_METHODOLOGY.md)
 
