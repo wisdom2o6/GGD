@@ -32,9 +32,29 @@ Hoàn thành Tam Kiếm Trận, ownership, vòng đời, va chạm XY/Z và sự
 
 Hoàn thành PvP tùy chọn ở máy chủ, với combo, phản ứng, Parry và Tam Kiếm Trận theo cùng snapshot authoritative. PvE mặc định và offline tiếp tục hoạt động. Kiểm thử ưu tiên nhiều mục tiêu, thứ tự cùng tick, quyền owner, rời phiên, gục và hồi sinh.
 
-## Phase 2.5 | Kiểm thử chiến đấu và tối ưu mạng
+## Phase 2.5A | Performance Benchmark & Observability
 
-Đo thời gian từ lúc server bắt đầu telegraph đến lúc client vẽ, từ lúc bấm parry đến lúc server xử lý và từ lúc xử lý đến lúc client xác nhận. Đo CPU, jitter, băng thông và hàng đợi gửi với 64 socket thật khi giao tranh dày. Đo riêng chi phí va chạm và mã hóa snapshot, tỷ lệ tràn phản hồi và số tick bù trước khi chọn tối ưu. Kiểm thử cơ chế ưu tiên cùng tick dưới độ trễ khác nhau, công bằng theo mẫu input, mật độ spawn, combo trên không, stagger PvP 0,85 giây và quy tắc dash xuyên phi kiếm.
+Hoàn thành bộ đo tùy chọn, bộ tạo tải WebSocket thật, báo cáo tái lập và baseline theo số client. [Baseline](benchmarks/BASELINE.md)
+
+## Phase 2.5B | Network Stability & Backpressure
+
+Đo và cải thiện ổn định khi client đọc chậm hoặc kết nối lại. Ưu tiên đo thời gian giải phóng slot sau khi client thấy đóng, lý do ngắt, giới hạn queue và tác động lên client khỏe khi nhiều socket chậm. Chạy lại cùng workload sau mỗi thay đổi.
+
+## Phase 2.5C | Snapshot & Bandwidth Optimization
+
+Giảm byte truyền và chi phí phát theo số người nhận dựa trên số đo đã có. Đối chiếu CPU, payload và tính tương thích bằng benchmark.
+
+## Phase 2.5D | Latency & Responsiveness
+
+Đo telegraph đến lúc vẽ, input đến lúc server xử lý và xác nhận đến lúc client hiển thị. Tách RTT, jitter, tick/snapshot và nội suy.
+
+## Phase 2.5E | PvP Fairness & Combat Balance
+
+Mở rộng thử nghiệm thứ tự cùng tick dưới phân bố ID, tick và độ trễ khác nhau. Kiểm tra mật độ spawn, combo trên không, stagger Parry PvP và Dash xuyên phi kiếm.
+
+## Phase 2.5F | Final Stress Test & Phase 2 Acceptance
+
+Chạy ma trận dài, soak và điều kiện mạng đại diện. Đối chiếu baseline, ổn định, hồi quy gameplay và tiêu chí nghiệm thu trước Phase 3.
 
 ## Phase 3 | Xác thực và cơ sở dữ liệu
 

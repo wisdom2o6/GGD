@@ -27,3 +27,7 @@
 | Parry PvP gây stagger 0,85 giây | Dùng cấu hình riêng cho player, xóa thao tác trước đó và giữ đồng hồ cooldown. Đòn vào player dùng sát thương gốc, phản ứng ngang và vật lý Z của player. |
 | Phi kiếm chọn tiếp xúc đầu tiên dọc đoạn bay | Phi kiếm gây sát thương một mục tiêu. Phi kiếm đi qua người đang dash. Phi kiếm có thể ngắt parry cận chiến và không phản xạ. |
 | Player PvP hồi sinh sau bước va chạm | Giữ delay 0,6 giây, slot trong biên và ID phiên. Mục tiêu nhận sát thương trở lại từ tick kế tiếp. |
+| Đo hiệu năng bằng hai tiến trình trên loopback | WebSocket thật qua đúng parser, join và rate limit. CPU phía server đo riêng khỏi generator và cùng chịu điều kiện tải của một máy. |
+| Instrumentation tùy chọn và lưu mẫu có trần | Đo chi tiết qua tham số server và lấy báo cáo bằng IPC cục bộ. JSON/CSV/Markdown được ghi sau cửa sổ đo. |
+| Đo RTT qua ping/pong hiện có | Giữ giao thức v1. Báo RTT, jitter snapshot và các bước server riêng. Delay mô phỏng trì hoãn JSON FIFO ở biên client. |
+| Slow receiver dừng đọc socket | Dùng `ws.pause()` để quan sát bộ đệm TCP và hàng đợi gửi thực. Baseline giữ nguyên ngưỡng ngắt backlog. |

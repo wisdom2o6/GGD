@@ -12,6 +12,7 @@ import {
   MAX_COMBAT_EVENTS, PROTOCOL_VERSION, type CombatEvent, type CombatHit, type InputMessage,
   type ParrySuccess, type PlayerSnapshot, type ProjectileHit, type SnapshotMessage,
 } from '../shared/protocol.ts';
+import type { ServerMetrics } from './metrics/ServerMetrics.ts';
 
 export const DUMMY_RESET_SECONDS = 0.6;
 export const PLAYER_RESET_SECONDS = DUMMY_RESET_SECONDS;
@@ -62,13 +63,28 @@ export class GameWorld {
   private combatEvents: CombatEvent[] = [];
   private nextProjectileId = 0;
   private projectiles: { id: number; ownerId: string; shot: Projectile }[] = [];
+  private readonly metrics?: ServerMetrics;
   readonly combatMode: CombatMode;
 
-  constructor(combatMode: CombatMode = 'PVE') {
+  constructor(combatMode: CombatMode = 'PVE', metrics?: ServerMetrics) {
     this.combatMode = combatMode;
+    this.metrics = metrics;
   }
 
   get currentTick() { return this.tick; }
+
+  getResourceCounts() {
+    let pendingActions = 0;
+    let bufferedActions = 0;
+    for (const { actions, player } of this.players.values()) {
+      pendingActions += actions.length;
+      if (player.bufferedAction) bufferedActions++;
+    }
+    return {
+      players: this.players.size, livingDummies: Number(this.dummy.hp > 0),
+      projectiles: this.projectiles.length, pendingActions, bufferedActions, queuedEvents: this.combatEvents.length,
+    };
+  }
 
   spawn(id: string): boolean {
     if (this.players.has(id)) return false;
@@ -99,15 +115,24 @@ export class GameWorld {
 
   setInput(id: string, input: InputMessage, now: number) {
     const entry = this.players.get(id);
-    if (!entry || input.seq <= entry.lastInputSeq) return;
+    const counts = this.metrics?.counts;
+    if (!entry || input.seq <= entry.lastInputSeq) {
+      if (counts && input.action) counts.actionsRejected++;
+      return;
+    }
     entry.lastInputSeq = input.seq;
     const action = input.action && input.action.id > entry.lastActionId ? input.action : undefined;
     if (action) entry.lastActionId = action.id;
+    if (counts && input.action && (!action || entry.player.hp === 0)) counts.actionsRejected++;
     if (entry.player.hp === 0) return;
     entry.input = input;
     entry.inputTime = now;
     if (action) {
-      if (entry.actions.length === MAX_PENDING_ACTIONS) entry.actions.shift();
+      if (entry.actions.length === MAX_PENDING_ACTIONS) {
+        entry.actions.shift();
+        if (counts) counts.actionsDropped++;
+      }
+      if (counts) counts.actionsAccepted++;
       entry.actions.push({
         type: action.type, receivedAt: now,
         aim: { x: input.aim.x * WORLD_SIZE.width, y: input.aim.y * WORLD_SIZE.height },
@@ -117,6 +142,8 @@ export class GameWorld {
 
   step(dt: number, now: number) {
     this.tick++;
+    const metrics = this.metrics;
+    const counts = metrics?.counts;
     const wasDefeated = this.dummy.hp === 0;
     const pvp = this.combatMode === 'PVP';
     const activeSwings: string[] = [];
@@ -139,8 +166,10 @@ export class GameWorld {
 
       while (entry.actions.length && isExpired(entry.actions[0], now)) {
         entry.actions.shift();
+        if (counts) counts.actionsExpired++;
       }
       if (entry.bufferedAction && isExpired(entry.bufferedAction, now)) {
+        if (counts && player.bufferedAction) counts.actionsExpired++;
         player.bufferedAction = null;
         entry.bufferedAction = undefined;
       }
@@ -163,8 +192,12 @@ export class GameWorld {
           }
         },
         spawnVolley: (...shots) => {
-          if (this.projectiles.length + shots.length > MAX_ACTIVE_PROJECTILES) return;
+          if (this.projectiles.length + shots.length > MAX_ACTIVE_PROJECTILES) {
+            if (counts) counts.projectileCapRejections++;
+            return;
+          }
           for (const shot of shots) this.projectiles.push({ id: this.nextProjectileId++, ownerId: id, shot });
+          metrics?.observe('projectilesAtSpawn', this.projectiles.length);
         },
       });
       if (fresh) entry.lastProcessedSeq = input.seq;
@@ -181,12 +214,14 @@ export class GameWorld {
 
     if (this.dummy.hp > 0) this.updateDummy(dt);
     // Match offline ordering: new shots move on their spawn tick, newest first, after Dummy.
+    const projectileStart = metrics && this.projectiles.length ? performance.now() : undefined;
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       const { id, ownerId, shot } = this.projectiles[i];
       if (pvp) this.resolveProjectile(dt, id, ownerId, shot);
       else this.recordProjectileHit(id, ownerId, this.dummyId, shot, shot.update(dt, WORLD_SIZE, this.dummy, undefined, true));
       if (!shot.alive) this.projectiles.splice(i, 1);
     }
+    if (projectileStart !== undefined) metrics?.observe('projectileStepMs', performance.now() - projectileStart);
     for (const entry of respawning) this.respawn(entry);
     if (this.dummy.hp > 0) return;
     if (!wasDefeated) {
@@ -199,6 +234,7 @@ export class GameWorld {
   }
 
   private respawn(entry: WorldPlayer) {
+    if (this.metrics) this.metrics.counts.playerRespawns++;
     const { x, y } = playerSpawn(entry.spawnSlot);
     entry.player = new Player(x, y);
   }
@@ -334,6 +370,7 @@ export class GameWorld {
   }
 
   private defeatPlayer(id: string, entry: WorldPlayer) {
+    if (this.metrics) this.metrics.counts.playerDefeats++;
     const { player } = entry;
     entry.resetRemaining = PLAYER_RESET_SECONDS;
     entry.input = undefined;
@@ -353,7 +390,16 @@ export class GameWorld {
   }
 
   private recordEvent(event: Omit<CombatHit, 'id' | 'tick'> | Omit<ParrySuccess, 'id' | 'tick'> | Omit<ProjectileHit, 'id' | 'tick'>) {
-    if (this.combatEvents.length === MAX_COMBAT_EVENTS) this.combatEvents.shift();
+    const counts = this.metrics?.counts;
+    if (counts) {
+      if (event.type === 'MELEE_HIT') counts.meleeHits++;
+      else if (event.type === 'PARRY_SUCCESS') counts.parries++;
+      else counts.projectileHits++;
+    }
+    if (this.combatEvents.length === MAX_COMBAT_EVENTS) {
+      this.combatEvents.shift();
+      if (counts) counts.eventOverflows++;
+    }
     this.combatEvents.push({ ...event, id: this.nextCombatEventId++, tick: this.tick });
   }
 

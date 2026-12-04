@@ -48,4 +48,16 @@ Dummy phản công người còn HP gần nhất trong tầm. Di chuyển ra kh�
 
 Máy chủ mặc định chạy **PvE**. Đặt `GAME_MODE=pvp` trong `.env.local` rồi khởi động lại bằng `npm run dev` hoặc `npm run dev:server`. Đặt `GAME_MODE=pve` hoặc bỏ biến và khởi động lại để trở về PvE. Cả hai client hiển thị **PvP bật** khi máy chủ chạy PvP. Mở hai cửa sổ để thử chém, parry cận chiến và Tam Kiếm Trận vào người chơi khác. Dummy vẫn hoạt động trong cả hai chế độ. Liên kết **Luyện tập offline** mở bản luyện tập riêng.
 
+## Benchmark WebSocket
+
+```powershell
+npm run benchmark:smoke
+npm run benchmark -- --clients 1,8,16,32,64 --scenario movement,pvp --warmup 2 --duration 6
+npm run benchmark:full
+npm run benchmark:soak
+npm run benchmark:fairness
+```
+
+Benchmark tự mở server loopback và các client WebSocket. JSON mỗi lượt, CSV và Markdown tổng hợp nằm trong `benchmarks/results/` mặc định. Dùng `npm run benchmark -- --help` để xem tham số và `--output <đường-dẫn>` để đổi thư mục. Suite kiểm thử thông thường chỉ chạy các bài xác minh ngắn. [Phương pháp](docs/BENCHMARK_METHODOLOGY.md) · [Baseline đã đo](docs/benchmarks/BASELINE.md)
+
 [Kiến trúc](docs/ARCHITECTURE.md) · [Giao thức](docs/NETWORK_PROTOCOL.md) · [Tiến độ](docs/PROGRESS.md) · [Quyết định](docs/DECISIONS.md) · [Lộ trình](docs/ROADMAP.md)

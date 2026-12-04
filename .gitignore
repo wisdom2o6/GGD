@@ -11,6 +11,7 @@ node_modules
 dist
 dist-ssr
 *.local
+/benchmarks/results/
 
 # Editor directories and files
 .vscode/*

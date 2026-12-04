@@ -69,8 +69,14 @@
 - Phiên Chrome thứ ba 900 × 700 xác nhận khi A vung vào hai người, B gần hơn giảm 100 xuống 85 HP và C giữ 100 HP. Khi B dash, cả ba phiên thấy B và A giữ 85 HP. C giảm từ 100 xuống 86 ở lần quan sát một phi kiếm trúng và xuống 58 ở lần cả ba phi kiếm trúng.
 - Đo mô phỏng cục bộ với 64 player và hai bộ phi kiếm tổng hợp, sau 200 tick làm nóng và 1.000 mẫu mỗi bộ. 192 phi kiếm cho payload 37.201 byte và p95 bước mô phỏng 1,27 ms. 384 phi kiếm cho 62.839 byte và p95 2,88 ms. Mẫu không có sự kiện, mã hóa diễn ra ngoài phép đo thời gian, vị trí phi kiếm được đặt trước tick và không có socket. Số liệu mô tả workload này. Kiểm tra tải 64 phiên thật thuộc Phase 2.5.
 
+## Phase 2.5A
+
+- Xác nhận baseline Phase 2.4B đạt typecheck, build và 80/80 bài kiểm thử. Sau triển khai, typecheck, build và 88/88 đạt. Phase 2.5A thêm metrics tùy chọn, bảy kịch bản dùng socket thật, suite fairness mô phỏng riêng, đo RTT/jitter, delay ứng dụng FIFO và xuất JSON/CSV/Markdown.
+- Đã sửa shutdown để đợi socket close và cleanup phiên trước khi `close()` hoàn tất. Giữ rate limit, WebSocket v1, tần số mô phỏng/snapshot, PvE/PvP, nội suy và luật chiến đấu.
+- Đã phủ 35 tổ hợp kịch bản/số client bằng các lượt ngắn. Các lượt 64 socket đo thấy chi phí fan-out cao hơn tạo và mã hóa snapshot. Lượt slow 30 giây ghi queue cực đại 77.703 byte và một ngắt vì backlog. Các client còn lại tiếp tục nhận snapshot. Hai lượt soak churn 64 client đo 300 giây mỗi lượt. Lượt đầu ghi hai lần join nhận `SERVER_FULL`. Lượt sau phục hồi cả ba lần từ chối bằng retry có giới hạn, đạt 300 lượt join và dọn sạch tài nguyên. [Số liệu và giới hạn đo](benchmarks/BASELINE.md)
+
 ## Giới hạn
 
-Thế giới online nằm trong RAM, giới hạn 64 phiên và cho phép người chơi đi xuyên qua nhau. Dummy, phi kiếm, HP, hiệu ứng xác nhận và người chơi từ xa hiển thị trễ khoảng 100 ms ở cấu hình mặc định. Kiếm tồn tại giữa hai snapshot có thể chỉ hiện vòng impact và số sát thương. Hai đòn PvP cùng tick chịu quy tắc ưu tiên xoay. Lượt tiếp xúc tại nơi đông người, stagger Parry và khả năng né phi kiếm cần kiểm thử cân bằng dưới độ trễ thật. Máy chủ chưa dùng prediction, rollback hoặc kiểm thử tải production.
+Thế giới online nằm trong RAM, giới hạn 64 phiên và cho phép người chơi đi xuyên qua nhau. Dummy, phi kiếm, HP, hiệu ứng xác nhận và người chơi từ xa hiển thị trễ khoảng 100 ms ở cấu hình mặc định. Kiếm tồn tại giữa hai snapshot có thể chỉ hiện vòng impact và số sát thương. Hai đòn PvP cùng tick chịu quy tắc ưu tiên xoay. Lượt tiếp xúc tại nơi đông người, stagger Parry và khả năng né phi kiếm cần kiểm thử cân bằng dưới độ trễ thật. Baseline hiện đo loopback và delay JSON mô phỏng. Máy chủ chưa dùng prediction, rollback hoặc kiểm thử tải production.
 
 Xem [lộ trình Phase 2.5](ROADMAP.md) cho kiểm thử chiến đấu và tối ưu mạng.

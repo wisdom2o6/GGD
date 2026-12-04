@@ -274,3 +274,7 @@ sequenceDiagram
 ```
 
 Chi phí kiểm tra PvP tăng theo bình phương số player cho melee và theo tích số phi kiếm với số player cho đạn. 64 player và 384 phi kiếm cho tối đa 24.576 cặp phi kiếm–mục tiêu, gồm dummy và bỏ owner, trước khi lọc theo trạng thái. Máy chủ giữ 60 Hz mô phỏng, 20 Hz snapshot, 384 phi kiếm và ngắt socket khi hàng chờ gửi vượt 64 KiB ở lần gửi tiếp theo. Client giữ nội suy khoảng 100 ms, đồng bộ HP và phản hồi xác nhận theo snapshot.
+
+## Quan sát hiệu năng
+
+`ServerMetrics` là tham số tùy chọn của `startGameServer`. Nó đo mô phỏng và bước projectile, scheduler, tạo snapshot, JSON serialization, vòng gửi và các bộ đếm socket/gameplay. Mẫu chi tiết có trần, CPU/heap lấy từ tiến trình server, và việc ghi kết quả diễn ra ngoài vòng tick. Server thường chạy không bật hook đo. Benchmark dùng tiến trình server riêng, load client WebSocket và IPC lấy số liệu tổng hợp. Các phép đo không thêm route hoặc message gameplay. [Phương pháp benchmark](BENCHMARK_METHODOLOGY.md)
