@@ -33,6 +33,57 @@ Online dùng đấu trường 1280 × 720 đơn vị. Client thu phóng theo t�
 
 Client vẽ nhân vật local từ snapshot mới nhất. Vị trí và góc nhìn của người chơi từ xa được nội suy trên dòng thời gian trễ hai chu kỳ snapshot, khoảng 100 ms mặc định. `dashing` lấy theo mẫu snapshot tại thời điểm hiển thị. Nội suy độ cao bắt đầu từ mẫu đã rời đất và giảm tới 0 ở mẫu tiếp đất. Renderer dùng cùng kiểu bóng, vòng đánh dấu mặt đất và phóng hình theo Z của offline. Vòng sóng và dư ảnh online được dựng từ trạng thái đã nhận. Roster dùng snapshot mới nhất để người chơi vào, rời đấu trường xuất hiện và biến mất kịp thời.
 
+## Mã hóa snapshot online
+
+`GameWorld` tạo một `SnapshotMessage` canonical mỗi lần phát. `GameServer` xác định sự kiện sau tick join và tái sử dụng frame đã stringify trong cùng lần phát khi danh sách sự kiện và định dạng trùng nhau. `src/shared/snapshotCodec.ts` chứa tuple, enum và logic tái dựng compact. Cả hai định dạng dùng chung validator canonical. Trình duyệt đối chiếu mode và tick trước khi đưa snapshot vào bộ đệm tối đa tám mẫu và phát CombatFeedback theo mốc hiển thị.
+
+```mermaid
+flowchart LR
+    W["GameWorld · SnapshotMessage"] --> F["GameServer · lọc sự kiện theo tick join"]
+    F --> L["Legacy JSON v1"]
+    F --> C["Codec tuple · s1 JSON v1"]
+    L --> B["Kiểm tra byte và gửi WebSocket"]
+    C --> B
+```
+
+```mermaid
+flowchart LR
+    WS["Frame từ socket hiện tại"] --> D["Parse theo subprotocol"]
+    D --> V["Tái dựng và kiểm tra SnapshotMessage"]
+    V --> T["Kiểm tra mode và tick"]
+    T --> I["Tối đa tám mẫu nội suy"]
+    T --> E["CombatFeedback · lọc ID"]
+    I --> R["Renderer Canvas"]
+    E --> R
+```
+
+[Schema và thương lượng định dạng](NETWORK_PROTOCOL.md#snapshot-compact-phase-25c)
+
+## Từ input đến Canvas
+
+Client tiếp tục đọc hướng và chuột theo nhịp 30 Hz. Một cạnh đổi hướng hoặc thao tác hợp lệ có thể gọi cùng đường gửi sớm, dùng chung hạn 15 lần gửi bổ sung mỗi giây. Gói gửi sớm dùng cùng sequence và hàng đợi action FIFO như gói thường. Khi socket tạm đầy, lần gửi sau tiếp tục xử lý action còn hạn. Máy chủ vẫn lấy hướng mới nhất mỗi tick, chuyển tối đa một action đang chờ vào bộ đệm gameplay và tự xác định tick bắt đầu, kết quả và HP.
+
+```mermaid
+flowchart LR
+    A["DOM · hướng hoặc action"] --> B["Client · gói định kỳ hoặc gửi sớm"]
+    B --> C["WebSocket · seq và action.id"]
+    C --> D["Server · validate và hàng đợi"]
+    D --> E["Tick 60 Hz · chạy luật gameplay"]
+    E --> F["Snapshot hoặc combat event"]
+```
+
+```mermaid
+flowchart LR
+    A["Snapshot · 20 Hz"] --> B["Receive · decode và validate"]
+    B --> C["Roster và vị trí local mới nhất"]
+    B --> D["Tối đa 8 mẫu · target theo giờ đến"]
+    D --> E["Remote, Dummy, phi kiếm, HP và CombatFeedback"]
+    C --> F["requestAnimationFrame · Canvas"]
+    E --> F
+```
+
+`LatencyTrace` là tùy chọn in-process của server. Nó dùng clock đơn điệu riêng và ring hữu hạn. Trang benchmark gắn probe ở rìa DOM, socket và Renderer để đo Canvas bằng clock của trình duyệt. Tick và ID giúp đối chiếu bản ghi giữa hai bên. [Phương pháp và số liệu](benchmarks/LATENCY_RESPONSIVENESS.md)
+
 ## Đánh thường và dummy online
 
 Các quy tắc thứ tự và mục tiêu trong những mục về dummy, parry và phi kiếm mô tả PvE. Mục PvP bổ sung quy tắc dành cho giao tranh giữa người chơi.

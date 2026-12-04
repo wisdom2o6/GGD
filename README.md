@@ -67,4 +67,14 @@ npm run benchmark:soak -- --slow-clients 8 --slow-start 2 --slow-stagger 0.25 --
 
 Phép đo slow dùng socket dừng đọc thật và báo riêng nhóm client khỏe. [Báo cáo Phase 2.5B](docs/benchmarks/NETWORK_STABILITY.md)
 
+Trình duyệt hiện đề nghị snapshot compact JSON v1. Client cũ tiếp tục nhận snapshot legacy trong cùng đấu trường. Benchmark có thể chọn `--format legacy` hoặc `--format compact` để đối chiếu. [Kết quả Phase 2.5C và lệnh tái lập](docs/benchmarks/SNAPSHOT_OPTIMIZATION.md)
+
+```powershell
+npm.cmd run benchmark -- --format compact --clients 8 --scenario pvp --uplink 100 --downlink 25 --jitter 5 --warmup 2 --duration 6
+npm.cmd run benchmark:responsiveness -- --up 50 --down 50 --jitter 15
+npm.cmd run benchmark:parry
+```
+
+Bộ đo trình duyệt dùng Chrome headless. Dùng `--chrome` hoặc `GGD_CHROME` nếu Chrome nằm ngoài đường dẫn cài mặc định trên Windows. [Kết quả Phase 2.5D và lệnh tái lập](docs/benchmarks/LATENCY_RESPONSIVENESS.md)
+
 [Kiến trúc](docs/ARCHITECTURE.md) · [Giao thức](docs/NETWORK_PROTOCOL.md) · [Tiến độ](docs/PROGRESS.md) · [Quyết định](docs/DECISIONS.md) · [Lộ trình](docs/ROADMAP.md)

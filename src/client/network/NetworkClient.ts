@@ -1,8 +1,7 @@
 import type { ArenaBounds, OnlineAction } from '../../shared/Player.ts';
-import { ACTION_BUFFER_SECONDS, INPUT_TIMEOUT_MS, MAX_PENDING_ACTIONS, WORLD_SIZE, type CombatMode } from '../../shared/config.ts';
+import { ACTION_BUFFER_SECONDS, INPUT_HZ, INPUT_TIMEOUT_MS, MAX_PENDING_ACTIONS, WORLD_SIZE, type CombatMode } from '../../shared/config.ts';
 import { clamp, normalizeAngle, type Vec2 } from '../../shared/math.ts';
 import {
-  parseServerMessage,
   PROTOCOL_VERSION,
   PVP_SUBPROTOCOL,
   type ClientMessage,
@@ -13,6 +12,7 @@ import {
   type ProjectileSnapshot,
   type SnapshotMessage,
 } from '../../shared/protocol.ts';
+import { COMPACT_SUBPROTOCOL, decodeServerFrame } from '../../shared/snapshotCodec.ts';
 import { CombatFeedback } from './CombatFeedback.ts';
 
 export interface RenderFrame {
@@ -33,6 +33,7 @@ const RECONNECT_MS = 1500;
 const MAX_RECONNECT_MS = 30_000;
 const HANDSHAKE_TIMEOUT_MS = 7000;
 const MAX_BACKLOG = 4 * 1024;
+const URGENT_INTERVAL_MS = 2000 / INPUT_HZ;
 
 export class NetworkClient {
   playerId?: string;
@@ -44,6 +45,7 @@ export class NetworkClient {
   private stopped = false;
   private sequence = 0;
   private actionId = 0;
+  private lastUrgentInputAt = -Infinity;
   private movementAbilities = false;
   private meleeCombat = false;
   private meleeParry = false;
@@ -67,7 +69,7 @@ export class NetworkClient {
     this.report('Đang kết nối…');
     let socket: WebSocket;
     try {
-      socket = new WebSocket(this.url, PVP_SUBPROTOCOL);
+      socket = new WebSocket(this.url, [PVP_SUBPROTOCOL, COMPACT_SUBPROTOCOL]);
     } catch {
       this.report('URL WebSocket không hợp lệ.');
       return;
@@ -84,7 +86,7 @@ export class NetworkClient {
     });
     socket.addEventListener('message', (event) => {
       if (this.socket !== socket || socket.readyState !== WebSocket.OPEN) return;
-      const message = typeof event.data === 'string' ? parseServerMessage(event.data) : undefined;
+      const message = typeof event.data === 'string' ? decodeServerFrame(event.data, socket.protocol === COMPACT_SUBPROTOCOL) : undefined;
       if (!message) {
         detail = 'Giao thức máy chủ không hợp lệ.';
         incompatible = true;
@@ -172,6 +174,7 @@ export class NetworkClient {
     this.snapshots = [];
     this.sequence = 0;
     this.actionId = 0;
+    this.lastUrgentInputAt = -Infinity;
     this.movementAbilities = false;
     this.meleeCombat = false;
     this.meleeParry = false;
@@ -183,13 +186,20 @@ export class NetworkClient {
   queueAction(type: OnlineAction, aim?: Vec2) {
     const supported = type === 'SKILL_2' ? this.projectileCombat :
       type === 'PARRY' ? this.meleeParry : type === 'ATTACK' ? this.meleeCombat : this.movementAbilities;
-    if (!this.playerId || !supported) return;
+    if (!this.playerId || !supported) return false;
     if (this.actions.length === MAX_PENDING_ACTIONS) this.actions.shift();
     this.actions.push({ request: { id: this.actionId++, type }, pressedAt: performance.now(), aim });
+    return true;
+  }
+
+  flushInput(move: Vec2, aim: Vec2) {
+    const now = performance.now();
+    // Keep the existing 30 Hz samples. Edges can use at most 15 extra sends per second.
+    if (now - this.lastUrgentInputAt >= URGENT_INTERVAL_MS && this.sendInput(move, aim)) this.lastUrgentInputAt = now;
   }
 
   sendInput(move: Vec2, aim: Vec2) {
-    if (!this.playerId) return;
+    if (!this.playerId) return false;
     const now = performance.now();
     while (this.actions.length) {
       const { request, pressedAt } = this.actions[0];
@@ -198,12 +208,12 @@ export class NetworkClient {
       this.actions.shift();
     }
     const pending = this.actions[0];
-    if (this.send({
+    if (!this.send({
       version: PROTOCOL_VERSION, type: 'input', seq: this.sequence, move, aim: pending?.aim ?? aim, action: pending?.request,
-    })) {
-      this.sequence++;
-      if (pending) this.actions.shift();
-    }
+    })) return false;
+    this.sequence++;
+    if (pending) this.actions.shift();
+    return true;
   }
 
   private send(message: ClientMessage) {

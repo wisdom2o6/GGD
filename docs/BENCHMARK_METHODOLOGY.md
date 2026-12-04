@@ -2,6 +2,15 @@
 
 Phase 2.5A đo GGD trên WebSocket thật với JSON v1, mô phỏng 60 Hz, snapshot 20 Hz và tối đa 64 phiên. `run.mjs` khởi động một tiến trình Node riêng chạy `startGameServer` trên cổng loopback do hệ điều hành cấp. Tiến trình tạo tải dùng `ws`, join theo giao thức và chỉ gửi input như client online. IPC cục bộ bắt đầu/kết thúc đo, lấy số liệu tổng hợp và đóng server. Bài mô phỏng tính công bằng là phép đo riêng có thể đặt trạng thái ban đầu.
 
+## Định dạng snapshot Phase 2.5C
+
+- `--format legacy|compact` mặc định legacy. Compact yêu cầu server trả đúng subprotocol. `--compression on` yêu cầu cả hai phía thương lượng permessage-deflate. Cấu hình thử giới hạn 8 tác vụ zlib đồng thời, cửa sổ 12 bit, ngưỡng 1024 byte, mức nén 1, memLevel 4 và tắt context takeover hai chiều.
+- `snapshotBytes` đo UTF-8 trước nén, ghi theo send được server chấp nhận. `client.tcpInboundBytes` đo chênh lệch `net.Socket.bytesRead` phía client sau upgrade, gồm phần frame WebSocket và control đã đọc nhưng thiếu header TCP/IP và retransmission. Hai cửa sổ server/client bắt đầu và kết thúc lệch thời điểm IPC. Đọc bù sau pause có thể gồm byte được server gửi từ trước cửa sổ.
+- `snapshotDecodeMs` gồm đổi Buffer sang chuỗi, parse, tái dựng và validate. Giải nén của `ws` hoàn tất trước callback nhận tin. `serializationMs` gồm lọc/nhóm sự kiện, tạo wire representation, stringify và đếm byte. `snapshotEncodeMs` và `snapshotStringifyMs` đo riêng hai đoạn. Broadcast fan-out bản mới loại phần encode lazy khỏi thời gian, trong khi baseline Phase 2.5B tính biến thể riêng lúc đang fan-out.
+- `--trace` tách tối đa 256 snapshot thô của một slot ra tệp `*.trace.json`. Chạy trace riêng khi cần đo hiệu năng. `node scripts/benchmark/snapshot-audit.mjs <thư-mục-trace>` kiểm tra round trip và ghi số byte UTF-8, quantization, owner index và delta thử nghiệm vào `audit.json`.
+
+[Ma trận và báo cáo](benchmarks/SNAPSHOT_OPTIMIZATION.md)
+
 ## Chạy lại
 
 ```powershell
@@ -54,6 +63,8 @@ Percentile dùng nearest-rank. Server giữ tối đa 8.192 mẫu gần nhất c
 WebSocket nhận input, callback hoàn tất ghi và heartbeat chạy ở những callback riêng. Chi phí đó góp vào CPU tiến trình và ELU, nằm ngoài thời lượng full tick. Báo cáo so sánh full tick với ngân sách mô phỏng và dùng CPU/ELU để quan sát tải tổng.
 
 ## Điều kiện mạng và độ trễ
+
+Phase 2.5D hỗ trợ `--uplink`, `--downlink`, `--jitter` và `--spike` cho delay FIFO ở rìa ứng dụng. `--latency` vẫn đặt delay đối xứng khi thiếu hai cờ hướng. Spike thêm thời gian cho mỗi tin thứ 29 theo từng chiều. Dùng `benchmark:responsiveness` cho clock Canvas headless và `benchmark:parry` để chạy quét timing 60 Hz có thể tái lập. [Cách đo và giới hạn](benchmarks/LATENCY_RESPONSIVENESS.md)
 
 `--latency` và `--jitter` trì hoãn JSON theo FIFO ở hai chiều tại load client. Ví dụ `--latency 50 --jitter 5` đặt delay cơ sở 50 ms mỗi chiều với nhiễu đều ±5 ms. TCP loopback vẫn chạy bình thường. Điều kiện này mô phỏng lịch giao tin ở tầng ứng dụng. RTT không cho giá trị chính xác của độ trễ một chiều.
 

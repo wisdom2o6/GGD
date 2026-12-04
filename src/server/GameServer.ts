@@ -1,9 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { WebSocket, WebSocketServer, type RawData } from 'ws';
 import { DEFAULT_SERVER_PORT, MAX_PLAYERS, SIMULATION_HZ, SNAPSHOT_HZ, WORLD_SIZE, type CombatMode } from '../shared/config.ts';
-import { MAX_CLIENT_MESSAGE_BYTES, parseClientMessage, PROTOCOL_VERSION, PVP_SUBPROTOCOL, type ServerMessage } from '../shared/protocol.ts';
+import {
+  MAX_CLIENT_MESSAGE_BYTES, parseClientMessage, PROTOCOL_VERSION, PVP_SUBPROTOCOL,
+  type CombatHit, type ParrySuccess, type ProjectileHit, type ServerMessage,
+} from '../shared/protocol.ts';
+import { COMPACT_SUBPROTOCOL, packSnapshot } from '../shared/snapshotCodec.ts';
 import { GameWorld } from './GameWorld.ts';
 import type { ServerMetrics } from './metrics/ServerMetrics.ts';
+import type { LatencyTrace } from './metrics/LatencyTrace.ts';
 
 interface ClientSession {
   playerId?: string;
@@ -25,6 +30,8 @@ interface ServerOptions {
   metrics?: ServerMetrics;
   joinTimeoutMs?: number;
   heartbeatIntervalMs?: number;
+  compression?: boolean;
+  trace?: LatencyTrace;
 }
 
 const MESSAGES_PER_SECOND = 60;
@@ -48,6 +55,8 @@ export async function startGameServer({
   metrics,
   joinTimeoutMs = 5000,
   heartbeatIntervalMs = 15000,
+  compression = false,
+  trace,
 }: ServerOptions = {}) {
   if (!Number.isSafeInteger(tickRate) || !Number.isSafeInteger(snapshotRate) ||
     snapshotRate < 1 || tickRate < snapshotRate || tickRate > 1000) {
@@ -57,7 +66,7 @@ export async function startGameServer({
     throw new RangeError('Expected positive millisecond timer intervals');
   }
 
-  const world = new GameWorld(combatMode, metrics);
+  const world = new GameWorld(combatMode, metrics, trace);
   const sessions = new Map<WebSocket, ClientSession>();
   let pendingHandshakes = 0;
   const closeObserved = new WeakMap<WebSocket, number>();
@@ -65,7 +74,15 @@ export async function startGameServer({
     host,
     port,
     maxPayload: MAX_CLIENT_MESSAGE_BYTES,
-    perMessageDeflate: false,
+    perMessageDeflate: compression ? {
+      serverNoContextTakeover: true, clientNoContextTakeover: true,
+      serverMaxWindowBits: 12, clientMaxWindowBits: 12,
+      concurrencyLimit: 8, threshold: 1024, zlibDeflateOptions: { level: 1, memLevel: 4 },
+    } : false as const,
+    handleProtocols(protocols: Set<string>) {
+      if (protocols.has(COMPACT_SUBPROTOCOL)) return COMPACT_SUBPROTOCOL;
+      return protocols.values().next().value ?? false;
+    },
     closeTimeout: 2000,
     verifyClient(_info: unknown, done: (accept: boolean, status?: number) => void) {
       if (server.clients.size < MAX_TRACKED_SOCKETS) done(true);
@@ -121,7 +138,7 @@ export async function startGameServer({
     else socket.close(code, reason);
   }
 
-  function send(socket: WebSocket, message: string, bytes = Buffer.byteLength(message, 'utf8')) {
+  function send(socket: WebSocket, message: string, bytes = Buffer.byteLength(message, 'utf8'), snapshotTick?: number) {
     if (socket.readyState !== WebSocket.OPEN) return false;
     const queued = socket.bufferedAmount;
     metrics?.sendQueue(queued);
@@ -138,6 +155,7 @@ export async function startGameServer({
       metrics.counts.outboundMessages++;
       metrics.counts.outboundBytes += bytes;
     }
+    if (trace && snapshotTick !== undefined) trace.record('send', snapshotTick, { playerId: sessions.get(socket)?.playerId });
     socket.send(message, (error) => {
       if (!error) return;
       if (metrics) metrics.counts.sendErrors++;
@@ -197,7 +215,7 @@ export async function startGameServer({
         rejectMessage(socket, 'ALREADY_JOINED');
         return;
       }
-      if (combatMode === 'PVP' && socket.protocol !== PVP_SUBPROTOCOL) {
+      if (combatMode === 'PVP' && socket.protocol !== PVP_SUBPROTOCOL && socket.protocol !== COMPACT_SUBPROTOCOL) {
         rejectMessage(socket, 'PVP_CLIENT_REQUIRED');
         closeSocket(socket, 1008, 'PvP client required');
         return;
@@ -225,7 +243,17 @@ export async function startGameServer({
       rejectMessage(socket, 'JOIN_REQUIRED');
       return;
     }
-    if (message.type === 'input') world.setInput(session.playerId, message, now);
+    if (message.type === 'input') {
+      if (trace) {
+        const fields = {
+          playerId: session.playerId, seq: message.seq,
+          origin: message.action && { ...message.action, seq: message.seq },
+        };
+        trace.record('received', world.currentTick, fields, now);
+        trace.record('validated', world.currentTick, fields);
+      }
+      world.setInput(session.playerId, message, now);
+    }
     else reply(socket, { version: PROTOCOL_VERSION, type: 'pong', nonce: message.nonce, serverTime: Date.now() });
   }
 
@@ -326,6 +354,7 @@ export async function startGameServer({
     if (broadcast) {
       const started = metrics ? performance.now() : 0;
       const snapshot = world.snapshot(Date.now());
+      trace?.record('snapshot', snapshot.tick);
       if (metrics) {
         metrics.counts.snapshots++;
         metrics.observe('snapshotCreateMs', performance.now() - started);
@@ -338,36 +367,62 @@ export async function startGameServer({
         metrics.observe('queuedEvents', state.queuedEvents);
       }
       const events = world.drainCombatEvents();
-      function encode(joinedTick: number) {
+      function encode(eventStart: number, compact: boolean) {
         const encodeStart = metrics ? performance.now() : 0;
-        const visible = events.filter((event) => event.tick > joinedTick);
-        const combatEvents = visible.filter((event) => event.type === 'MELEE_HIT' && event.attackerId !== snapshot.dummy?.id);
-        const counterattackEvents = visible.filter((event) => event.type === 'MELEE_HIT' && event.attackerId === snapshot.dummy?.id);
-        const parryEvents = visible.filter((event) => event.type === 'PARRY_SUCCESS');
-        const projectileEvents = visible.filter((event) => event.type === 'PROJECTILE_HIT');
-        const message = JSON.stringify({
+        const combatEvents: CombatHit[] = [];
+        const counterattackEvents: CombatHit[] = [];
+        const parryEvents: ParrySuccess[] = [];
+        const projectileEvents: ProjectileHit[] = [];
+        for (let index = eventStart; index < events.length; index++) {
+          const event = events[index];
+          if (event.type === 'PARRY_SUCCESS') parryEvents.push(event);
+          else if (event.type === 'PROJECTILE_HIT') projectileEvents.push(event);
+          else if (event.attackerId === snapshot.dummy?.id) counterattackEvents.push(event);
+          else combatEvents.push(event);
+        }
+        const canonical = {
           ...snapshot,
           combatEvents: combatEvents.length ? combatEvents : undefined,
           counterattackEvents: counterattackEvents.length ? counterattackEvents : undefined,
           parryEvents: parryEvents.length ? parryEvents : undefined,
           projectileEvents: projectileEvents.length ? projectileEvents : undefined,
-        });
+        };
+        const wire = compact ? packSnapshot(canonical) : canonical;
+        const serializeStart = metrics ? performance.now() : 0;
+        const message = JSON.stringify(wire);
         const bytes = Buffer.byteLength(message, 'utf8');
         if (metrics) {
-          metrics.observe('serializationMs', performance.now() - encodeStart);
+          const finished = performance.now();
+          metrics.observe('snapshotEncodeMs', serializeStart - encodeStart);
+          metrics.observe('snapshotStringifyMs', finished - serializeStart);
+          metrics.observe('serializationMs', finished - encodeStart);
           metrics.observe('encodedSnapshotBytes', bytes);
+          snapshotBytes = Math.max(snapshotBytes, bytes);
         }
-        return { message, bytes, eventCount: visible.length };
+        return { message, bytes, eventCount: events.length - eventStart };
       }
-      const common = encode(-1);
-      snapshotBytes = common.bytes;
+      // Cache only within this broadcast, keyed by the exact event suffix and wire format.
+      const legacyFrames = new Map<number, ReturnType<typeof encode>>();
+      const compactFrames = new Map<number, ReturnType<typeof encode>>();
       const fanoutStart = metrics ? performance.now() : 0;
+      let encodingTime = 0;
       let recipients = 0;
       for (const [socket, session] of sessions) {
-        if (session.joinedTick === undefined) continue;
         const joinedTick = session.joinedTick;
-        const { message, bytes, eventCount } = events.length && events[0].tick <= joinedTick ? encode(joinedTick) : common;
-        if (send(socket, message, bytes) && metrics) {
+        if (joinedTick === undefined) continue;
+        let eventStart = 0;
+        while (eventStart < events.length && events[eventStart].tick <= joinedTick) eventStart++;
+        const compact = socket.protocol === COMPACT_SUBPROTOCOL;
+        const frames = compact ? compactFrames : legacyFrames;
+        let frame = frames.get(eventStart);
+        if (!frame) {
+          const startEncode = metrics ? performance.now() : 0;
+          frame = encode(eventStart, compact);
+          frames.set(eventStart, frame);
+          if (metrics) encodingTime += performance.now() - startEncode;
+        }
+        const { message, bytes, eventCount } = frame;
+        if (send(socket, message, bytes, snapshot.tick) && metrics) {
           recipients++;
           metrics.counts.snapshotMessages++;
           metrics.counts.snapshotBytes += bytes;
@@ -376,7 +431,7 @@ export async function startGameServer({
       }
       if (metrics) {
         metrics.observe('recipientsPerSnapshot', recipients);
-        fanoutMs = performance.now() - fanoutStart;
+        fanoutMs = performance.now() - fanoutStart - encodingTime;
         metrics.observe('broadcastFanoutMs', fanoutMs);
         metrics.observe('snapshotPipelineMs', performance.now() - started);
       }

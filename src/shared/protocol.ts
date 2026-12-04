@@ -106,7 +106,7 @@ export type ServerMessage = Versioned & (
 
 export type SnapshotMessage = Extract<ServerMessage, { type: 'snapshot' }>;
 
-function readObject(text: string): Record<string, unknown> | undefined {
+export function readObject(text: string): Record<string, unknown> | undefined {
   let value: unknown;
   try {
     value = JSON.parse(text);
@@ -247,7 +247,11 @@ function isCombatMode(value: unknown): value is CombatMode | undefined {
 
 export function parseServerMessage(text: string): ServerMessage | undefined {
   const data = readObject(text);
-  if (!data || data.version !== PROTOCOL_VERSION) return;
+  return data && parseServerObject(data);
+}
+
+export function parseServerObject(data: Record<string, unknown>): ServerMessage | undefined {
+  if (data.version !== PROTOCOL_VERSION) return;
 
   const version = PROTOCOL_VERSION;
   const { combatMode } = data;
@@ -268,43 +272,8 @@ export function parseServerMessage(text: string): ServerMessage | undefined {
       }
       break;
     }
-    case 'snapshot': {
-      const { tick, serverTime, players, dummy, combatEvents, counterattackEvents, parryEvents, projectiles, projectileEvents } = data;
-      const pvp = combatMode === 'PVP';
-      if (!isCounter(tick) || !isCounter(serverTime) || !Array.isArray(players) || !players.every(isPlayerSnapshot)) break;
-      if (dummy !== undefined && !isDummySnapshot(dummy)) break;
-      if (combatEvents !== undefined && (!dummy || !Array.isArray(combatEvents) || combatEvents.length > MAX_COMBAT_EVENTS ||
-        !combatEvents.every((event) => isCombatHit(event) && event.tick <= tick &&
-          event.attackerId !== dummy.id && (event.targetId === dummy.id || pvp)))) break;
-      if (counterattackEvents !== undefined && (!dummy || !Array.isArray(counterattackEvents) ||
-        counterattackEvents.length + (combatEvents?.length ?? 0) > MAX_COMBAT_EVENTS ||
-        !counterattackEvents.every((event) => isCombatHit(event) && event.tick <= tick &&
-          event.attackerId === dummy.id && event.targetId !== dummy.id))) break;
-      if (parryEvents !== undefined && (!dummy || !Array.isArray(parryEvents) ||
-        parryEvents.length + (combatEvents?.length ?? 0) + (counterattackEvents?.length ?? 0) > MAX_COMBAT_EVENTS ||
-        !parryEvents.every((event) => isParrySuccess(event) && event.tick <= tick &&
-          (event.attackerId === dummy.id || pvp) && event.targetId !== dummy.id))) break;
-      if (projectiles !== undefined) {
-        if (!Array.isArray(projectiles) || projectiles.length > MAX_ACTIVE_PROJECTILES || !projectiles.every(isProjectile)) break;
-        const owners = new Set(players.map((player) => player.id));
-        if (new Set(projectiles.map((shot) => shot.id)).size !== projectiles.length ||
-          !projectiles.every((shot) => owners.has(shot.ownerId))) break;
-      }
-      if (projectileEvents !== undefined && (!dummy || !Array.isArray(projectileEvents) ||
-        projectileEvents.length + (combatEvents?.length ?? 0) + (counterattackEvents?.length ?? 0) +
-          (parryEvents?.length ?? 0) > MAX_COMBAT_EVENTS ||
-        !projectileEvents.every((event) => isProjectileHit(event) && event.tick <= tick &&
-          event.attackerId !== dummy.id && (event.targetId === dummy.id || pvp)))) break;
-      const snapshot: SnapshotMessage = { version, type: 'snapshot', tick, serverTime, players };
-      if (combatMode) snapshot.combatMode = combatMode;
-      if (dummy) snapshot.dummy = dummy;
-      if (combatEvents) snapshot.combatEvents = combatEvents;
-      if (counterattackEvents) snapshot.counterattackEvents = counterattackEvents;
-      if (parryEvents) snapshot.parryEvents = parryEvents;
-      if (projectiles) snapshot.projectiles = projectiles;
-      if (projectileEvents) snapshot.projectileEvents = projectileEvents;
-      return snapshot;
-    }
+    case 'snapshot':
+      return validateSnapshot(data);
     case 'pong':
       if (isCounter(data.nonce) && isCounter(data.serverTime)) {
         return { version, type: 'pong', nonce: data.nonce, serverTime: data.serverTime };
@@ -314,4 +283,45 @@ export function parseServerMessage(text: string): ServerMessage | undefined {
       if (typeof data.code === 'string') return { version, type: 'error', code: data.code };
       break;
   }
+}
+
+export function validateSnapshot(data: Record<string, unknown>): SnapshotMessage | undefined {
+  const { combatMode } = data;
+  if (!isCombatMode(combatMode)) return;
+  const version = PROTOCOL_VERSION;
+  const { tick, serverTime, players, dummy, combatEvents, counterattackEvents, parryEvents, projectiles, projectileEvents } = data;
+  const pvp = combatMode === 'PVP';
+  if (!isCounter(tick) || !isCounter(serverTime) || !Array.isArray(players) || !players.every(isPlayerSnapshot)) return;
+  if (dummy !== undefined && !isDummySnapshot(dummy)) return;
+  if (combatEvents !== undefined && (!dummy || !Array.isArray(combatEvents) || combatEvents.length > MAX_COMBAT_EVENTS ||
+    !combatEvents.every((event) => isCombatHit(event) && event.tick <= tick &&
+      event.attackerId !== dummy.id && (event.targetId === dummy.id || pvp)))) return;
+  if (counterattackEvents !== undefined && (!dummy || !Array.isArray(counterattackEvents) ||
+    counterattackEvents.length + (combatEvents?.length ?? 0) > MAX_COMBAT_EVENTS ||
+    !counterattackEvents.every((event) => isCombatHit(event) && event.tick <= tick &&
+      event.attackerId === dummy.id && event.targetId !== dummy.id))) return;
+  if (parryEvents !== undefined && (!dummy || !Array.isArray(parryEvents) ||
+    parryEvents.length + (combatEvents?.length ?? 0) + (counterattackEvents?.length ?? 0) > MAX_COMBAT_EVENTS ||
+    !parryEvents.every((event) => isParrySuccess(event) && event.tick <= tick &&
+      (event.attackerId === dummy.id || pvp) && event.targetId !== dummy.id))) return;
+  if (projectiles !== undefined) {
+    if (!Array.isArray(projectiles) || projectiles.length > MAX_ACTIVE_PROJECTILES || !projectiles.every(isProjectile)) return;
+    const owners = new Set(players.map((player) => player.id));
+    if (new Set(projectiles.map((shot) => shot.id)).size !== projectiles.length ||
+      !projectiles.every((shot) => owners.has(shot.ownerId))) return;
+  }
+  if (projectileEvents !== undefined && (!dummy || !Array.isArray(projectileEvents) ||
+    projectileEvents.length + (combatEvents?.length ?? 0) + (counterattackEvents?.length ?? 0) +
+      (parryEvents?.length ?? 0) > MAX_COMBAT_EVENTS ||
+    !projectileEvents.every((event) => isProjectileHit(event) && event.tick <= tick &&
+      event.attackerId !== dummy.id && (event.targetId === dummy.id || pvp)))) return;
+  const snapshot: SnapshotMessage = { version, type: 'snapshot', tick, serverTime, players };
+  if (combatMode) snapshot.combatMode = combatMode;
+  if (dummy) snapshot.dummy = dummy;
+  if (combatEvents) snapshot.combatEvents = combatEvents;
+  if (counterattackEvents) snapshot.counterattackEvents = counterattackEvents;
+  if (parryEvents) snapshot.parryEvents = parryEvents;
+  if (projectiles) snapshot.projectiles = projectiles;
+  if (projectileEvents) snapshot.projectileEvents = projectileEvents;
+  return snapshot;
 }

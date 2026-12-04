@@ -43,7 +43,16 @@ if (offline) {
       y: clamp((pointer.y - viewport.y) / (world.height * viewport.scale), 0, 1),
     };
   }
-  const input = new Input(canvas, (action, aim) => network.queueAction(action, aim && getWorldAim(aim)));
+  const input = new Input(canvas, (action, aim) => {
+    const normalizedAim = aim && getWorldAim(aim);
+    if (network.queueAction(action, normalizedAim)) {
+      const currentAim = normalizedAim ?? getWorldAim(input.mousePos);
+      if (currentAim) network.flushInput(input.getMoveVector(), currentAim);
+    }
+  }, (move) => {
+    const aim = getWorldAim(input.mousePos);
+    if (aim) network.flushInput(move, aim);
+  });
 
   window.setInterval(() => {
     const aim = getWorldAim(input.mousePos);

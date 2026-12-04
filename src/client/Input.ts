@@ -1,18 +1,29 @@
 import { type Vec2 } from '../shared/math';
 import type { OnlineAction, QueuedAction } from '../shared/Player';
 
+const MOVEMENT_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowLeft', 'ArrowDown', 'ArrowRight']);
+
 export class Input {
   private keys = new Set<string>();
   mousePos: Vec2 = { x: 0, y: 0 };
   private queuedAction: QueuedAction | null = null;
 
-  constructor(canvas: HTMLCanvasElement, onOnlineAction?: (action: OnlineAction, aim?: Vec2) => void) {
+  constructor(canvas: HTMLCanvasElement, onOnlineAction?: (action: OnlineAction, aim?: Vec2) => void,
+    onOnlineMovement?: (move: Vec2) => void) {
+    const movementBefore = (code: string) => onOnlineMovement && MOVEMENT_KEYS.has(code) ? this.getMoveVector() : undefined;
+    const notifyMovement = (before?: Vec2) => {
+      if (!before) return;
+      const move = this.getMoveVector();
+      if (move.x !== before.x || move.y !== before.y) onOnlineMovement?.(move);
+    };
     window.addEventListener('keydown', (e) => {
+      const before = movementBefore(e.code);
       const spaceWasDown = this.keys.has('Space');
       const shiftWasDown = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
       const parryWasDown = this.keys.has('KeyE');
       const volleyWasDown = this.keys.has('Digit2');
       this.keys.add(e.code);
+      notifyMovement(before);
       const action = e.code === 'Space' ? 'JUMP' : e.code === 'ShiftLeft' || e.code === 'ShiftRight' ? 'DASH' : null;
       if (action) {
         if (!onOnlineAction) this.queuedAction = action;
@@ -34,12 +45,16 @@ export class Input {
     });
 
     window.addEventListener('keyup', (e) => {
+      const before = movementBefore(e.code);
       this.keys.delete(e.code);
+      notifyMovement(before);
     });
 
     const clear = () => {
+      const before = onOnlineMovement && this.getMoveVector();
       this.keys.clear();
       this.queuedAction = null;
+      notifyMovement(before);
     };
     window.addEventListener('blur', clear);
     document.addEventListener('visibilitychange', () => {

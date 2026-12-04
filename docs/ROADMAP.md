@@ -42,15 +42,15 @@ Hoàn thành bộ đo tùy chọn, bộ tạo tải WebSocket thật, báo cáo 
 
 ## Phase 2.5C | Snapshot & Bandwidth Optimization
 
-Đo chi phí phát và byte/s theo số người nhận trước mỗi thay đổi. Ưu tiên giảm payload snapshot và số byte phải ghi cho mỗi socket. Đo lại fan-out, healthy RTT, khoảng nhận snapshot và backpressure ở 64 client, gồm nhóm nhiều socket dừng đọc. Tiếp tục đối chiếu đầy đủ HP, trạng thái và combat event trong lần kết nối mới.
+Triển khai snapshot compact đầy đủ, thương lượng với fallback legacy, rồi đo lại fan-out, throughput, RTT, khoảng nhận snapshot và backpressure. [Báo cáo Phase 2.5C](benchmarks/SNAPSHOT_OPTIMIZATION.md)
 
 ## Phase 2.5D | Latency & Responsiveness
 
-Đo telegraph đến lúc vẽ, input đến lúc server xử lý và xác nhận đến lúc client hiển thị. Tách RTT, jitter, tick/snapshot và nội suy.
+Đo input đến Canvas và trace action authoritative. Bổ sung đường gửi sớm có giới hạn, giữ timeline remote 100 ms theo dữ liệu underrun và ghi đường cong parry theo điều kiện trễ. [Kết quả Phase 2.5D](benchmarks/LATENCY_RESPONSIVENESS.md)
 
 ## Phase 2.5E | PvP Fairness & Combat Balance
 
-Mở rộng thử nghiệm thứ tự cùng tick dưới phân bố ID, tick và độ trễ khác nhau. Kiểm tra mật độ spawn, combo trên không, stagger Parry PvP và Dash xuyên phi kiếm.
+Tách lợi thế thấy telegraph sớm khỏi ưu tiên đánh cùng tick. Đối chiếu uplink/downlink bất đối xứng, nhiều ID/thứ tự join, combo trên không, stagger Parry PvP và Dash trước phi kiếm. Đo thực nghiệm timing với người chơi trước khi thử chính sách bù trễ có giới hạn.
 
 ## Phase 2.5F | Final Stress Test & Phase 2 Acceptance
 

@@ -13,6 +13,7 @@ export async function reportResults(directory, results) {
     'Snapshot p95 bytes', 'Encode p95 ms', 'Fan-out p95 ms', 'Server tx KiB/s', 'Server rx KiB/s',
     'RTT p95 ms', 'Jitter p95 ms', 'Queue max bytes', 'Backlog closes', 'Capacity retries', 'Cleanup',
     'Slow clients', 'Healthy snapshots Hz/client', 'Healthy RTT p95 ms', 'Healthy max gap ms', 'Healthy unexpected closes',
+    'Format', 'Compression', 'Snapshot tx KiB/s', 'Client TCP rx KiB/s', 'Decode p95 ms',
     'Slot release p95 ms', 'Cleanup p95 ms', 'Reconnect p95 ms', 'Join rejections', 'Upgrade rejections',
   ];
   const errors = [];
@@ -36,6 +37,9 @@ export async function reportResults(directory, results) {
       cleanup.ok ? 'OK' : 'Failed',
       config.slowCount, cohorts?.healthy.snapshotHzPerInitialClient, cohorts?.healthy.rttMs.p95,
       cohorts?.healthy.snapshotIntervalMs.max, cohorts?.healthy.unexpectedCloses,
+      config.format ?? 'legacy', config.compression ?? 'off',
+      observed ? derived.serverSnapshotBytesPerSecond / 1024 : null,
+      derived.clientTcpInboundBytesPerSecond / 1024, client.snapshotDecodeMs.p95,
       server.samples.slotReleaseMs?.p95, server.samples.sessionCleanupMs?.p95, reconnectMs?.p95,
       observed ? server.counters.connectionsRejected : null,
       observed && !config.serverRoot ? server.counters.upgradeRejections : null,

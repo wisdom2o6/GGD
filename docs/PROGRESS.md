@@ -83,6 +83,18 @@
 - Hai lượt soak 64 client, mỗi lượt 300 giây, giữ khoảng 60/20 Hz và dọn sạch tài nguyên. Lượt chuẩn ghi 300 lần join. Khi thêm tám socket pause, server ngắt đúng tám socket vì backlog, ghi tổng 308 lần join và không mất kết nối ngoài kế hoạch ở nhóm khỏe.
 - Phép đối chiếu reconnect sớm cùng tải PvP 64 client ghi 64 lần `SERVER_FULL` ở bản trước và 0 ở bản sau. Bản sau thu hồi 64 slot trước callback close. Các lượt churn ngắn và soak đều tách số liệu retry khỏi mất kết nối ngoài kế hoạch.
 
+## Phase 2.5C
+
+- Codec JSON compact thương lượng qua WebSocket subprotocol. Client legacy và compact nhận snapshot đầy đủ từ cùng world. Decode giữ giá trị canonical và dùng lại pipeline nội suy, CombatFeedback và Canvas.
+- Baseline mới và hai lượt PvP 64 client compact ghi giảm 38,1% payload ứng dụng, giữ gần 60/20 Hz và full tick p95 dưới 7 ms. Compression giảm thêm byte TCP với CPU và RSS tăng. Cấu hình mặc định dùng compact khi client hỗ trợ và tắt compression.
+- Soak compact 300 giây ở 64 client với churn và tám socket pause ghi 308 lượt join, tám ngắt backlog, 0 ngắt ngoài kế hoạch ở nhóm khỏe và một tick 16,97 ms. Đã kiểm tra ba kích thước cửa sổ Chrome với PvP hỗn hợp, PvE compact và luyện tập offline. [Audit, đối chiếu và giới hạn](benchmarks/SNAPSHOT_OPTIMIZATION.md)
+
+## Phase 2.5D
+
+- Bổ sung gửi sớm input trên cạnh đổi hướng hoặc action với một hạn dùng chung. Đối chứng Chrome +50/50 ms mỗi chiều giảm p50 phím đến Canvas từ 182,2 xuống 165,8 ms. Giữ timeline remote 100 ms.
+- Trace hữu hạn ghi nhận thực thi action, melee/parry và ba phi kiếm từ một cast. Legacy/compact dùng cùng wire schema và acknowledgement hướng cũ. Quét parry 14.976 trial và thử phím E theo telegraph trên Chrome cho thấy cửa sổ nhập dịch theo latency.
+- Baseline 97/97 test, bản mới 102/102, build và typecheck đạt. Chrome mixed/legacy, PvE, PvP và offline đã kiểm tra. Hai lượt 64 PvP với tám socket pause ngắt đúng tám socket mỗi lượt và giữ nhóm khỏe. [Đo độ trễ và lệnh tái lập](benchmarks/LATENCY_RESPONSIVENESS.md)
+
 ## Giới hạn
 
 Thế giới online nằm trong RAM, giới hạn 64 phiên và cho phép người chơi đi xuyên qua nhau. Dummy, phi kiếm, HP, hiệu ứng xác nhận và người chơi từ xa hiển thị trễ khoảng 100 ms ở cấu hình mặc định. Kiếm tồn tại giữa hai snapshot có thể chỉ hiện vòng impact và số sát thương. Hai đòn PvP cùng tick chịu quy tắc ưu tiên xoay. Lượt tiếp xúc tại nơi đông người, stagger Parry và khả năng né phi kiếm cần kiểm thử cân bằng dưới độ trễ thật. Baseline hiện đo loopback và delay JSON mô phỏng. Máy chủ chưa dùng prediction, rollback hoặc kiểm thử tải production.

@@ -52,7 +52,7 @@ export class ServerMetrics {
   counts = counters();
   private samples = new Map<
     'fullTickMs' | 'simulationMs' | 'schedulingDelayMs' | 'schedulerCallbackMs' | 'snapshotCreateMs' |
-    'serializationMs' | 'encodedSnapshotBytes' | 'recipientsPerSnapshot' | 'broadcastFanoutMs' |
+    'snapshotEncodeMs' | 'snapshotStringifyMs' | 'serializationMs' | 'encodedSnapshotBytes' | 'recipientsPerSnapshot' | 'broadcastFanoutMs' |
     'snapshotPipelineMs' | 'projectileStepMs' | 'players' | 'livingDummies' | 'projectiles' |
     'projectilesAtSpawn' | 'pendingActions' | 'bufferedActions' | 'queuedEvents' |
     'joinAdmissionMs' | 'slotReleaseMs' | 'sessionCleanupMs' | 'closeToTransportMs' | 'trackedSockets' |

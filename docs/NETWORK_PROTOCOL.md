@@ -1,6 +1,6 @@
 # Giao thức WebSocket v1
 
-Mỗi WebSocket text message chứa một JSON object với `version: 1` và `type`. Kết nối mới gửi `join` trong 5 giây. Mỗi phiên đã join có một UUID do máy chủ cấp. Thời gian `serverTime` tính bằng mili giây Unix và `tick` đếm bước mô phỏng từ khi máy chủ bắt đầu chạy.
+Mỗi WebSocket text message chứa một JSON object. Tin điều khiển và snapshot legacy dùng `version: 1` và `type`. Snapshot compact dùng envelope riêng sau khi thương lượng WebSocket subprotocol. Kết nối mới gửi `join` trong 5 giây. Mỗi phiên đã join có một UUID do máy chủ cấp. Thời gian `serverTime` tính bằng mili giây Unix và `tick` đếm bước mô phỏng từ khi máy chủ bắt đầu chạy.
 
 ## Client → máy chủ
 
@@ -21,6 +21,8 @@ Mỗi WebSocket text message chứa một JSON object với `version: 1` và `ty
 `action` có đúng hai trường. `id` là số nguyên an toàn không âm, tăng dần trong phiên và dùng chung cho `JUMP`, `DASH`, `ATTACK`, `PARRY` và `SKILL_2`. E và chuột phải tạo lệnh `{"id":2,"type":"PARRY"}` một lần mỗi lần nhấn. Phím 2 tạo lệnh `{"id":3,"type":"SKILL_2"}`. Hướng ngắm lấy từ gói chứa action. Máy chủ từ chối trường do client gửi như vị trí phóng, ID phi kiếm, owner, tốc độ, sát thương, hồi chiêu hoặc xác nhận hit.
 
 Máy chủ bỏ gói có `seq` trùng hoặc cũ. Gói hợp lệ vẫn cập nhật hướng đi/ngắm nếu `action.id` đã dùng hoặc cũ hơn. Hàng đợi mạng ở hai đầu giữ tối đa 120 yêu cầu và loại mục cũ nhất nếu đầy. Máy chủ chuyển tối đa một yêu cầu còn hạn mỗi tick vào bộ đệm gameplay 0,15 giây theo thứ tự nhận. Gói chỉ có di chuyển giữ thao tác đang chờ. Nếu một thao tác chưa thể chạy, thao tác mới khi vào bộ đệm sẽ thay thế thao tác đó theo quy tắc của nguyên mẫu. `ATTACK`, `PARRY` và `SKILL_2` hết hạn sau 150 ms tính từ lúc máy chủ nhận. Jump/dash giữ hạn chờ 500 ms của tầng mạng. Trình duyệt loại yêu cầu chưa gửi quá hạn và xóa hàng đợi khi ngắt kết nối. Sau 500 ms thiếu input mới, hướng đi về 0 và vận tốc tự do giảm theo ma sát.
+
+Browser gửi theo nhịp 30 Hz và có hạn chung 15 lần gửi sớm mỗi giây cho cạnh đổi hướng hoặc thao tác mới. Cả hai đường dùng cùng gói `input`, sequence, queue FIFO và kiểm tra `bufferedAmount`. `lastProcessedSeq` xác nhận mẫu hướng/ngắm hợp lệ gần nhất đã đưa vào tick và có thể nhảy qua các gói bị mẫu mới ghi đè. Khi bị hạn chế bởi trạng thái combat, mẫu hướng vẫn có thể được đánh dấu đã xử lý. Máy chủ xác nhận kết quả chiến đấu bằng HP và combat event hiện có. Trace action tùy chọn dùng UUID phiên, `action.id`, `seq`, tick và ID kết quả ở trong tiến trình server. Trace không có tin hoặc trường wire riêng. Legacy, compact và thương lượng khi reconnect giữ nguyên.
 
 ## Máy chủ → client
 
@@ -80,7 +82,7 @@ Máy chủ còn gửi WebSocket control ping mỗi 15 giây và kết thúc sock
 
 ## Chế độ chiến đấu Phase 2.4B
 
-- `welcome.combatMode` và `snapshot.combatMode` nhận `"PVE"` hoặc `"PVP"`. Trường thiếu được hiểu là PvE để đọc server v1 cũ. Chế độ phải trùng từ welcome đến hết phiên. Client mới đề nghị WebSocket subprotocol `ggd-pvp-v1` để báo rằng nó đọc được snapshot PvP. PvE vẫn nhận client cũ. Trên máy chủ PvP, yêu cầu `join` thiếu subprotocol nhận `PVP_CLIENT_REQUIRED` và socket đóng với mã 1008.
+- `welcome.combatMode` và `snapshot.combatMode` nhận `"PVE"` hoặc `"PVP"`. Trường thiếu được hiểu là PvE để đọc server v1 cũ. Chế độ phải trùng từ welcome đến hết phiên. Máy chủ PvP yêu cầu một trong hai subprotocol `ggd-pvp-v1` hoặc `ggd-pvp-v1-compact-1`. Yêu cầu `join` trên socket thiếu subprotocol phù hợp nhận `PVP_CLIENT_REQUIRED` và close 1008. PvE vẫn nhận client cũ.
 - JSON v1 giữ nguyên lệnh, `seq`, `action.id`, kích thước tin, giới hạn lưu lượng và quyền điều khiển gắn với phiên socket. Subprotocol chỉ xác nhận client hiểu PvP. Máy chủ quyết định chế độ và mục tiêu. Runtime validation loại trường thừa như mode, ID người bị đánh, ID owner, HP, sát thương, nhịp combo hoặc xác nhận tiếp xúc do client gửi.
 - Với snapshot PvP, `combatEvents` có thể chứa `MELEE_HIT` từ player sang player hoặc dummy. `parryEvents` nhận `PARRY_SUCCESS` từ tiếp xúc với attacker là player hoặc dummy, với `targetId` là player đã đỡ. `projectileEvents` có thể có mục tiêu player hoặc dummy. `counterattackEvents` vẫn dành cho đòn dummy. Các mảng PvE giữ nhóm sự kiện như các mục trên. ID sự kiện có thể trỏ đến entity vừa rời phiên giữa lúc tiếp xúc và lúc phát snapshot.
 - Mọi nhóm dùng chung trần 128 sự kiện. Khi đầy, máy chủ bỏ sự kiện cũ nhất và giữ ID tăng dần. Client cũng giới hạn phản hồi chờ hiển thị và bỏ sự kiện trùng. HP, phản ứng, gục và hồi sinh tiếp tục được gửi trong snapshot đầy đủ khi mất phản hồi nhất thời do giới hạn. Client vào sau hoặc kết nối lại chỉ nhận sự kiện xảy ra sau tick join của phiên mới.
@@ -94,7 +96,7 @@ Load client dùng `join`, `input`, `ping`, `pong`, snapshot và subprotocol hi�
 - Tối đa 64 slot được giữ, gồm socket chờ join và player đã join. Khi hết slot, `SERVER_FULL` và close 1013 vẫn áp dụng. Tối đa 72 transport WebSocket được theo dõi đồng thời, gồm cả transport đang đóng/từ chối. Khi chạm trần transport, yêu cầu upgrade nhận HTTP 503 trước khi cấp WebSocket. Trình duyệt có thể chỉ báo close 1006 cho upgrade thất bại.
 - Join hợp lệ trong 5 giây. Server vẫn dùng control ping theo chu kỳ 15 giây và kết thúc nếu tới chu kỳ tiếp theo chưa nhận pong. Player idle có thể duy trì phiên nhờ control pong. JSON ping/pong độc lập để đo RTT ứng dụng.
 - Server chỉ gửi khi socket `OPEN`. Nếu đã có dữ liệu đệm, server xét `bufferedAmount + byte UTF-8 + 10` trước khi gửi và kết thúc kết nối khi vượt 64 KiB. Socket có queue rỗng được gửi một snapshot đầy đủ dù snapshot lớn hơn 64 KiB. `bufferedAmount` chỉ phản ánh hàng chờ mà `ws` quan sát, ngoài phần TCP/kernel.
-- `welcome`, `error`, `pong` và snapshot giữ schema v1. Với socket còn trong ngân sách gửi, frame đến theo thứ tự WebSocket. Khi socket vượt ngân sách, có thể mất phản hồi vốn chưa gửi hoặc frame còn trên đường truyền. Server dùng snapshot đầy đủ làm nguồn HP và trạng thái. Combat event có trần 128, chỉ là phản hồi hiển thị, lọc theo tick join và loại trùng theo ID ở client. Reconnect bắt đầu phiên mới, không phát lại sự kiện cũ.
+- `welcome`, `error` và `pong` giữ schema v1. Với socket còn trong ngân sách gửi, frame đến theo thứ tự WebSocket. Khi socket vượt ngân sách, có thể mất phản hồi vốn chưa gửi hoặc frame còn trên đường truyền. Server dùng snapshot đầy đủ làm nguồn HP và trạng thái. Combat event có trần 128, chỉ là phản hồi hiển thị, lọc theo tick join và loại trùng theo ID ở client. Reconnect bắt đầu phiên mới, không phát lại sự kiện cũ.
 - Browser tự thử lại với nominal 1,5 giây tăng gấp đôi đến 30 giây, jitter đều trong khoảng 80–100% nominal. `SERVER_FULL` hoặc close 1013 dùng nominal tối thiểu 3 giây. Snapshot hợp lệ đầu tiên reset mức retry. Client dừng retry khi gặp phản hồi/gói không tương thích hoặc khi trang bị hủy. Chỉ socket hiện tại được cập nhật phiên hay điều khiển timer.
 
 ```mermaid
@@ -112,3 +114,49 @@ sequenceDiagram
     C->>S: Kết nối và join lại sau timer
     S-->>C: Khi có slot, welcome cấp UUID mới và snapshot đầy đủ
 ```
+
+## Snapshot compact Phase 2.5C
+
+Browser đề nghị theo thứ tự `ggd-pvp-v1, ggd-pvp-v1-compact-1`. Máy chủ Phase 2.5C chọn compact khi thấy đúng token thứ hai. Máy chủ cũ dùng thứ tự đề nghị của client để chọn legacy. Máy chủ mới giữ legacy cho client chỉ biết `ggd-pvp-v1`, client PvE không có subprotocol và client chỉ đề nghị thêm khả năng chưa hỗ trợ. Các lệnh và `welcome` dùng cùng JSON v1 trên cả hai định dạng. Mỗi upgrade, kể cả khi kết nối lại, thương lượng lại từ đầu.
+
+```mermaid
+sequenceDiagram
+    participant C as Browser
+    participant S as GameServer
+    C->>S: Upgrade, đề nghị legacy trước compact
+    alt Server chọn ggd-pvp-v1-compact-1
+        S-->>C: HTTP 101 với token compact
+        C->>S: join v1
+        S-->>C: welcome v1
+        S-->>C: Snapshot s1 đầy đủ
+    else Server chọn ggd-pvp-v1
+        S-->>C: HTTP 101 với token legacy
+        C->>S: join v1
+        S-->>C: welcome v1
+        S-->>C: Snapshot legacy đầy đủ
+    end
+```
+
+| Khóa | Dữ liệu |
+| --- | --- |
+| `v`, `t` | Phiên bản `1` và loại `"s1"` |
+| `k`, `s`, `m` | Tick, thời gian Unix ms, mã chế độ `0=PVE`, `1=PVP` hoặc `null` mặc định PvE |
+| `p` | Tối đa 64 tuple player |
+| `d` | Tuple dummy nếu có |
+| `q` | Tối đa 384 tuple phi kiếm sống |
+| `h`, `c`, `r`, `i` | Danh sách melee, counterattack, parry và projectile impact. Tổng tối đa 128 |
+
+| Tuple | Vị trí từ trái sang phải |
+| --- | --- |
+| Player | `id, x, y, facingAngle, state, lastProcessedSeq, z, dashing, hp, maxHp, reaction, attack, parry, casting` |
+| Player attack | `phase, air, stage` |
+| Dummy | `id, x, y, z, hp, maxHp, state, facingAngle, attack, groundSlam` |
+| Dummy attack | `phase, targetId` |
+| Phi kiếm | `id, ownerId, x, y, z, angle, life` |
+| Melee và counterattack | `id, tick, attackerId, targetId, x, y, damage` |
+| Parry | `id, tick, attackerId, targetId, x, y` |
+| Projectile impact | `id, tick, attackerId, targetId, x, y, damage, projectileId, z` |
+
+Mã enum bắt đầu từ 0. Player state dùng `IDLE, MOVE`. Dummy state dùng `IDLE, AIRBORNE, STAGGER, DEFEATED`. Reaction dùng `STAGGER, DEFEATED`. Attack phase dùng `ATTACK_STARTUP, ATTACK_ACTIVE, ATTACK_RECOVERY`. Parry dùng `PARRY_ACTIVE, PARRY_RECOVERY`. Stage vẫn là 1–3. Boolean giữ dạng JSON boolean. Trường tuple tùy chọn dùng `null` cho dữ liệu vắng mặt. Khóa tùy chọn trong envelope có thể vắng mặt. Ép về trạng thái hiển thị mặc định vẫn do các consumer canonical hiện hành thực hiện. Vị trí, góc, timer, HP, tick và UUID giữ nguyên giá trị JSON v1.
+
+Client đọc snapshot theo định dạng đã chọn trên socket. Codec kiểm tra phiên bản, độ dài tuple, enum và các trần danh sách, rồi dùng chung kiểm tra canonical cho HP, số hữu hạn, owner, timeline và sự kiện. Snapshot sai định dạng được xử lý như lỗi giao thức và browser dừng retry. Mỗi frame tự chứa roster, dummy, phi kiếm và các sự kiện hợp lệ cho phiên. Entity vắng mặt khỏi roster mới được bỏ theo quy tắc hiển thị hiện tại. Byte UTF-8 của từng frame đã mã hóa tiếp tục đi qua ngân sách gửi 64 KiB. Compression tắt trong cấu hình mặc định.

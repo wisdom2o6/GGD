@@ -11,10 +11,13 @@ import {
   PROTOCOL_VERSION,
   PVP_SUBPROTOCOL,
   type ClientMessage,
+  type CombatEvent,
   type InputMessage,
   type ServerMessage,
 } from '../src/shared/protocol.ts';
 import { startGameServer } from '../src/server/GameServer.ts';
+import { GameWorld } from '../src/server/GameWorld.ts';
+import { COMPACT_SUBPROTOCOL, decodeServerFrame } from '../src/shared/snapshotCodec.ts';
 
 const version = PROTOCOL_VERSION;
 const join = { version, type: 'join' } as const;
@@ -24,11 +27,12 @@ function movement(seq: number, x: number, y = 0): InputMessage {
   return { version, type: 'input', seq, move: { x, y }, aim };
 }
 
-function connect(port: number, protocol?: string) {
+function connect(port: number, protocol?: string | string[]) {
   const socket = new WebSocket(`ws://127.0.0.1:${port}`, protocol);
   const messages: ServerMessage[] = [];
   socket.on('message', (data) => {
-    const message = parseServerMessage(data.toString());
+    const text = data.toString();
+    const message = socket.protocol === COMPACT_SUBPROTOCOL ? decodeServerFrame(text, true) : parseServerMessage(text);
     assert.ok(message);
     messages.push(message);
   });
@@ -54,8 +58,9 @@ function connect(port: number, protocol?: string) {
   };
 }
 
-test('three PvP sockets agree on melee, parry and projectile results with session-scoped replay protection',
-  { timeout: 12000 }, async (t) => {
+for (const compact of [false, true]) {
+  test(`three PvP sockets agree on melee, parry and projectiles with session-scoped replay protection (${compact ? 'mixed' : 'legacy'})`,
+    { timeout: 12000 }, async (t) => {
     const server = await startGameServer({ port: 0, log: () => {}, combatMode: 'PVP' });
     t.after(() => server.close());
     const legacy = connect(server.port);
@@ -63,9 +68,10 @@ test('three PvP sockets agree on melee, parry and projectile results with sessio
     legacy.send(join);
     await legacy.wait('error', (message) => message.code === 'PVP_CLIENT_REQUIRED');
 
-    const a = connect(server.port, PVP_SUBPROTOCOL);
+    const capable = compact ? [PVP_SUBPROTOCOL, COMPACT_SUBPROTOCOL] : PVP_SUBPROTOCOL;
+    const a = connect(server.port, capable);
     const b = connect(server.port, PVP_SUBPROTOCOL);
-    const c = connect(server.port, PVP_SUBPROTOCOL);
+    const c = connect(server.port, capable);
     const clients = [a, b, c];
     const ids: string[] = [];
     for (const client of clients) {
@@ -76,6 +82,8 @@ test('three PvP sockets agree on melee, parry and projectile results with sessio
       ids.push(welcome.playerId);
     }
     const [idA, idB, idC] = ids;
+    assert.equal(a.socket.protocol, compact ? COMPACT_SUBPROTOCOL : PVP_SUBPROTOCOL);
+    assert.equal(b.socket.protocol, PVP_SUBPROTOCOL);
     const action = (seq: number, id: number, type: 'ATTACK' | 'PARRY' | 'SKILL_2', right = true): ClientMessage => ({
       ...movement(seq, 0), aim: { x: right ? 1 : 0, y: 0.35 }, action: { id, type },
     });
@@ -93,6 +101,7 @@ test('three PvP sockets agree on melee, parry and projectile results with sessio
     for (const client of clients) {
       const result = await client.wait('snapshot', (frame) => frame.tick === hit.tick);
       assert.deepEqual(result.combatEvents, hit.combatEvents);
+      assert.deepEqual(JSON.parse(JSON.stringify(result)), JSON.parse(JSON.stringify(hit)));
       assert.deepEqual([hp(result, idA), hp(result, idB), hp(result, idC)], [100, 85, 100]);
     }
     assert.equal(hit.combatEvents?.length, 1);
@@ -127,7 +136,7 @@ test('three PvP sockets agree on melee, parry and projectile results with sessio
       assert.equal(hp(result, idA), 100);
     }
 
-    const fourth = connect(server.port, PVP_SUBPROTOCOL);
+    const fourth = connect(server.port, capable);
     await fourth.opened;
     fourth.send(join);
     await fourth.wait('welcome');
@@ -140,10 +149,11 @@ test('three PvP sockets agree on melee, parry and projectile results with sessio
     }
     b.socket.close();
     await a.wait('snapshot', (frame) => !frame.players.some((p) => p.id === idB));
-    const replacement = connect(server.port, PVP_SUBPROTOCOL);
+    const replacement = connect(server.port, capable);
     await replacement.opened;
     replacement.send(join);
     const welcome = await replacement.wait('welcome');
+    assert.equal(replacement.socket.protocol, compact ? COMPACT_SUBPROTOCOL : PVP_SUBPROTOCOL);
     assert.notEqual(welcome.playerId, idB);
     const rejoined = await replacement.wait('snapshot');
     assert.equal(hp(rejoined, welcome.playerId), 100);
@@ -152,6 +162,53 @@ test('three PvP sockets agree on melee, parry and projectile results with sessio
     replacement.send(action(0, 0, 'PARRY'));
     await a.wait('snapshot', (frame) => frame.players.some((p) => p.id === welcome.playerId && p.parry === 'PARRY_ACTIVE'));
   });
+}
+
+test('PvE supports compact clients and legacy fallback for an unknown compact capability', async (t) => {
+  const server = await startGameServer({ port: 0, log: () => {} });
+  t.after(() => server.close());
+  const compact = connect(server.port, [PVP_SUBPROTOCOL, COMPACT_SUBPROTOCOL]);
+  const fallback = connect(server.port, [PVP_SUBPROTOCOL, 'ggd-pvp-v1-compact-unknown']);
+  const original = connect(server.port);
+  for (const client of [compact, fallback, original]) {
+    await client.opened;
+    client.send(join);
+    assert.equal((await client.wait('welcome')).combatMode, 'PVE');
+  }
+  assert.equal(compact.socket.protocol, COMPACT_SUBPROTOCOL);
+  assert.equal(fallback.socket.protocol, PVP_SUBPROTOCOL);
+  assert.equal(original.socket.protocol, '');
+  const current = await compact.wait('snapshot', (frame) => frame.players.length === 3);
+  const legacy = await original.wait('snapshot', (frame) => frame.tick === current.tick);
+  assert.deepEqual(JSON.parse(JSON.stringify(current)), legacy);
+});
+
+test('mixed-format broadcast filters events separately for sessions joining between events', async (t) => {
+  let pending: CombatEvent[] = [];
+  t.mock.method(GameWorld.prototype, 'drainCombatEvents', () => pending.splice(0));
+  const server = await startGameServer({ port: 0, snapshotRate: 1, log: () => {} });
+  t.after(() => server.close());
+  const legacy = connect(server.port);
+  await legacy.opened;
+  legacy.send(join);
+  const { playerId } = await legacy.wait('welcome');
+  const firstFrame = await legacy.wait('snapshot');
+  const contact = {
+    type: 'MELEE_HIT', x: 10, y: 20, attackerId: playerId, targetId: firstFrame.dummy!.id, damage: 15,
+  } as const;
+  pending.push({ ...contact, id: 1, tick: firstFrame.tick });
+  const compact = connect(server.port, [PVP_SUBPROTOCOL, COMPACT_SUBPROTOCOL]);
+  await compact.opened;
+  compact.send(join);
+  await compact.wait('welcome');
+  const joined = server.readResources().tick;
+  while (server.readResources().tick === joined) await delay(5);
+  pending.push({ ...contact, id: 2, tick: server.readResources().tick });
+  const full = await legacy.wait('snapshot', (frame) => frame.tick > firstFrame.tick);
+  const filtered = await compact.wait('snapshot', (frame) => frame.tick === full.tick);
+  assert.deepEqual(full.combatEvents?.map((event) => event.id), [1, 2]);
+  assert.deepEqual(filtered.combatEvents?.map((event) => event.id), [2]);
+});
 
 test('two clients share authoritative movement, snapshots and despawning', { timeout: 10000 }, async (t) => {
   const server = await startGameServer({ port: 0, log: () => {} });

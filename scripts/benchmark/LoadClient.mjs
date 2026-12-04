@@ -1,24 +1,28 @@
 import { WebSocket } from 'ws';
 import { parseServerMessage, PROTOCOL_VERSION, PVP_SUBPROTOCOL } from '../../src/shared/protocol.ts';
+import { COMPACT_SUBPROTOCOL, decodeServerFrame } from '../../src/shared/snapshotCodec.ts';
 import { Samples } from '../../src/server/metrics/ServerMetrics.ts';
 
 // Delay complete JSON messages in FIFO order at the load client boundary.
 class OrderedDelay {
   queue = [];
   timer;
-  constructor(delayMs, jitterMs, random) {
+  count = 0;
+  constructor(delayMs, jitterMs, random, spikeMs) {
     this.delayMs = delayMs;
     this.jitterMs = jitterMs;
     this.random = random;
+    this.spikeMs = spikeMs;
   }
 
   push(deliver) {
-    if (!this.delayMs && !this.jitterMs) {
+    if (!this.delayMs && !this.jitterMs && !this.spikeMs) {
       deliver();
       return true;
     }
     if (this.queue.length >= 512) return false;
-    const delay = Math.max(0, this.delayMs + (2 * this.random() - 1) * this.jitterMs);
+    const delay = Math.max(0, this.delayMs + (2 * this.random() - 1) * this.jitterMs) +
+      (++this.count % 29 === 0 ? this.spikeMs : 0);
     this.queue.push({ at: performance.now() + delay, deliver });
     if (!this.timer) this.schedule();
     return true;
@@ -46,6 +50,7 @@ export function createMeasurements() {
     active: false, started: 0, snapshotCount: 0, snapshotBytes: 0, inboundBytes: 0, outboundBytes: 0,
     sentActions: {}, pings: 0, pongs: 0, connects: 0, expectedCloses: 0, unexpectedCloses: 0,
     capacityRetries: 0, failures: 0, errors: [],
+    tcpInboundBytes: 0, decode: new Samples(65536),
     rtt: new Samples(65536), intervals: new Samples(65536), jitter: new Samples(65536),
     error(message) {
       this.failures++;
@@ -58,6 +63,7 @@ export function createMeasurements() {
         connects: this.connects, expectedCloses: this.expectedCloses, unexpectedCloses: this.unexpectedCloses,
         capacityRetries: this.capacityRetries,
         failures: this.failures, errors: this.errors, rttMs: this.rtt.summary(),
+        tcpInboundBytes: this.tcpInboundBytes, snapshotDecodeMs: this.decode.summary(),
         snapshotIntervalMs: this.intervals.summary(), snapshotJitterMs: this.jitter.summary(),
       };
     },
@@ -70,20 +76,35 @@ export class LoadClient {
   nonce = 0;
   pendingPings = new Map();
 
-  constructor(port, mode, measurements, { latency = 0, jitter = 0, random = Math.random, cohort } = {}) {
+  constructor(port, mode, measurements, { latency = 0, uplink = latency, downlink = latency,
+    jitter = 0, spike = 0, random = Math.random, cohort,
+    format = 'legacy', compression = 'off', trace } = {}) {
     this.measurements = measurements;
     this.cohort = cohort;
     this.mode = mode;
-    this.inbound = new OrderedDelay(latency, jitter, random);
-    this.outbound = new OrderedDelay(latency, jitter, random);
-    this.socket = new WebSocket(`ws://127.0.0.1:${port}`, PVP_SUBPROTOCOL, { handshakeTimeout: 5000 });
+    this.inbound = new OrderedDelay(downlink, jitter, random, spike);
+    this.outbound = new OrderedDelay(uplink, jitter, random, spike);
+    const compact = format === 'compact';
+    this.socket = new WebSocket(`ws://127.0.0.1:${port}`, compact ? [PVP_SUBPROTOCOL, COMPACT_SUBPROTOCOL] : PVP_SUBPROTOCOL, {
+      handshakeTimeout: 5000, perMessageDeflate: compression === 'on',
+    });
+    this.socket.on('upgrade', (response) => { this.transport = response.socket; });
     this.closed = new Promise((resolve) => { this.socket.once('close', resolve); });
     this.joined = new Promise((resolve, reject) => {
       const timeout = setTimeout(() => {
         reject(new Error('Timed out waiting for welcome'));
         this.socket.terminate();
       }, 6500);
-      this.socket.on('open', () => this.send({ version: PROTOCOL_VERSION, type: 'join' }));
+      this.socket.on('open', () => {
+        this.initialTcpBytes = this.transport.bytesRead;
+        if ((compact && this.socket.protocol !== COMPACT_SUBPROTOCOL) ||
+          (compression === 'on' && this.socket.extensions !== 'permessage-deflate')) {
+          reject(new Error('Requested benchmark capability was not negotiated'));
+          this.socket.close();
+          return;
+        }
+        this.send({ version: PROTOCOL_VERSION, type: 'join' });
+      });
       this.socket.on('error', (error) => {
         if (!this.intentionalClose && !this.joinError) measurements.error(error.message);
       });
@@ -98,7 +119,9 @@ export class LoadClient {
           if (cohort) cohort.inboundBytes += data.byteLength;
         }
         if (!this.inbound.push(() => {
-          const message = parseServerMessage(data.toString());
+          const started = measurements.active ? performance.now() : 0;
+          const json = data.toString();
+          const message = compact ? decodeServerFrame(json, true) : parseServerMessage(json);
           if (!message) {
             measurements.error('Invalid server frame');
             return;
@@ -113,8 +136,18 @@ export class LoadClient {
             this.id = message.playerId;
             if (measurements.active) measurements.connects++;
             resolve(this);
-          } else if (message.type === 'snapshot') this.receiveSnapshot(message, data.byteLength);
-          else if (message.type === 'pong') this.receivePong(message.nonce);
+          } else if (message.type === 'snapshot') {
+            if ((message.combatMode ?? 'PVE') !== this.mode) {
+              measurements.error('Snapshot combat mode mismatch');
+              this.socket.close();
+              return;
+            }
+            if (measurements.active) {
+              measurements.decode.add(performance.now() - started);
+              if (trace && trace.length < 256) trace.push(json);
+            }
+            this.receiveSnapshot(message, data.byteLength);
+          } else if (message.type === 'pong') this.receivePong(message.nonce);
           else if (message.type === 'error') {
             if (this.id) measurements.error(message.code);
             else this.joinError = message.code;
@@ -122,6 +155,7 @@ export class LoadClient {
         })) this.delayOverflow();
       });
       this.socket.once('close', (code) => {
+        if (measurements.active) this.measureTransport();
         clearTimeout(timeout);
         this.inbound.clear();
         this.outbound.clear();
@@ -141,7 +175,14 @@ export class LoadClient {
     });
   }
 
+  measureTransport() {
+    if (this.initialTcpBytes === undefined) return;
+    this.measurements.tcpInboundBytes += this.transport.bytesRead - this.initialTcpBytes;
+    this.initialTcpBytes = this.transport.bytesRead;
+  }
+
   measureFromNow() {
+    this.initialTcpBytes = this.transport.bytesRead;
     this.lastArrival = undefined;
     this.previousInterval = undefined;
     this.pendingPings.clear();

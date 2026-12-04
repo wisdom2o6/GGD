@@ -35,3 +35,9 @@
 | Xét ngân sách gửi trước frame | Giữ 64 KiB cho queue đang có dữ liệu. Cho phép một frame đầy đủ khi queue rỗng. Dùng terminate theo từng socket, không lưu bản snapshot chờ. |
 | Browser backoff có jitter và giới hạn | Mỗi lần chỉ có một socket và một timer thử lại. Reset khi nhận snapshot hợp lệ, ngừng khi giao thức không tương thích hoặc khi trang bị hủy. |
 | Lưu ngữ cảnh callback bất thường | Giữ 32 bản ghi gần nhất khi vượt ngân sách hoặc trần catch-up, gồm fan-out, payload, queue, heap và counter lifecycle. |
+| Snapshot đầy đủ compact bằng tuple JSON | Bỏ tên trường lặp trong bản ghi entity và mã hóa enum bằng chỉ số. Giữ độ chính xác, UUID và model canonical. Legacy và compact cùng tồn tại theo WebSocket subprotocol. Cache frame theo định dạng và tập sự kiện trong phạm vi một lần phát. |
+| Compression chỉ dùng trong đối chiếu benchmark | Bản đo PMD giảm byte TCP nhận được, đồng thời tăng CPU, RAM và queue gửi. Cấu hình game mặc định tắt PMD. |
+| Hoãn delta và quantization | Compact đạt mục tiêu bandwidth với frame tự chứa. Delta cần baseline theo phiên và phục hồi có keyframe. Quantization cần đánh giá thêm về hình ảnh và ranh giới hiển thị. [Dữ liệu đối chiếu](benchmarks/SNAPSHOT_OPTIMIZATION.md) |
+| Gửi sớm input theo cạnh với giới hạn chung | Giảm chờ timer ở thao tác đầu tiên hoặc khi đổi hướng. Giữ nhịp định kỳ, FIFO action và luật nhận input cũ. |
+| Đo Canvas và server trong từng miền clock | Giữ `lastProcessedSeq` cho hướng. Trace nội bộ đối chiếu action, combat event và phi kiếm bằng UUID/tick/ID, với 0 byte bổ sung trên wire. |
+| Giữ dòng thời gian remote 100 ms | Các cấu hình thấp hơn giảm tuổi mẫu kèm nhiều underrun khi có spike. Chưa chọn prediction, reconciliation hay rewind. [Đối chiếu độ trễ](benchmarks/LATENCY_RESPONSIVENESS.md) |

@@ -13,8 +13,8 @@ import {
 import { MAX_COMBAT_EVENTS } from '../../src/shared/protocol.ts';
 import { Samples } from '../../src/server/metrics/ServerMetrics.ts';
 
-async function startWorker(mode, instrumentation, serverRoot) {
-  const child = fork(new URL('./worker.mjs', import.meta.url), [mode, instrumentation, ...(serverRoot ? [serverRoot] : [])], {
+async function startWorker(mode, instrumentation, compression, serverRoot) {
+  const child = fork(new URL('./worker.mjs', import.meta.url), [mode, instrumentation, compression ?? 'off', ...(serverRoot ? [serverRoot] : [])], {
     stdio: ['ignore', 'ignore', 'inherit', 'ipc'], execArgv: [],
   });
   const pending = new Map();
@@ -92,8 +92,9 @@ export function environment() {
 }
 
 export async function runBenchmark(config, signal) {
-  const worker = await startWorker(config.mode, config.instrumentation, config.serverRoot);
+  const worker = await startWorker(config.mode, config.instrumentation, config.compression, config.serverRoot);
   const stats = createMeasurements();
+  const trace = config.trace ? [] : undefined;
   const healthy = createMeasurements();
   const congested = createMeasurements();
   const reconnectMs = new Samples();
@@ -115,7 +116,9 @@ export async function runBenchmark(config, signal) {
 
   async function connect(slot) {
     const client = new LoadClient(worker.port, config.mode, stats, {
-      latency: config.latency, jitter: config.jitter, random: slot.networkRandom, cohort: slot.cohort,
+      latency: config.latency, uplink: config.uplink, downlink: config.downlink,
+      jitter: config.jitter, spike: config.spike, random: slot.networkRandom, cohort: slot.cohort,
+      format: config.format, compression: config.compression, trace: slot === slots.at(-1) ? trace : undefined,
     });
     clients.add(client);
     client.closed.then(() => clients.delete(client));
@@ -259,6 +262,7 @@ export async function runBenchmark(config, signal) {
     const server = await worker.request('finish');
     const generatorElapsed = (performance.now() - generatorStart) / 1000;
     const generatorUsage = process.cpuUsage(generatorCpu);
+    for (const loadClient of clients) loadClient.measureTransport();
     stats.active = false;
     const client = stats.report();
     function cohortReport(group, size) {
@@ -294,7 +298,7 @@ export async function runBenchmark(config, signal) {
         time: 'milliseconds unless named Seconds', bytes: 'UTF-8 application payload bytes except memory and send queue',
         cpu: 'percent of one logical core', rate: 'per second', jitter: 'absolute difference of consecutive snapshot intervals per connection',
       },
-      server, client, reconnectMs: reconnectMs.summary(),
+      server, client, trace, reconnectMs: reconnectMs.summary(),
       cohorts: { healthy: cohortReport(healthy, slots.length - slowCount), congested: cohortReport(congested, slowCount) },
       slowTransitions,
       loadGenerator: {
@@ -304,6 +308,8 @@ export async function runBenchmark(config, signal) {
       },
       derived: {
         snapshotHz: config.instrumentation === 'on' ? server.counters.snapshots / server.elapsedSeconds : null,
+        serverSnapshotBytesPerSecond: config.instrumentation === 'on' ? server.counters.snapshotBytes / server.elapsedSeconds : null,
+        clientTcpInboundBytesPerSecond: client.tcpInboundBytes / generatorElapsed,
         serverOutboundBytesPerSecond: config.instrumentation === 'on' ? server.counters.outboundBytes / server.elapsedSeconds : null,
         serverInboundBytesPerSecond: config.instrumentation === 'on' ? server.counters.inboundBytes / server.elapsedSeconds : null,
         clientInboundBytesPerSecond: client.inboundBytes / generatorElapsed,
@@ -313,10 +319,12 @@ export async function runBenchmark(config, signal) {
       limitations: [
         'Loopback with server and generator sharing host resources. Clients parse snapshots without rendering.',
         'Payload bytes exclude WebSocket framing, TCP/IP headers and retransmission. Outbound server counts represent accepted sends.',
+        'Client TCP received bytes use net.Socket.bytesRead after upgrade and include WebSocket frame headers and control frames, but not TCP/IP headers or retransmissions. Reconnect upgrade reads are excluded at the open callback.',
         'Scenario inputs are seeded; actual timing, connection order, UUIDs and combat outcomes may vary.',
         'Action sequence IDs are not echoed in combat events. Action-to-result latency is unavailable.',
         ...(slowCount ? ['ws.pause pauses socket reads. Kernel buffer size and the time needed to fill it are platform-dependent.'] : []),
-        ...(config.latency || config.jitter ? ['Added delay is FIFO application-level message scheduling in both directions.'] : []),
+        ...(config.latency || config.uplink || config.downlink || config.jitter || config.spike ?
+          ['Added delay is FIFO application-level message scheduling. A spike delays every 29th message in each direction.'] : []),
       ],
     };
   } finally {
@@ -335,8 +343,10 @@ async function main() {
     console.log(`npm run benchmark -- [--clients 1,8,16,32,64] [--scenario idle,movement,pve,pvp,burst,churn,slow]
   [--preset smoke|full|soak] [--mode pve|pvp] [--warmup SECONDS] [--duration SECONDS] [--cooldown SECONDS]
   [--repetitions COUNT] [--seed INTEGER] [--output DIRECTORY] [--metrics on,off]
-  [--latency MS] [--jitter MS] [--slow-clients COUNT] [--slow-start SECONDS] [--slow-stagger SECONDS]
+  [--latency MS] [--uplink MS] [--downlink MS] [--jitter MS] [--spike MS]
+  [--slow-clients COUNT] [--slow-start SECONDS] [--slow-stagger SECONDS]
   [--slow-pause SECONDS] [--slow-reconnect] [--traffic movement|pve|pvp|burst] [--server-root DIR]
+  [--format legacy|compact] [--compression off|on] [--trace]
   [--churn-clients COUNT] [--churn-interval SECONDS] [--reconnect-timing client-close|early|slot-release]`);
     return;
   }
@@ -360,13 +370,16 @@ async function main() {
             const config = {
               scenario, clientCount, repetition, instrumentation, mode, seed: options.seed,
               warmup: options.warmup, duration: options.duration, cooldown: options.cooldown,
-              latency: options.latency, jitter: options.jitter, slowClients: options.slowClients,
+              latency: options.latency, uplink: options.uplink, downlink: options.downlink,
+              jitter: options.jitter, spike: options.spike, slowClients: options.slowClients,
               churnClients: options.churnClients, churnInterval: options.churnInterval,
+              format: options.format, compression: options.compression, trace: options.trace,
               traffic, slowStart: options.slowStart, slowStagger: options.slowStagger, slowPause: options.slowPause,
               slowReconnect: options.slowReconnect, reconnectTiming: options.reconnectTiming, serverRoot: options.serverRoot,
             };
             try {
-              const result = await runBenchmark({ ...config, environment: machine }, controller.signal);
+              const { trace, ...result } = await runBenchmark({ ...config, environment: machine }, controller.signal);
+              if (trace) await writeFile(join(output, `${name}.trace.json`), JSON.stringify(trace) + '\n');
               await writeFile(join(output, `${name}.json`), JSON.stringify(result, null, 2) + '\n');
               results.push({ ...result, server: { ...result.server, timeline: undefined } });
               const ok = result.cleanup.ok && result.client.failures === 0 && result.client.unexpectedCloses === 0;

@@ -449,7 +449,8 @@ export class Player {
 
   updateMovement(
     dt: number, moveInput: Vec2, aimPos: Vec2, arena: ArenaBounds,
-    combat?: { actionAim?: Vec2; onActive: () => void; spawnVolley?: (...shots: Projectile[]) => void },
+    combat?: { actionAim?: Vec2; onActive: () => void; spawnVolley?: (...shots: Projectile[]) => void;
+      onAction?: (action: OnlineAction) => void },
   ) {
     this.dashCooldownTimer = Math.max(0, this.dashCooldownTimer - dt);
     this.parryCooldownTimer = Math.max(0, this.parryCooldownTimer - dt);
@@ -457,13 +458,16 @@ export class Player {
     this.updateActionBuffer(dt);
     this.updateHeight(dt);
     this.updateComboWindow(dt);
-    this.tryMovementAction(moveInput);
+    const movement = this.tryMovementAction(moveInput);
+    if (movement) combat?.onAction?.(movement);
 
     if (combat) {
       const actionAim = combat.actionAim ?? aimPos;
-      if (combat.spawnVolley) this.trySwordVolley(actionAim);
-      if (!this.tryParry(actionAim) && this.bufferedAction === 'ATTACK' && this.canActFreely()) {
+      if (combat.spawnVolley && this.trySwordVolley(actionAim)) combat.onAction?.('SKILL_2');
+      if (this.tryParry(actionAim)) combat.onAction?.('PARRY');
+      else if (this.bufferedAction === 'ATTACK' && this.canActFreely()) {
         this.startBasicAttack(actionAim);
+        combat.onAction?.('ATTACK');
       }
     }
 
