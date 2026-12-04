@@ -1,5 +1,7 @@
 # GGD
 
+Nền PostgreSQL Phase 3.1 chạy độc lập với game. Dùng PostgreSQL 18 local, tạo database dev và test riêng rồi điền `.env.local` theo `.env.example`. Chạy `npm.cmd run db:health`, `npm.cmd run db:migrate` và `npm.cmd run test:db`. [Thiết lập, backup/restore và kết quả](docs/design/POSTGRESQL_FOUNDATION.md)
+
 Nguyên mẫu game hành động 2D viết bằng TypeScript, Vite và Canvas. Chế độ online dùng một máy chủ WebSocket để mô phỏng di chuyển và đồng bộ đấu trường. Chế độ luyện tập offline giữ nguyên các cơ chế chiến đấu của nguyên mẫu.
 
 ## Chạy trên máy local

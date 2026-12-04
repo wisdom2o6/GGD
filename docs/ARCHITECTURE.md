@@ -1,5 +1,9 @@
 # Kiến trúc GGD
 
+## Biên persistence Phase 3.1
+
+`src/server/db` chứa cấu hình, pool PostgreSQL, transaction, migration và repository chạy qua lệnh riêng. Account, auth session và nhân vật bền vững có ID và record riêng với `Player` runtime. Game vẫn khởi động từ `src/server/index.ts` và sử dụng state trong RAM. [Hợp đồng persistence và kiểm thử](design/POSTGRESQL_FOUNDATION.md)
+
 Phase 2.5F kiểm thử biên vòng đời của socket, slot và Player runtime trên cùng cấu hình gameplay. UUID runtime giữ qua respawn và đổi khi reconnect. Các biên danh tính bền vững, nạp nhân vật và phần trạng thái trong RAM được mô tả trong [tài liệu bàn giao Phase 3](PHASE_3_HANDOFF.md).
 
 ## Bản gốc

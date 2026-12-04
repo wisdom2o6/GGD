@@ -105,6 +105,14 @@
 
 Đo tải với compact mặc định, chạy hồi quy WebSocket và Chrome, kiểm tra giới hạn transport, ownership và cleanup. Soak, ma trận, stress và các cổng có trạng thái riêng trong [báo cáo nghiệm thu](PHASE_2_ACCEPTANCE.md). [Technical debt](TECHNICAL_DEBT.md) · [Protocol playtest](PLAYTEST_PROTOCOL.md)
 
+## Phase 3.0
+
+Đã đối chiếu trực tiếp thiết kế WQL ở Chương 1–2 với hiện trạng mã, lưu 139 mã FR/BR, UML/ERD liên quan và từ điển 55 bảng. Đã rà soát lát cắt bảy bảng PostgreSQL, quyền điều khiển nhân vật và vai trò Redis. Typecheck và 110/110 test baseline đạt. [Tài liệu bàn giao và quyết định còn mở](PHASE_3_HANDOFF.md)
+
+## Phase 3.1
+
+Đã triển khai PostgreSQL foundation độc lập với runtime. PostgreSQL 18.6, backup/restore dùng DB riêng, 110 test baseline và benchmark smoke đều đạt. [Kết quả và thao tác tái lập](design/POSTGRESQL_FOUNDATION.md)
+
 ## Giới hạn
 
 Thế giới online nằm trong RAM, giới hạn 64 phiên và cho phép người chơi đi xuyên qua nhau. Dummy, phi kiếm, HP, hiệu ứng xác nhận và người chơi từ xa hiển thị trễ khoảng 100 ms ở cấu hình mặc định. Kiếm tồn tại giữa hai snapshot có thể chỉ hiện vòng impact và số sát thương. Hai đòn PvP cùng tick chịu quy tắc ưu tiên xoay. Lượt tiếp xúc tại nơi đông người, stagger Parry và khả năng né phi kiếm cần kiểm thử cân bằng dưới độ trễ thật. Baseline hiện đo loopback và delay JSON mô phỏng. Máy chủ chưa dùng prediction, rollback hoặc kiểm thử tải production.

@@ -1,0 +1,232 @@
+import { randomUUID } from 'node:crypto';
+import { DatabaseError } from './database.ts';
+import type { Database, SqlExecutor } from './database.ts';
+
+export interface AccountRow {
+  id: string;
+  username: string;
+  email: string;
+  password_hash: string;
+  status: string;
+  created_at: Date;
+  updated_at: Date;
+}
+
+export interface AuthSessionRow {
+  id: string;
+  account_id: string;
+  refresh_token_hash: string;
+  expires_at: Date;
+  revoked_at: Date | null;
+  created_at: Date;
+}
+
+interface CatalogRow {
+  id: number;
+  code: string;
+  name: string;
+}
+
+export interface ClassRow extends CatalogRow {
+  description: string | null;
+}
+
+export interface RealmRow extends CatalogRow {
+  rank_order: number;
+  max_stage: number;
+}
+
+export interface MapRow {
+  id: string;
+  code: string | null;
+  name: string;
+  width: number;
+  height: number;
+  map_type: string;
+  is_active: boolean;
+}
+
+export interface CharacterRow {
+  id: string;
+  account_id: string;
+  class_id: number;
+  realm_id: number;
+  map_id: string;
+  name: string;
+  level: number;
+  experience: string;
+  realm_stage: number;
+  saved_x: number;
+  saved_y: number;
+  version: number;
+  created_at: Date;
+  updated_at: Date;
+}
+
+export interface CharacterStatsRow {
+  character_id: string;
+  base_hp: number;
+  base_mp: number;
+  base_attack: number;
+  base_defense: number;
+  critical_rate: string;
+  critical_damage: string;
+  move_speed: number;
+}
+
+async function find<Row extends Record<string, unknown> | object>(
+  database: SqlExecutor, sql: string, values: unknown[],
+): Promise<Row | null> {
+  const { rows } = await database.query<Row>(sql, values);
+  return rows[0] ?? null;
+}
+
+function canonicalIdentity(data: string): string {
+  // Fold ASCII only, consistent with the database C collation.
+  return data.replace(/[A-Z]/g, char => char.toLowerCase());
+}
+
+export function createAccountRepository(database: SqlExecutor) {
+  return {
+    async create(input: { username: string; email: string; passwordHash: string }) {
+      const { rows: [row] } = await database.query<AccountRow>(
+        'INSERT INTO accounts (id, username, email, password_hash) VALUES ($1, $2, $3, $4) RETURNING *',
+        [randomUUID(), canonicalIdentity(input.username), canonicalIdentity(input.email), input.passwordHash],
+      );
+      return row;
+    },
+    findById: (id: string) => find<AccountRow>(database, 'SELECT * FROM accounts WHERE id = $1', [id]),
+    findByUsername: (username: string) =>
+      find<AccountRow>(database, 'SELECT * FROM accounts WHERE username = $1', [canonicalIdentity(username)]),
+    findByEmail: (email: string) =>
+      find<AccountRow>(database, 'SELECT * FROM accounts WHERE email = $1', [canonicalIdentity(email)]),
+  };
+}
+
+export function createAuthSessionRepository(database: SqlExecutor) {
+  return {
+    async create(input: { accountId: string; refreshTokenHash: string; expiresAt: Date }) {
+      const { rows: [row] } = await database.query<AuthSessionRow>(
+        'INSERT INTO auth_sessions (id, account_id, refresh_token_hash, expires_at) VALUES ($1, $2, $3, $4) RETURNING *',
+        [randomUUID(), input.accountId, input.refreshTokenHash, input.expiresAt],
+      );
+      return row;
+    },
+    findById: (id: string, accountId: string) => find<AuthSessionRow>(database,
+      'SELECT * FROM auth_sessions WHERE id = $1 AND account_id = $2', [id, accountId]),
+    revoke: (id: string, accountId: string) => find<AuthSessionRow>(database,
+      'UPDATE auth_sessions SET revoked_at = COALESCE(revoked_at, NOW()) WHERE id = $1 AND account_id = $2 RETURNING *',
+      [id, accountId]),
+  };
+}
+
+export function createCatalogRepository(database: SqlExecutor) {
+  return {
+    listClasses: async () => (await database.query<ClassRow>('SELECT * FROM character_classes ORDER BY id')).rows,
+    listRealms: async () => (await database.query<RealmRow>('SELECT * FROM realms ORDER BY rank_order')).rows,
+    findClassById: (id: number) => find<ClassRow>(database, 'SELECT * FROM character_classes WHERE id = $1', [id]),
+    findClassByCode: (code: string) => find<ClassRow>(database, 'SELECT * FROM character_classes WHERE code = $1', [code]),
+    findRealmById: (id: number) => find<RealmRow>(database, 'SELECT * FROM realms WHERE id = $1', [id]),
+    findRealmByCode: (code: string) => find<RealmRow>(database, 'SELECT * FROM realms WHERE code = $1', [code]),
+    findMapById: (id: string) => find<MapRow>(database, 'SELECT * FROM maps WHERE id = $1', [id]),
+    findMapByCode: (code: string) => find<MapRow>(database, 'SELECT * FROM maps WHERE code = $1', [code]),
+  };
+}
+
+interface CreateCharacter {
+  accountId: string;
+  classId: number;
+  realmId: number;
+  mapId: string;
+  name: string;
+  stage?: number;
+  experience?: string;
+  x: number;
+  y: number;
+  stats: Omit<CharacterStatsRow, 'character_id' | 'critical_rate' | 'critical_damage'> &
+    Partial<Pick<CharacterStatsRow, 'critical_rate' | 'critical_damage'>>;
+}
+
+interface PositionUpdate {
+  id: string;
+  accountId: string;
+  expectedVersion: number;
+  x: number;
+  y: number;
+}
+
+function validatePosition(x: number, y: number) {
+  if (!Number.isFinite(x) || !Number.isFinite(y)) throw new DatabaseError('INVALID_POSITION');
+}
+
+function validateStage(stage: number, maxStage: number) {
+  if (!Number.isInteger(stage) || stage < 1 || stage > maxStage) throw new DatabaseError('INVALID_REALM_STAGE');
+}
+
+export function createCharacterRepository(database: Database) {
+  const findByOwner = (id: string, accountId: string) => find<CharacterRow>(database,
+    'SELECT * FROM characters WHERE id = $1 AND account_id = $2', [id, accountId]);
+
+  return {
+    create(input: CreateCharacter) {
+      validatePosition(input.x, input.y);
+      if (!input.stats) throw new DatabaseError('STATS_REQUIRED');
+      const stage = input.stage ?? 1;
+      const experience = input.experience ?? '0';
+      if (typeof experience !== 'string' || !/^\d{1,19}$/.test(experience)) {
+        throw new DatabaseError('INVALID_EXPERIENCE');
+      }
+      return database.transaction(async client => {
+        const realm = await find<{ max_stage: number }>(client,
+          'SELECT max_stage FROM realms WHERE id = $1 FOR SHARE', [input.realmId]);
+        if (!realm) throw new DatabaseError('23503', 'Realm does not exist');
+        validateStage(stage, realm.max_stage);
+        const { rows: [character] } = await client.query<CharacterRow>(`
+          INSERT INTO characters
+            (id, account_id, class_id, realm_id, map_id, name, realm_stage, experience, saved_x, saved_y)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *`,
+        [randomUUID(), input.accountId, input.classId, input.realmId, input.mapId, input.name.normalize('NFC'),
+          stage, experience, input.x, input.y]);
+        const { rows: [stats] } = await client.query<CharacterStatsRow>(`
+          INSERT INTO character_stats
+            (character_id, base_hp, base_mp, base_attack, base_defense, move_speed, critical_rate, critical_damage)
+          VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7::numeric, 0), COALESCE($8::numeric, 1.5)) RETURNING *`,
+        [character.id, input.stats.base_hp, input.stats.base_mp, input.stats.base_attack, input.stats.base_defense,
+          input.stats.move_speed, input.stats.critical_rate, input.stats.critical_damage]);
+        return { character, stats };
+      });
+    },
+    findByOwner,
+    async listByAccount(accountId: string) {
+      return (await database.query<CharacterRow>(
+        'SELECT * FROM characters WHERE account_id = $1 ORDER BY created_at, id', [accountId],
+      )).rows;
+    },
+    async load(id: string, accountId: string) {
+      // Separate typed columns retain pg's lossless bigint, numeric and timestamp decoders.
+      return database.transaction(async client => {
+        const projection = await find<CharacterRow & { max_stage: number }>(client, `
+          SELECT c.*, r.max_stage FROM characters c JOIN realms r ON r.id = c.realm_id
+          WHERE c.id = $1 AND c.account_id = $2 FOR SHARE OF c, r`, [id, accountId]);
+        if (!projection) return null;
+        const { max_stage, ...character } = projection;
+        validateStage(character.realm_stage, max_stage);
+        const stats = await find<CharacterStatsRow>(client,
+          'SELECT * FROM character_stats WHERE character_id = $1', [id]);
+        if (!stats) throw new DatabaseError('STATS_REQUIRED');
+        return { character, stats };
+      });
+    },
+    async updatePosition(input: PositionUpdate): Promise<{ status: 'updated'; version: number } | { status: 'conflict' }> {
+      validatePosition(input.x, input.y);
+      if (!Number.isInteger(input.expectedVersion) || input.expectedVersion < 0 || input.expectedVersion > 2_147_483_647) {
+        throw new DatabaseError('INVALID_VERSION');
+      }
+      const result = await find<{ version: number }>(database, `
+        UPDATE characters SET saved_x = $1, saved_y = $2, version = version + 1, updated_at = NOW()
+        WHERE id = $3 AND account_id = $4 AND version = $5 RETURNING version`,
+      [input.x, input.y, input.id, input.accountId, input.expectedVersion]);
+      return result ? { status: 'updated', version: result.version } : { status: 'conflict' };
+    },
+  };
+}

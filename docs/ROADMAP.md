@@ -58,4 +58,4 @@ Theo dõi trạng thái kỹ thuật của ma trận 60 giây × 3, soak 64 clie
 
 ## Phase 3 | Xác thực và cơ sở dữ liệu
 
-Xác định tài khoản, dữ liệu nhân vật cần lưu và cách nối phiên online với danh tính bền vững sau khi xem xét cổng Phase 2. Phi kiếm và trạng thái giao tranh ngắn hạn tiếp tục nằm trong RAM. [Tài liệu bàn giao](PHASE_3_HANDOFF.md)
+Phase 3.0 rà soát Chương 1–2 của báo cáo WQL. Phase 3.1 đã triển khai lát cắt bảy bảng với PostgreSQL và versioned migration. Phase 3.2 dành cho Account & Authentication sau khi duyệt chính sách token và danh tính. Các bước sau bổ sung tạo/chọn nhân vật, authenticated join/resume và nối ghi có version vào runtime. [Nền PostgreSQL](design/POSTGRESQL_FOUNDATION.md) · [Tài liệu bàn giao](PHASE_3_HANDOFF.md)

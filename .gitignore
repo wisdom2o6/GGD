@@ -11,6 +11,12 @@ node_modules
 dist
 dist-ssr
 *.local
+.env
+.env.*
+!.env.example
+*.dump
+*.backup
+/db/backups/
 /benchmarks/results/
 
 # Editor directories and files
