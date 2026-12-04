@@ -1,5 +1,7 @@
 # Giao thức WebSocket v1
 
+Phase 3.2 phục vụ API xác thực HTTP tùy chọn trên cùng cổng. Khi bật `AUTH_ENABLED=true`, listener Node dùng giới hạn tổng HTTP header 8 KiB và deadline đọc header/request 10 giây, gồm yêu cầu nâng cấp HTTP trước khi mở WebSocket. Sau upgrade, kết nối tiếp tục dùng admission guest, message v1, thương lượng legacy/compact và giới hạn socket hiện hành. [Hợp đồng API HTTP](design/AUTHENTICATION_API.md)
+
 Phase 2.5F dùng giao thức v1 hiện hành. Browser đề nghị compact và legacy, server chọn compact khi được đề nghị, còn server Phase 2.5B chọn legacy. Các phép thử tương thích, admission, validation và replay theo socket có liên kết trong [báo cáo nghiệm thu](PHASE_2_ACCEPTANCE.md).
 
 PvP yêu cầu một trong hai WebSocket subprotocol hỗ trợ PvP. PvE có thể dùng snapshot legacy với đề nghị khả năng mở rộng mà server chưa hiểu. Kiểm tra phiên bản và schema của tin JSON v1 vẫn áp dụng trên mỗi socket.

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { createServer, type RequestListener } from 'node:http';
 import { WebSocket, WebSocketServer, type RawData } from 'ws';
 import { DEFAULT_SERVER_PORT, MAX_PLAYERS, SIMULATION_HZ, SNAPSHOT_HZ, WORLD_SIZE, type CombatMode } from '../shared/config.ts';
 import {
@@ -32,6 +33,7 @@ interface ServerOptions {
   heartbeatIntervalMs?: number;
   compression?: boolean;
   trace?: LatencyTrace;
+  httpListener?: RequestListener;
 }
 
 const MESSAGES_PER_SECOND = 60;
@@ -57,6 +59,7 @@ export async function startGameServer({
   heartbeatIntervalMs = 15000,
   compression = false,
   trace,
+  httpListener,
 }: ServerOptions = {}) {
   if (!Number.isSafeInteger(tickRate) || !Number.isSafeInteger(snapshotRate) ||
     snapshotRate < 1 || tickRate < snapshotRate || tickRate > 1000) {
@@ -70,9 +73,11 @@ export async function startGameServer({
   const sessions = new Map<WebSocket, ClientSession>();
   let pendingHandshakes = 0;
   const closeObserved = new WeakMap<WebSocket, number>();
+  const http = httpListener && createServer({
+    maxHeaderSize: 8192, headersTimeout: 10_000, requestTimeout: 10_000, connectionsCheckingInterval: 1000,
+  }, httpListener);
   const webSocketOptions = {
-    host,
-    port,
+    ...(http ? { server: http } : { host, port }),
     maxPayload: MAX_CLIENT_MESSAGE_BYTES,
     perMessageDeflate: compression ? {
       serverNoContextTakeover: true, clientNoContextTakeover: true,
@@ -93,13 +98,16 @@ export async function startGameServer({
     },
   };
   const server: WebSocketServer = new WebSocketServer(webSocketOptions);
+  const listener = http || server;
   await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.once('listening', () => {
-      server.off('error', reject);
+    listener.once('error', reject);
+    listener.once('listening', () => {
+      listener.off('error', reject);
       resolve();
     });
+    if (http) http.listen(port, host);
   });
+  if (http) http.on('error', () => log('HTTP listener error'));
   server.on('error', (error) => log(`WebSocket server error: ${error.message}`));
 
   function observeClosing(socket: WebSocket) {
@@ -486,7 +494,7 @@ export async function startGameServer({
     port: (server.address() as { port: number }).port,
     readResources,
     close() {
-      closing ??= new Promise<void>((resolve, reject) => {
+      closing ??= Promise.all([new Promise<void>((resolve, reject) => {
         clearInterval(simulation);
         clearInterval(heartbeat);
         world.drainCombatEvents();
@@ -505,7 +513,10 @@ export async function startGameServer({
           });
         });
         for (const socket of sockets) closeSocket(socket, 1001, 'Server shutting down');
-      });
+      }), http ? new Promise<void>((resolve, reject) => {
+        http.close(error => error ? reject(error) : resolve());
+        http.closeAllConnections();
+      }) : undefined]).then(() => undefined);
       return closing;
     },
   };

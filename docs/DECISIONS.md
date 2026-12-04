@@ -2,6 +2,10 @@
 
 | Quyết định | Lý do và hệ quả |
 | --- | --- |
+| Dùng Argon2id và JWT HS256 qua thư viện | Hash native async có trần đồng thời và hàng đợi. JWT dùng issuer, audience và thời hạn bắt buộc. Guard kiểm lại phiên PostgreSQL cho mỗi yêu cầu bảo vệ. |
+| Giữ một refresh digest hiện tại trên mỗi session | Transaction khóa account rồi session và đổi hash có điều kiện. Phiên có hạn tuyệt đối. Logout dùng bearer để giữ định danh phiên khi cookie xoay đồng thời. |
+| Dùng cookie HttpOnly cùng origin và kiểm Origin cho POST | Cookie giữ refresh credential ngoài JavaScript. Vite proxy hỗ trợ loopback. Môi trường HTTPS cần proxy cùng origin, HTTPS/WSS và cookie Secure. |
+| Bật auth HTTP bằng cấu hình riêng | Dùng lại cổng game, với ngân sách HTTP, hashing và DB tách khỏi tick. Tích hợp admission WebSocket theo Phase 3.3. |
 | Online là chế độ mặc định, offline qua `?mode=offline` | Người chơi có thể mở ngay chế độ online hoặc luyện tập độc lập với socket. Vòng lặp offline giữ thứ tự mô phỏng cũ. |
 | Dùng chung mô phỏng di chuyển trong `Player` | Online và offline dùng cùng hàm gia tốc, ma sát, trọng lực, nhảy, hướng dash, hồi chiêu và kẹp biên. Offline giữ vòng lặp chiến đấu và hiệu ứng của nguyên mẫu. |
 | Đấu trường cố định 1280 × 720 | Mọi client có cùng biên và tọa độ vật lý dù kích thước cửa sổ khác nhau. |

@@ -58,4 +58,4 @@ Theo dõi trạng thái kỹ thuật của ma trận 60 giây × 3, soak 64 clie
 
 ## Phase 3 | Xác thực và cơ sở dữ liệu
 
-Phase 3.0 rà soát Chương 1–2 của báo cáo WQL. Phase 3.1 đã triển khai lát cắt bảy bảng với PostgreSQL và versioned migration. Phase 3.2 dành cho Account & Authentication sau khi duyệt chính sách token và danh tính. Các bước sau bổ sung tạo/chọn nhân vật, authenticated join/resume và nối ghi có version vào runtime. [Nền PostgreSQL](design/POSTGRESQL_FOUNDATION.md) · [Tài liệu bàn giao](PHASE_3_HANDOFF.md)
+Phase 3.0 rà soát Chương 1–2 của báo cáo WQL. Phase 3.1 triển khai PostgreSQL và versioned migration cho bảy bảng. Phase 3.2 triển khai Account & Authentication qua HTTP. Phase 3.3 thiết kế WebSocket admission theo session xác thực và xử lý thu hồi trên kết nối đang mở. Tạo/chọn nhân vật, resume, ghi có version vào runtime và UI đăng nhập tiếp tục theo các pha đã bàn giao. [Nền PostgreSQL](design/POSTGRESQL_FOUNDATION.md) · [Authentication HTTP](design/AUTHENTICATION_IMPLEMENTATION.md) · [Tài liệu bàn giao](PHASE_3_HANDOFF.md)

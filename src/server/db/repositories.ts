@@ -81,7 +81,7 @@ async function find<Row extends Record<string, unknown> | object>(
   return rows[0] ?? null;
 }
 
-function canonicalIdentity(data: string): string {
+export function canonicalIdentity(data: string): string {
   // Fold ASCII only, consistent with the database C collation.
   return data.replace(/[A-Z]/g, char => char.toLowerCase());
 }
@@ -100,6 +100,8 @@ export function createAccountRepository(database: SqlExecutor) {
       find<AccountRow>(database, 'SELECT * FROM accounts WHERE username = $1', [canonicalIdentity(username)]),
     findByEmail: (email: string) =>
       find<AccountRow>(database, 'SELECT * FROM accounts WHERE email = $1', [canonicalIdentity(email)]),
+    lockActive: (id: string, passwordHash: string) => find<{ id: string }>(database,
+      "SELECT id FROM accounts WHERE id = $1 AND status = 'ACTIVE' AND password_hash = $2 FOR SHARE", [id, passwordHash]),
   };
 }
 
@@ -117,6 +119,25 @@ export function createAuthSessionRepository(database: SqlExecutor) {
     revoke: (id: string, accountId: string) => find<AuthSessionRow>(database,
       'UPDATE auth_sessions SET revoked_at = COALESCE(revoked_at, NOW()) WHERE id = $1 AND account_id = $2 RETURNING *',
       [id, accountId]),
+    findActive: (id: string, accountId: string) => find<{ id: string; username: string; expires_at: Date }>(database, `
+      SELECT a.id, a.username, s.expires_at FROM auth_sessions s JOIN accounts a ON a.id = s.account_id
+      WHERE s.id = $1 AND s.account_id = $2 AND s.revoked_at IS NULL
+        AND s.expires_at > clock_timestamp() AND a.status = 'ACTIVE'`, [id, accountId]),
+    lockActiveOwner: (id: string) => find<{ id: string }>(database, `
+      SELECT a.id FROM accounts a JOIN auth_sessions s ON s.account_id = a.id
+      WHERE s.id = $1 AND a.status = 'ACTIVE' FOR SHARE OF a`, [id]),
+    async rotate(id: string, accountId: string, previousDigest: string, nextDigest: string) {
+      // The surrounding transaction locks the account first. Lock the session before testing
+      // expiry so waiting for another writer cannot extend an otherwise expired session.
+      const locked = await find<{ id: string }>(database,
+        'SELECT id FROM auth_sessions WHERE id = $1 AND account_id = $2 FOR UPDATE', [id, accountId]);
+      if (!locked) return null;
+      return find<{ expires_at: Date }>(database, `
+        UPDATE auth_sessions SET refresh_token_hash = $4
+        WHERE id = $1 AND account_id = $2 AND refresh_token_hash = $3
+          AND revoked_at IS NULL AND expires_at > clock_timestamp()
+        RETURNING expires_at`, [id, accountId, previousDigest, nextDigest]);
+    },
   };
 }
 

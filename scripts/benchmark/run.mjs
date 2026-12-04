@@ -13,8 +13,8 @@ import {
 import { MAX_COMBAT_EVENTS } from '../../src/shared/protocol.ts';
 import { Samples } from '../../src/server/metrics/ServerMetrics.ts';
 
-async function startWorker({ mode, instrumentation, compression = 'off', serverRoot = '', serverTrace, heapDiagnostics }) {
-  const args = [mode, instrumentation, compression, serverRoot, serverTrace ? 'on' : 'off'];
+async function startWorker({ mode, instrumentation, compression = 'off', serverRoot = '', serverTrace, heapDiagnostics, auth }) {
+  const args = [mode, instrumentation, compression, serverRoot, serverTrace ? 'on' : 'off', auth ? JSON.stringify(auth) : ''];
   const child = fork(new URL('./worker.mjs', import.meta.url), args, {
     stdio: ['ignore', 'ignore', 'inherit', 'ipc'], execArgv: heapDiagnostics ? ['--expose-gc'] : [],
   });
@@ -92,7 +92,7 @@ export function environment() {
   };
 }
 
-export async function runBenchmark(config, signal) {
+export async function runBenchmark(config, signal, exercise) {
   const worker = await startWorker(config);
   const stats = createMeasurements();
   const trace = config.trace ? [] : undefined;
@@ -276,7 +276,7 @@ export async function runBenchmark(config, signal) {
       };
       scheduleSlow(() => cycle(0), (config.slowStart ?? 0) + index * (config.slowStagger ?? 0));
     }
-    await delay(config.duration * 1000, undefined, { signal });
+    await Promise.all([delay(config.duration * 1000, undefined, { signal }), exercise?.(worker.port)]);
     const server = await worker.request('finish');
     const generatorElapsed = (performance.now() - generatorStart) / 1000;
     const generatorUsage = process.cpuUsage(generatorCpu);

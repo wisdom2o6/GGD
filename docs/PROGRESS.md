@@ -113,6 +113,14 @@
 
 Đã triển khai PostgreSQL foundation độc lập với runtime. PostgreSQL 18.6, backup/restore dùng DB riêng, 110 test baseline và benchmark smoke đều đạt. [Kết quả và thao tác tái lập](design/POSTGRESQL_FOUNDATION.md)
 
+## Phase 3.2
+
+Đã triển khai đăng ký, login, JWT access token, refresh rotation, logout và guard HTTP kiểm phiên PostgreSQL. Typecheck, build, 116 kiểm thử thông thường và 14 kiểm thử PostgreSQL đạt trên Windows. Đã đo HTTP auth đồng thời với 8 và 64 khách WebSocket trong sáu kịch bản. WebSocket vẫn dùng admission guest cho tới Phase 3.3. [Hợp đồng HTTP](design/AUTHENTICATION_API.md) · [Thiết kế và giới hạn](design/AUTHENTICATION_IMPLEMENTATION.md) · [Kết quả đo và trạng thái trình duyệt](benchmarks/AUTHENTICATION.md)
+
+## Phase 3.2
+
+Đã triển khai đăng ký, login, JWT access token, refresh rotation, logout và guard HTTP kiểm phiên PostgreSQL. Typecheck, build, 116 kiểm thử thông thường và 14 kiểm thử PostgreSQL đạt trên Windows. Đã đo HTTP auth đồng thời với 8 và 64 khách WebSocket trong sáu kịch bản. WebSocket vẫn dùng admission guest cho tới Phase 3.3. [Hợp đồng HTTP](design/AUTHENTICATION_API.md) · [Thiết kế và giới hạn](design/AUTHENTICATION_IMPLEMENTATION.md) · [Kết quả đo và trạng thái trình duyệt](benchmarks/AUTHENTICATION.md)
+
 ## Giới hạn
 
 Thế giới online nằm trong RAM, giới hạn 64 phiên và cho phép người chơi đi xuyên qua nhau. Dummy, phi kiếm, HP, hiệu ứng xác nhận và người chơi từ xa hiển thị trễ khoảng 100 ms ở cấu hình mặc định. Kiếm tồn tại giữa hai snapshot có thể chỉ hiện vòng impact và số sát thương. Hai đòn PvP cùng tick chịu quy tắc ưu tiên xoay. Lượt tiếp xúc tại nơi đông người, stagger Parry và khả năng né phi kiếm cần kiểm thử cân bằng dưới độ trễ thật. Baseline hiện đo loopback và delay JSON mô phỏng. Máy chủ chưa dùng prediction, rollback hoặc kiểm thử tải production.

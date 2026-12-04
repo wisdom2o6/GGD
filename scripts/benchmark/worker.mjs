@@ -1,18 +1,52 @@
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { getHeapSpaceStatistics } from 'node:v8';
+import { randomBytes } from 'node:crypto';
 import { LatencyTrace } from '../../src/server/metrics/LatencyTrace.ts';
 import { Samples, ServerMetrics } from '../../src/server/metrics/ServerMetrics.ts';
 
-const [mode, instrumentation, compression, serverRoot, traceOption] = process.argv.slice(2);
+const [mode, instrumentation, compression, serverRoot, traceOption, authOption] = process.argv.slice(2);
 const { startGameServer } = await import(serverRoot
   ? pathToFileURL(resolve(serverRoot, 'src/server/GameServer.ts')).href
   : new URL('../../src/server/GameServer.ts', import.meta.url).href);
 const metrics = new ServerMetrics();
 const trace = traceOption === 'on' ? new LatencyTrace(65_536) : undefined;
+let auth;
+let database;
+let authSamples;
+if (authOption) {
+  const { schema, scenario, origin } = JSON.parse(authOption);
+  const { readDatabaseConfig } = await import('../../src/server/db/config.ts');
+  const { createDatabase } = await import('../../src/server/db/database.ts');
+  const { createAuthHttp } = await import('../../src/server/auth/http.ts');
+  const { readAuthConfig } = await import('../../src/server/auth/config.ts');
+  const dbConfig = readDatabaseConfig(process.env, true);
+  if (scenario === 'outage') {
+    const unavailable = new URL(dbConfig.connectionString);
+    unavailable.port = '1';
+    dbConfig.connectionString = unavailable.href;
+  }
+  database = createDatabase(dbConfig, schema);
+  auth = await createAuthHttp(database, readAuthConfig({
+    AUTH_ENABLED: 'true', JWT_SECRET: randomBytes(32).toString('base64url'),
+    JWT_ISSUER: 'bench', JWT_AUDIENCE: 'bench-api', AUTH_ALLOWED_ORIGIN: origin, AUTH_COOKIE_SECURE: 'false',
+  }, '127.0.0.1'), {
+    measurements: {
+      hash: ms => authSamples?.hash.add(ms),
+      database: ms => authSamples?.database.add(ms),
+      response(route, status, ms, code) {
+        if (!authSamples) return;
+        const key = `${route.split('/').at(-1)} ${status}`;
+        authSamples.routes[key] ??= new Samples();
+        authSamples.routes[key].add(ms);
+        if (code) authSamples.errors[code] = (authSamples.errors[code] ?? 0) + 1;
+      },
+    },
+  });
+}
 const server = await startGameServer({
   port: 0, combatMode: mode, compression: compression === 'on', metrics: instrumentation === 'on' ? metrics : undefined, log: () => {},
-  trace,
+  trace, httpListener: auth?.listener,
 });
 let timer;
 let timeline = [];
@@ -60,7 +94,7 @@ function heapCheckpoint() {
 function stop() {
   clearInterval(timer);
   metrics.stop();
-  shutdown ??= server.close();
+  shutdown ??= server.close().finally(() => database?.close());
   return shutdown;
 }
 
@@ -80,6 +114,7 @@ process.on('message', async ({ id, request, sampleIntervalMs }) => {
       const heap = heapCheckpoint();
       start = { time: performance.now(), tick: server.readResources().tick, heap };
       metrics.reset();
+      if (auth) authSamples = { hash: new Samples(), database: new Samples(), routes: {}, errors: {} };
       readSample();
       timer = setInterval(readSample, sampleIntervalMs);
     } else if (request === 'finish') {
@@ -91,6 +126,11 @@ process.on('message', async ({ id, request, sampleIntervalMs }) => {
       value = {
         ...report, actualTicks: ticks, actualTickHz: ticks / report.elapsedSeconds, timeline,
         actionTrace: reportTrace(start.time),
+        authentication: authSamples && {
+          hash: authSamples.hash.summary(), database: authSamples.database.summary(),
+          routes: Object.fromEntries(Object.entries(authSamples.routes).map(([key, sample]) => [key, sample.summary()])),
+          errors: authSamples.errors, hashUsage: auth.hashUsage(),
+        },
         heapDiagnostics: start.heap && { start: start.heap, end: heapCheckpoint() },
       };
     } else if (request === 'resources') value = server.readResources();

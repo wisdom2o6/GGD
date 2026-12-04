@@ -19,9 +19,10 @@ Mở địa chỉ Vite in ra trong terminal, mặc định là `http://localhost
 | --- | --- |
 | `npm run dev` | Khởi động client và máy chủ trong cùng một terminal |
 | `npm run dev:client` | Chỉ chạy Vite |
-| `npm run dev:server` | Chỉ chạy máy chủ WebSocket |
+| `npm run dev:server` | Chạy máy chủ WebSocket và Authentication HTTP nếu đã bật |
 | `npm run typecheck` | Kiểm tra TypeScript của client, shared, server và test |
-| `npm test` | Chạy kiểm thử giao thức và máy chủ WebSocket |
+| `npm test` | Chạy hồi quy gameplay, WebSocket và các ca auth độc lập |
+| `npm run test:db` | Xác minh PostgreSQL foundation và Authentication HTTP |
 | `npm run build` | Typecheck toàn dự án và xuất client Vite vào `dist/` |
 | `npm run preview` | Xem bản build Vite. Chạy máy chủ WebSocket riêng để chơi online |
 
@@ -33,6 +34,15 @@ WQL_SERVER_PORT=8081
 VITE_WS_URL=ws://127.0.0.1:8081
 GAME_MODE=pve
 ```
+
+## Xác thực tài khoản Phase 3.2
+
+1. Tạo DB dev theo hướng dẫn PostgreSQL, sao chép `.env.example` thành `.env.local` và cấu hình `DATABASE_URL`.
+2. Chạy `npm run db:migrate`. Tạo giá trị riêng cho `JWT_SECRET` bằng `node -p "require('node:crypto').randomBytes(32).toString('base64url')"`.
+3. Đặt `AUTH_ENABLED=true` và `AUTH_ALLOWED_ORIGIN` khớp URL Vite. Ví dụ local mặc định là `http://localhost:5173`. Khởi động bằng `npm run dev`.
+4. Gọi `POST /api/auth/register`, `POST /api/auth/login` và `GET /api/auth/session`. Refresh và logout cũng có endpoint riêng.
+
+Online gameplay vẫn dùng kết nối guest của Phase 2. Test DB và benchmark xác thực yêu cầu `TEST_DATABASE_URL` local riêng. [Hợp đồng API](docs/design/AUTHENTICATION_API.md) · [Cấu hình và chính sách](docs/design/AUTHENTICATION_IMPLEMENTATION.md) · [Kết quả đo](docs/benchmarks/AUTHENTICATION.md)
 
 ## Thử multiplayer
 

@@ -13,7 +13,7 @@
     "db:health": "node --env-file-if-exists=.env.local src/server/db/cli.ts health",
     "db:migrate": "node --env-file-if-exists=.env.local src/server/db/cli.ts migrate",
     "db:migrate:status": "node --env-file-if-exists=.env.local src/server/db/cli.ts status",
-    "test:db": "node --env-file-if-exists=.env.local --test tests/database/foundation.test.ts",
+    "test:db": "node --env-file-if-exists=.env.local --test --test-concurrency=1 tests/database/*.test.ts",
     "benchmark": "node scripts/benchmark/run.mjs",
     "benchmark:smoke": "node scripts/benchmark/run.mjs --preset smoke",
     "benchmark:full": "node scripts/benchmark/run.mjs --preset full",
@@ -23,6 +23,7 @@
     "benchmark:balance": "node scripts/benchmark/balance.mjs",
     "benchmark:responsiveness": "node scripts/benchmark/responsiveness.mjs",
     "benchmark:parry": "node scripts/benchmark/parry-latency.mjs",
+    "benchmark:auth": "node --env-file-if-exists=.env.local scripts/benchmark/authentication.mjs",
     "preview": "vite preview"
   },
   "devDependencies": {
@@ -33,6 +34,8 @@
     "vite": "^8.3.6"
   },
   "dependencies": {
+    "argon2": "0.45.2",
+    "jose": "6.2.19",
     "pg": "8.23.1",
     "ws": "^8.23.1"
   }

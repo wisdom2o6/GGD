@@ -1,5 +1,11 @@
 # Kiến trúc GGD
 
+## Biên xác thực HTTP Phase 3.2
+
+Khi bật auth, máy chủ HTTP và WebSocket dùng chung cổng. `src/server/auth` có handler HTTP, guard JWT và PostgreSQL, password service với hàng đợi giới hạn và các dịch vụ phiên. `src/server/db` tập trung repository và transaction. Vite chuyển tiếp `/api/auth` từ origin dev. Máy chủ lắng nghe loopback khi bật auth để có thể đặt sau proxy HTTPS/WSS cùng origin.
+
+Guard cho API dùng account ID và session ID bền vững. Vòng lặp authoritative tiếp tục dùng ID guest runtime riêng. HTTP có ngân sách tiếp nhận riêng, ngoài đường xử lý tick, snapshot và WebSocket. [Thiết kế và kiểm thử xác thực](design/AUTHENTICATION_IMPLEMENTATION.md)
+
 ## Biên persistence Phase 3.1
 
 `src/server/db` chứa cấu hình, pool PostgreSQL, transaction, migration và repository chạy qua lệnh riêng. Account, auth session và nhân vật bền vững có ID và record riêng với `Player` runtime. Game vẫn khởi động từ `src/server/index.ts` và sử dụng state trong RAM. [Hợp đồng persistence và kiểm thử](design/POSTGRESQL_FOUNDATION.md)

@@ -1,18 +1,20 @@
-# Ma trận truy vết Phase 3.0
+# Ma trận truy vết Phase 3
 
-ID giữ nguyên từ Chương 2. [Danh mục nguồn](ACADEMIC_SOURCE_REFERENCE.md) có đủ 79 FR và 60 BR. Ma trận dưới đây rà soát từng ID ưu tiên và các sai khác tác động đến kiến trúc hoặc hành vi Phase 2. Cột kiểm thử mô tả bằng chứng cần có khi triển khai. Các pha trong bảng là thứ tự đề xuất, chưa cấp phép triển khai.
+ID giữ nguyên từ Chương 2. [Danh mục nguồn](ACADEMIC_SOURCE_REFERENCE.md) có đủ 79 FR và 60 BR. Ma trận dưới đây rà soát từng ID ưu tiên và các sai khác tác động đến kiến trúc hoặc hành vi Phase 2. Cột kiểm thử mô tả bằng chứng cần có khi triển khai. Cột pha đích ghi phần đã triển khai hoặc pha dự kiến cho phần còn mở.
 
-**Cập nhật Phase 3.1.** Cột hiện trạng phía dưới ghi baseline game. [Nền PostgreSQL](POSTGRESQL_FOUNDATION.md) bổ sung bằng chứng tầng dữ liệu cho FR01–FR04 và BR01/BR07–BR10, gồm tạo dữ liệu account/session, kiểm unique, FK, stats trong giao dịch và đọc theo account. FR06–FR10 có projection, seed và CAS nội bộ dùng ở pha sau. Các biên auth, HTTP/WS, UI, chỉ số sản phẩm và nối lưu trữ vào gameplay tiếp tục theo cột khoảng cách.
+**Cập nhật Phase 3.1.** [Nền PostgreSQL](POSTGRESQL_FOUNDATION.md) bổ sung bằng chứng tầng dữ liệu cho FR01–FR04 và BR01/BR07–BR10, gồm tạo dữ liệu account/session, kiểm unique, FK, stats trong giao dịch và đọc theo account. FR06–FR10 có projection, seed và CAS nội bộ dùng ở pha sau. Các biên HTTP/WS, UI, chỉ số sản phẩm và nối lưu trữ vào gameplay tiếp tục theo cột khoảng cách.
+
+**Cập nhật Phase 3.2.** FR01–FR04, phần HTTP của FR05 và BR01–BR06 có triển khai và test. FR11, FR12, BR11, BR12 và BR56–BR60 tiếp tục theo các pha gameplay và persistence. Cột kiểm thử của các hàng auth trỏ tới các tình huống đã bao phủ trong `tests/auth.test.ts` và `tests/database/authentication.test.ts`. [Hợp đồng HTTP](AUTHENTICATION_API.md) · [Kết quả xác minh](../benchmarks/AUTHENTICATION.md)
 
 ## Tài khoản, nhân vật và kết nối
 
 | ID | Thiết kế học thuật | Hiện trạng | Trạng thái | Khoảng cách | Pha đích | Kiểm thử cần có | Quyết định cần duyệt |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| FR01 | Đăng ký username/email/password | Chưa có HTTP auth/account | Thiếu | UC01, validate, hash và lưu | 3.1 Auth | Dữ liệu hợp lệ/sai, trùng và lỗi DB | Chuẩn tên, email, mật khẩu |
-| FR02 | Login bằng tài khoản đã đăng ký, UC02 dùng username hoặc email | Chưa có login | Thiếu | HTTP lookup và verify hash | 3.1 Auth | Hai cách login, sai credentials | Chuẩn hóa và phân biệt username dạng email |
-| FR03 | Xác thực và cấp phiên truy cập | WS join tạo phiên gameplay tạm | Thiếu | Auth session bền vững và token | 3.1 Auth | Token hợp lệ, hết hạn, thu hồi, refresh song song | TTL và chính sách token |
-| FR04 | Logout và kết thúc phiên hiện tại | Close socket giải phóng phiên runtime | Thiếu | Thu hồi auth session và xử lý socket gắn phiên | 3.1 Auth, tích hợp WS sau | Logout lặp, session khác vẫn hoạt động, socket cũ mất quyền | Mốc thu hồi socket |
-| FR05 | Chặn chức năng khi chưa xác thực hoặc phiên sai | Chỉ chặn input trước join | Một phần | Gác quyền ở API và online join | 3.1 Auth → Phase 3 WS | Thiếu token, sai phiên, legacy/compact không bypass | Chuyển đổi client cũ |
+| FR01 | Đăng ký username/email/password | POST register xác thực, băm và tạo account | Đạt HTTP | Xác minh email ở pha sau | 3.2 | 201, 409, validation, lỗi DB | Chính sách định danh và mật khẩu đã ghi |
+| FR02 | Login bằng username hoặc email | POST login tra định danh canonical và verify Argon2id | Đạt HTTP | UI ở pha sau | 3.2 | Hai cách login, sai credential, account inactive | Phân biệt theo @ |
+| FR03 | Xác thực và cấp phiên truy cập | JWT và phiên PostgreSQL, refresh xoay token | Đạt HTTP | Ánh xạ phiên cho WebSocket | 3.2 → 3.3 | JWT claims, expiry, refresh song song và restart | TTL tuyệt đối và rotation |
+| FR04 | Logout và kết thúc phiên hiện tại | POST logout thu hồi đúng session | Đạt HTTP | Xử lý socket đã gắn phiên | 3.2 → 3.3 | Logout lặp, tranh chấp refresh, session khác còn quyền | Mốc thu hồi socket |
+| FR05 | Chặn chức năng khi chưa xác thực hoặc phiên sai | GET session kiểm JWT và session DB | Đạt HTTP, còn gameplay | Gác quyền admission và online join | 3.2 → 3.3 | Thiếu token, revoked, hết hạn, sai chủ, DB lỗi | Chuyển đổi WS guest |
 | FR06 | Tạo nhân vật theo tên và hệ phái | Spawn Player tạm, chưa có roster | Thiếu | UC04, danh mục, quota, tạo nhân vật và stats nguyên tử | Phase 3 nhân vật | Trùng tên đồng thời, chưa hỗ trợ hệ phái, rollback | Quota, hệ phái mở, bộ chỉ số |
 | FR07 | Xem và chọn nhân vật thuộc tài khoản | Join không nhận định danh nhân vật | Thiếu | API theo account và kiểm lại khi join | Phase 3 nhân vật/WS | Không thấy/không chọn nhân vật khác chủ | Cách chọn và phiên nhiều tab |
 | FR08 | Quản lý HP, MP, tấn công, level, cảnh giới | HP và damage runtime, chưa có MP/progression | Một phần | Lưu stats cơ bản và realm; cân bằng MP, growth sau | Phase 3 dữ liệu → gameplay | Stats cùng transaction, nạp đúng class/realm, HP/MP trong biên khi mở | Bộ chỉ số và công thức |
@@ -21,12 +23,12 @@ ID giữ nguyên từ Chương 2. [Danh mục nguồn](ACADEMIC_SOURCE_REFERENCE
 | FR11 | WebSocket gameplay sau xác thực | WS v1 có join không auth; subprotocol chọn codec | Một phần | AUTH/JOIN, gác trước spawn/input | Phase 3 WS | Thiếu/hết hạn token, sau AUTH mới join, cả hai codec | Version/negotiation và transition |
 | FR12 | Ánh xạ mỗi kết nối với nhân vật | Socket ánh xạ Player UUID runtime | Một phần | Binding account/session/character/controller | Phase 3 WS | Hai socket cùng character, callback cũ | Từ chối hay takeover có điều kiện |
 | FR17 | Nối lại và đồng bộ trạng thái hiện tại | Client backoff, join UUID mới, nhận snapshot | Một phần | UC06 resume/rejoin cùng character sau xác thực | Phase 3 WS/resume | Rớt mạng, auth lại, snapshot hiện tại, không duplicate entity | Grace và fallback sau restart |
-| BR01 | Username/email duy nhất | Chưa có account | Thiếu | Unique enforcement ở PostgreSQL | 3.1 Auth | Hai request đồng thời trùng riêng từng trường | Chuẩn hóa và collation |
-| BR02 | Trường bắt buộc và hợp định dạng | Parser gameplay riêng | Thiếu | Schema đăng ký/xác thực | 3.1 Auth | Trống, quá dài, Unicode, sai email | Quy tắc định dạng |
-| BR03 | Băm an toàn, UC01 nêu Argon2id | Chưa lưu mật khẩu | Thiếu | Hash/verify phía server | 3.1 Auth | DB chứa hash, verify sai/đúng | Tham số và ngân sách hashing |
-| BR04 | Access token có chữ ký và thời hạn | Chưa có JWT | Thiếu | JWT có hạn và validate claims | 3.1 Auth | Sai chữ ký/issuer/audience/expiry | TTL và vòng đời khóa |
-| BR05 | Chức năng bảo vệ chỉ dùng phiên còn hiệu lực | Input yêu cầu join thường | Thiếu | Kiểm phiên ở biên HTTP/WS và thu hồi quyền runtime | 3.1 Auth → Phase 3 WS | Phiên revoked/hết hạn bị từ chối | Mốc kiểm lại socket |
-| BR06 | Giới hạn tần suất login | Giới hạn tin WS gameplay | Thiếu | Rate limit login riêng | 3.1 Auth | 429 và phục hồi đúng | Khóa limit, cửa sổ, giới hạn |
+| BR01 | Username/email duy nhất | UNIQUE tại PostgreSQL và canonical hóa ASCII | Đạt HTTP | Theo dõi enumeration do 409 | 3.2 | Trùng username và trùng email đồng thời | Cùng mã lỗi duplicate |
+| BR02 | Trường bắt buộc và hợp định dạng | Schema JSON, email, username và Unicode password | Đạt HTTP | Email ownership ở pha sau | 3.2 | Kiểu sai, quá dài, email sai và confirmation | HTTP body UTF-8 tối đa 8 KiB |
+| BR03 | Băm an toàn, UC01 nêu Argon2id | Async Argon2id và PHC trong PostgreSQL | Đạt HTTP | Danh sách mật khẩu đã lộ và chính sách rehash | 3.2 | Verify đúng/sai, salt, queue và hash trong DB | Chi phí, ngân sách đã cấu hình |
+| BR04 | Access token có chữ ký và thời hạn | HS256, claims bắt buộc, TTL và issuer/audience | Đạt HTTP | Quy trình quay khóa trong triển khai nhiều máy | 3.2 | Chữ ký, issuer, audience, expiry và claim type sai | Secret ngẫu nhiên và clock tolerance 0 |
+| BR05 | Chức năng bảo vệ chỉ dùng phiên còn hiệu lực | Guard HTTP kiểm phiên và account ở PostgreSQL | Đạt HTTP, còn gameplay | Kiểm quyền và thu hồi runtime | 3.2 → 3.3 | Phiên hết hạn, revoked, inactive và lỗi DB | Mốc kiểm lại socket |
+| BR06 | Giới hạn tần suất login | Giới hạn theo IP và canonical identifier | Đạt HTTP | Chính sách proxy và distributed nếu triển khai | 3.2 | 429, expiry, capacity và gấp hoa thường | Cửa sổ và khóa admission |
 | BR07 | Nhân vật có tài khoản hợp lệ | Player tạm không account | Thiếu | FK bắt buộc và kiểm account | Phase 3 nhân vật | Không tạo orphan | Vòng đời khi account đóng |
 | BR08 | Tên nhân vật duy nhất toàn hệ thống | UUID tạm, chưa có tên bền vững | Thiếu | UK và chuẩn hóa tên | Phase 3 nhân vật | Tạo trùng đồng thời, biến thể tên | Hoa/thường và Unicode |
 | BR09 | Server khởi tạo stats theo hệ phái | Spawn dùng Player chung | Chờ quyết định | Khởi tạo stats từ cấu hình đã duyệt | Phase 3 nhân vật | Class hợp lệ, client gửi stats giả bị chặn | HP/MP/attack/defense/speed/crit, class khả dụng |
