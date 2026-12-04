@@ -110,7 +110,9 @@ export class GameWorld {
   despawn(id: string) {
     this.players.delete(id);
     if (this.dummyTargetId === id) this.dummyTargetId = undefined;
+    const before = this.projectiles.length;
     this.projectiles = this.projectiles.filter((projectile) => projectile.ownerId !== id);
+    if (this.metrics) this.metrics.counts.ownerProjectilesRemoved += before - this.projectiles.length;
   }
 
   setInput(id: string, input: InputMessage, now: number) {

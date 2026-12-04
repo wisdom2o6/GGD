@@ -60,4 +60,11 @@ npm run benchmark:fairness
 
 Benchmark tự mở server loopback và các client WebSocket. JSON mỗi lượt, CSV và Markdown tổng hợp nằm trong `benchmarks/results/` mặc định. Dùng `npm run benchmark -- --help` để xem tham số và `--output <đường-dẫn>` để đổi thư mục. Suite kiểm thử thông thường chỉ chạy các bài xác minh ngắn. [Phương pháp](docs/BENCHMARK_METHODOLOGY.md) · [Baseline đã đo](docs/benchmarks/BASELINE.md)
 
+```powershell
+npm run benchmark -- --scenario slow --clients 64 --traffic pvp --slow-clients 8 --warmup 2 --duration 8 --cooldown 0 --repetitions 2 --output benchmarks/results/phase25b/after
+npm run benchmark:soak -- --slow-clients 8 --slow-start 2 --slow-stagger 0.25 --slow-pause 4 --slow-reconnect --output benchmarks/results/phase25b/after
+```
+
+Phép đo slow dùng socket dừng đọc thật và báo riêng nhóm client khỏe. [Báo cáo Phase 2.5B](docs/benchmarks/NETWORK_STABILITY.md)
+
 [Kiến trúc](docs/ARCHITECTURE.md) · [Giao thức](docs/NETWORK_PROTOCOL.md) · [Tiến độ](docs/PROGRESS.md) · [Quyết định](docs/DECISIONS.md) · [Lộ trình](docs/ROADMAP.md)

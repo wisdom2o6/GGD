@@ -10,6 +10,7 @@ interface ClientSession {
   joinedTick?: number;
   alive: boolean;
   tokens: number;
+  connectedAt: number;
   lastRefill: number;
   joinTimeout: NodeJS.Timeout;
 }
@@ -22,11 +23,20 @@ interface ServerOptions {
   combatMode?: CombatMode;
   log?: (message: string) => void;
   metrics?: ServerMetrics;
+  joinTimeoutMs?: number;
+  heartbeatIntervalMs?: number;
 }
 
 const MESSAGES_PER_SECOND = 60;
 const MESSAGE_BURST = 90;
-const MAX_BACKLOG = 64 * 1024;
+export const MAX_BACKLOG = 64 * 1024;
+export const MAX_TRACKED_SOCKETS = MAX_PLAYERS + 8;
+const MAX_FRAME_HEADER_BYTES = 10;
+
+export function exceedsSendBudget(queued: number, payloadBytes: number) {
+  // A full snapshot can itself exceed the budget. Allow a single frame on an empty queue.
+  return queued > 0 && queued + payloadBytes + MAX_FRAME_HEADER_BYTES > MAX_BACKLOG;
+}
 
 export async function startGameServer({
   host = '127.0.0.1',
@@ -36,22 +46,36 @@ export async function startGameServer({
   combatMode = 'PVE',
   log = console.log,
   metrics,
+  joinTimeoutMs = 5000,
+  heartbeatIntervalMs = 15000,
 }: ServerOptions = {}) {
   if (!Number.isSafeInteger(tickRate) || !Number.isSafeInteger(snapshotRate) ||
     snapshotRate < 1 || tickRate < snapshotRate || tickRate > 1000) {
     throw new RangeError('Expected 1 <= snapshotRate <= tickRate <= 1000');
   }
+  if (![joinTimeoutMs, heartbeatIntervalMs].every((value) => Number.isInteger(value) && value >= 1 && value <= 2 ** 31 - 1)) {
+    throw new RangeError('Expected positive millisecond timer intervals');
+  }
 
   const world = new GameWorld(combatMode, metrics);
   const sessions = new Map<WebSocket, ClientSession>();
+  let pendingHandshakes = 0;
+  const closeObserved = new WeakMap<WebSocket, number>();
   const webSocketOptions = {
     host,
     port,
     maxPayload: MAX_CLIENT_MESSAGE_BYTES,
     perMessageDeflate: false,
     closeTimeout: 2000,
+    verifyClient(_info: unknown, done: (accept: boolean, status?: number) => void) {
+      if (server.clients.size < MAX_TRACKED_SOCKETS) done(true);
+      else {
+        if (metrics) metrics.counts.upgradeRejections++;
+        done(false, 503);
+      }
+    },
   };
-  const server = new WebSocketServer(webSocketOptions);
+  const server: WebSocketServer = new WebSocketServer(webSocketOptions);
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
     server.once('listening', () => {
@@ -61,21 +85,65 @@ export async function startGameServer({
   });
   server.on('error', (error) => log(`WebSocket server error: ${error.message}`));
 
-  function send(socket: WebSocket, message: string, bytes?: number) {
+  function observeClosing(socket: WebSocket) {
+    if (metrics && !closeObserved.has(socket)) closeObserved.set(socket, performance.now());
+  }
+
+  function release(socket: WebSocket) {
+    const session = sessions.get(socket);
+    if (!session) return;
+    observeClosing(socket);
+    const started = metrics ? performance.now() : 0;
+    sessions.delete(socket);
+    clearTimeout(session.joinTimeout);
+    if (session.playerId) world.despawn(session.playerId);
+    else pendingHandshakes--;
+    if (metrics) {
+      metrics.counts.slotsReleased++;
+      const finished = performance.now();
+      metrics.observe('sessionCleanupMs', finished - started);
+      metrics.observe('slotReleaseMs', finished - closeObserved.get(socket)!);
+    }
+  }
+
+  function reapClosingSessions() {
+    for (const [socket] of sessions) {
+      if (socket.readyState === WebSocket.OPEN) continue;
+      if (metrics) metrics.counts.reapedClosingSessions++;
+      release(socket);
+    }
+  }
+
+  function closeSocket(socket: WebSocket, code?: number, reason?: string) {
+    observeClosing(socket);
+    release(socket);
+    if (code === undefined) socket.terminate();
+    else socket.close(code, reason);
+  }
+
+  function send(socket: WebSocket, message: string, bytes = Buffer.byteLength(message, 'utf8')) {
     if (socket.readyState !== WebSocket.OPEN) return false;
     const queued = socket.bufferedAmount;
     metrics?.sendQueue(queued);
-    if (queued > MAX_BACKLOG) {
-      if (metrics) metrics.counts.backlogTerminations++;
-      socket.terminate();
+    if (exceedsSendBudget(queued, bytes)) {
+      if (metrics) {
+        metrics.counts.backlogTerminations++;
+        if (queued <= MAX_BACKLOG) metrics.counts.projectedBacklogTerminations++;
+        metrics.observe('queueAtTerminationBytes', queued);
+      }
+      closeSocket(socket);
       return false;
     }
     if (metrics) {
       metrics.counts.outboundMessages++;
-      metrics.counts.outboundBytes += bytes ?? Buffer.byteLength(message, 'utf8');
-      socket.send(message, (error) => { if (error) metrics.counts.sendErrors++; });
-      metrics.sendQueue(socket.bufferedAmount);
-    } else socket.send(message);
+      metrics.counts.outboundBytes += bytes;
+    }
+    socket.send(message, (error) => {
+      if (!error) return;
+      if (metrics) metrics.counts.sendErrors++;
+      if (socket.readyState === WebSocket.OPEN) closeSocket(socket);
+    });
+    metrics?.sendQueue(socket.bufferedAmount);
     return true;
   }
 
@@ -88,6 +156,11 @@ export async function startGameServer({
       if (code === 'RATE_LIMITED') metrics.counts.rateLimited++;
       else if (code === 'SERVER_FULL' || code === 'JOIN_TIMEOUT' || code === 'PVP_CLIENT_REQUIRED') {
         metrics.counts.connectionsRejected++;
+        if (code === 'SERVER_FULL') {
+          metrics.counts.serverFullRejections++;
+          metrics.observe('pendingAtFull', pendingHandshakes);
+        } else if (code === 'JOIN_TIMEOUT') metrics.counts.joinTimeouts++;
+        else metrics.counts.incompatibleJoins++;
       } else metrics.counts.validationFailures++;
     }
     reply(socket, { version: PROTOCOL_VERSION, type: 'error', code });
@@ -99,13 +172,13 @@ export async function startGameServer({
       metrics.counts.inboundBytes += Array.isArray(data) ?
         data.reduce((bytes, chunk) => bytes + chunk.byteLength, 0) : data.byteLength;
     }
-    if (socket.readyState !== WebSocket.OPEN) return;
+    if (socket.readyState !== WebSocket.OPEN || sessions.get(socket) !== session) return;
     const now = performance.now();
     session.tokens = Math.min(MESSAGE_BURST, session.tokens + (now - session.lastRefill) * MESSAGES_PER_SECOND / 1000);
     session.lastRefill = now;
     if (session.tokens < 1) {
       rejectMessage(socket, 'RATE_LIMITED');
-      socket.close(1008, 'Rate limit exceeded');
+      closeSocket(socket, 1008, 'Rate limit exceeded');
       return;
     }
     session.tokens--;
@@ -126,18 +199,20 @@ export async function startGameServer({
       }
       if (combatMode === 'PVP' && socket.protocol !== PVP_SUBPROTOCOL) {
         rejectMessage(socket, 'PVP_CLIENT_REQUIRED');
-        socket.close(1008, 'PvP client required');
+        closeSocket(socket, 1008, 'PvP client required');
         return;
       }
       const playerId = randomUUID();
       if (!world.spawn(playerId)) {
         rejectMessage(socket, 'SERVER_FULL');
-        socket.close(1013, 'World is full');
+        closeSocket(socket, 1013, 'World is full');
         return;
       }
       session.playerId = playerId;
+      pendingHandshakes--;
       if (metrics) metrics.counts.connectionsJoined++;
       session.joinedTick = world.currentTick;
+      if (metrics) metrics.observe('joinAdmissionMs', performance.now() - session.connectedAt);
       clearTimeout(session.joinTimeout);
       reply(socket, {
         version: PROTOCOL_VERSION, type: 'welcome', playerId, world: WORLD_SIZE, tickRate, snapshotRate, combatMode,
@@ -155,37 +230,53 @@ export async function startGameServer({
   }
 
   server.on('connection', (socket, request) => {
-    if (metrics) metrics.counts.connectionAttempts++;
+    if (metrics) {
+      metrics.counts.connectionAttempts++;
+      metrics.observe('trackedSockets', server.clients.size);
+    }
     socket.on('error', (error) => {
       if (metrics) metrics.counts.socketErrors++;
+      if (socket.readyState === WebSocket.OPEN) closeSocket(socket);
+      else release(socket);
       log(`Client socket error: ${error.message}`);
     });
-    socket.on('close', () => { if (metrics) metrics.counts.connectionsClosed++; });
+    let owner: ClientSession | undefined;
+    socket.once('close', (code) => {
+      const started = closeObserved.get(socket);
+      if (metrics) {
+        metrics.counts.connectionsClosed++;
+        if (sessions.has(socket) && started === undefined) metrics.counts.transportOnlyReleases++;
+        if (started !== undefined) metrics.observe('closeToTransportMs', performance.now() - started);
+      }
+      release(socket);
+      if (owner) log(`Client disconnected: ${owner.playerId ?? 'before join'} (${code})`);
+    });
+    if (sessions.size >= MAX_PLAYERS) reapClosingSessions();
     if (sessions.size >= MAX_PLAYERS) {
       rejectMessage(socket, 'SERVER_FULL');
-      socket.close(1013, 'Server is full');
+      closeSocket(socket, 1013, 'Server is full');
       return;
     }
     const joinTimeout = setTimeout(() => {
       rejectMessage(socket, 'JOIN_TIMEOUT');
-      socket.close(1008, 'Join timeout');
-    }, 5000);
+      closeSocket(socket, 1008, 'Join timeout');
+    }, joinTimeoutMs);
+    const connectedAt = performance.now();
     const session: ClientSession = {
       alive: true,
       tokens: MESSAGE_BURST,
-      lastRefill: performance.now(),
+      connectedAt,
+      lastRefill: connectedAt,
       joinTimeout,
     };
     sessions.set(socket, session);
+    owner = session;
+    pendingHandshakes++;
+    metrics?.observe('reservedSessions', sessions.size);
+    metrics?.observe('pendingHandshakes', pendingHandshakes);
     log(`Client connected: ${request.socket.remoteAddress}`);
     socket.on('message', (data, binary) => handleMessage(socket, session, data, binary));
     socket.on('pong', () => { session.alive = true; });
-    socket.on('close', (code) => {
-      clearTimeout(session.joinTimeout);
-      sessions.delete(socket);
-      if (session.playerId) world.despawn(session.playerId);
-      log(`Client disconnected: ${session.playerId ?? 'before join'} (${code})`);
-    });
   });
 
   const stepMs = 1000 / tickRate;
@@ -201,6 +292,8 @@ export async function startGameServer({
     let broadcast = false;
     let stepStarted = now;
     let steps = 0;
+    let snapshotBytes = 0;
+    let fanoutMs = 0;
     function recordFullTick() {
       if (!metrics) return;
       const duration = performance.now() - stepStarted;
@@ -208,6 +301,7 @@ export async function startGameServer({
       if (duration > stepMs) metrics.counts.tickOverruns++;
     }
     if (metrics) metrics.counts.discardedScheduleMs += elapsed - admitted;
+    if (accumulatedMs >= stepMs) reapClosingSessions();
     while (accumulatedMs >= stepMs) {
       if (metrics) {
         if (steps) recordFullTick();
@@ -258,13 +352,15 @@ export async function startGameServer({
           parryEvents: parryEvents.length ? parryEvents : undefined,
           projectileEvents: projectileEvents.length ? projectileEvents : undefined,
         });
-        if (!metrics) return { message, bytes: undefined, eventCount: visible.length };
         const bytes = Buffer.byteLength(message, 'utf8');
-        metrics.observe('serializationMs', performance.now() - encodeStart);
-        metrics.observe('encodedSnapshotBytes', bytes);
+        if (metrics) {
+          metrics.observe('serializationMs', performance.now() - encodeStart);
+          metrics.observe('encodedSnapshotBytes', bytes);
+        }
         return { message, bytes, eventCount: visible.length };
       }
       const common = encode(-1);
+      snapshotBytes = common.bytes;
       const fanoutStart = metrics ? performance.now() : 0;
       let recipients = 0;
       for (const [socket, session] of sessions) {
@@ -274,13 +370,14 @@ export async function startGameServer({
         if (send(socket, message, bytes) && metrics) {
           recipients++;
           metrics.counts.snapshotMessages++;
-          metrics.counts.snapshotBytes += bytes!;
+          metrics.counts.snapshotBytes += bytes;
           metrics.counts.eventsDelivered += eventCount;
         }
       }
       if (metrics) {
         metrics.observe('recipientsPerSnapshot', recipients);
-        metrics.observe('broadcastFanoutMs', performance.now() - fanoutStart);
+        fanoutMs = performance.now() - fanoutStart;
+        metrics.observe('broadcastFanoutMs', fanoutMs);
         metrics.observe('snapshotPipelineMs', performance.now() - started);
       }
     }
@@ -289,6 +386,16 @@ export async function startGameServer({
       const cost = performance.now() - now;
       metrics.observe('schedulerCallbackMs', cost);
       if (cost > stepMs) metrics.counts.callbackOverruns++;
+      if (cost > stepMs || elapsed > stepMs * 5) {
+        const state = readResources();
+        metrics.recordAbnormal({
+          tick: world.currentTick, callbackMs: cost, callbackGapMs: elapsed, steps, snapshotBytes, fanoutMs,
+          activeSessions: sessions.size - pendingHandshakes, pendingHandshakes,
+          maxSocketQueueBytes: state.maxSocketQueueBytes, totalQueueBytes: state.sendQueueBytes,
+          joins: metrics.counts.connectionsJoined, rejected: metrics.counts.connectionsRejected,
+          closes: metrics.counts.connectionsClosed, heapUsedBytes: process.memoryUsage().heapUsed,
+        });
+      }
     }
   }, Math.max(1, Math.floor(stepMs / 2)));
 
@@ -296,34 +403,38 @@ export async function startGameServer({
     for (const [socket, session] of sessions) {
       if (!session.alive) {
         if (metrics) metrics.counts.heartbeatTerminations++;
-        socket.terminate();
+        closeSocket(socket);
       }
       else if (socket.readyState === WebSocket.OPEN) {
         session.alive = false;
         socket.ping();
       }
     }
-  }, 15000);
+  }, heartbeatIntervalMs);
+
+  function readResources() {
+    let sendQueueBytes = 0;
+    let maxSocketQueueBytes = 0;
+    for (const socket of server.clients) {
+      sendQueueBytes += socket.bufferedAmount;
+      maxSocketQueueBytes = Math.max(maxSocketQueueBytes, socket.bufferedAmount);
+    }
+    return {
+      ...world.getResourceCounts(), activeConnections: server.clients.size, sessionCount: sessions.size,
+      pendingHandshakes, closingSockets: server.clients.size - sessions.size,
+      tick: world.currentTick, sendQueueBytes, maxSocketQueueBytes,
+    };
+  }
 
   let closing: Promise<void> | undefined;
   return {
     port: (server.address() as { port: number }).port,
-    readResources() {
-      let sendQueueBytes = 0;
-      let maxSocketQueueBytes = 0;
-      for (const socket of server.clients) {
-        sendQueueBytes += socket.bufferedAmount;
-        maxSocketQueueBytes = Math.max(maxSocketQueueBytes, socket.bufferedAmount);
-      }
-      return {
-        ...world.getResourceCounts(), activeConnections: server.clients.size, sessionCount: sessions.size,
-        tick: world.currentTick, sendQueueBytes, maxSocketQueueBytes,
-      };
-    },
+    readResources,
     close() {
       closing ??= new Promise<void>((resolve, reject) => {
         clearInterval(simulation);
         clearInterval(heartbeat);
+        world.drainCombatEvents();
         const sockets = [...server.clients];
         const socketsClosed = Promise.all(sockets.map((socket) => new Promise<void>((done) => {
           socket.once('close', () => done());
@@ -338,7 +449,7 @@ export async function startGameServer({
             else resolve();
           });
         });
-        for (const socket of sockets) socket.close(1001, 'Server shutting down');
+        for (const socket of sockets) closeSocket(socket, 1001, 'Server shutting down');
       });
       return closing;
     },

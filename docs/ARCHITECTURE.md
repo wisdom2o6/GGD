@@ -278,3 +278,33 @@ Chi phí kiểm tra PvP tăng theo bình phương số player cho melee và theo
 ## Quan sát hiệu năng
 
 `ServerMetrics` là tham số tùy chọn của `startGameServer`. Nó đo mô phỏng và bước projectile, scheduler, tạo snapshot, JSON serialization, vòng gửi và các bộ đếm socket/gameplay. Mẫu chi tiết có trần, CPU/heap lấy từ tiến trình server, và việc ghi kết quả diễn ra ngoài vòng tick. Server thường chạy không bật hook đo. Benchmark dùng tiến trình server riêng, load client WebSocket và IPC lấy số liệu tổng hợp. Các phép đo không thêm route hoặc message gameplay. [Phương pháp benchmark](BENCHMARK_METHODOLOGY.md)
+
+## Vòng đời kết nối và hàng đợi gửi
+
+Socket qua upgrade giữ một slot khi chờ `join`. Chỉ socket đã join mới có UUID, đọc snapshot và sở hữu player. Máy chủ giải phóng slot, timer join, player, input chờ và phi kiếm của owner bằng cùng một đường cleanup. Close do server khởi tạo thu hồi quyền ngay. Nếu server đã quan sát socket chuyển khỏi `OPEN`, bước mô phỏng hoặc bước xét capacity thu hồi slot trước khi chờ callback close. Callback còn lại kiểm tra theo đối tượng socket; việc xử lý lặp không đụng đến phiên mới. Server chứa tối đa 64 slot và tối đa 72 transport WebSocket để giữ chỗ hữu hạn cho close đang hoàn tất.
+
+```mermaid
+stateDiagram-v2
+    [*] --> AwaitingJoin: Upgrade và giữ slot
+    AwaitingJoin --> Active: Join hợp lệ, tạo UUID
+    AwaitingJoin --> Closing: Hết hạn hoặc đóng
+    Active --> Closing: Close, lỗi, heartbeat hoặc backlog
+    Closing --> Closed: Transport close
+    note right of Closing
+      Bỏ slot và entity khi server quan sát close
+      Nếu transport close đến trước, cleanup thực hiện tại callback đó
+    end note
+```
+
+Server áp dụng ngân sách 64 KiB trên phần đệm `ws.bufferedAmount` của từng socket đang có dữ liệu chờ. Đo kích thước UTF-8 và cộng tối đa 10 byte header của frame tiếp theo. Socket queue rỗng có thể nhận một snapshot đầy đủ lớn hơn ngưỡng. Khi frame tiếp theo sẽ vượt ngân sách trên queue đang có dữ liệu, kết thúc socket và tiếp tục gửi cho các phiên còn lại. Không có hàng đợi snapshot dự phòng trong game server. Phản hồi control JSON dùng cùng biên bộ nhớ, còn ping/pong WebSocket phục vụ liveness. [Quy tắc giao thức](NETWORK_PROTOCOL.md)
+
+```mermaid
+flowchart TD
+    A[Frame sắp gửi] --> B{Socket OPEN?}
+    B -- Không --> C[Bỏ lần gửi]
+    B -- Có --> D{Queue đang có dữ liệu và dự kiến vượt 64 KiB?}
+    D -- Không --> E[Giao frame đầy đủ cho ws]
+    D -- Có --> F[Thu hồi slot và terminate]
+    E --> G[Tiếp tục tới socket kế tiếp]
+    F --> G
+```

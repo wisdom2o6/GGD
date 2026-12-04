@@ -1,6 +1,6 @@
-import type { ArenaBounds, OnlineAction } from '../../shared/Player';
-import { ACTION_BUFFER_SECONDS, INPUT_TIMEOUT_MS, MAX_PENDING_ACTIONS, WORLD_SIZE, type CombatMode } from '../../shared/config';
-import { clamp, normalizeAngle, type Vec2 } from '../../shared/math';
+import type { ArenaBounds, OnlineAction } from '../../shared/Player.ts';
+import { ACTION_BUFFER_SECONDS, INPUT_TIMEOUT_MS, MAX_PENDING_ACTIONS, WORLD_SIZE, type CombatMode } from '../../shared/config.ts';
+import { clamp, normalizeAngle, type Vec2 } from '../../shared/math.ts';
 import {
   parseServerMessage,
   PROTOCOL_VERSION,
@@ -12,8 +12,8 @@ import {
   type PlayerSnapshot,
   type ProjectileSnapshot,
   type SnapshotMessage,
-} from '../../shared/protocol';
-import { CombatFeedback } from './CombatFeedback';
+} from '../../shared/protocol.ts';
+import { CombatFeedback } from './CombatFeedback.ts';
 
 export interface RenderFrame {
   players: PlayerSnapshot[];
@@ -30,6 +30,7 @@ interface ReceivedSnapshot {
 }
 
 const RECONNECT_MS = 1500;
+const MAX_RECONNECT_MS = 30_000;
 const HANDSHAKE_TIMEOUT_MS = 7000;
 const MAX_BACKLOG = 4 * 1024;
 
@@ -37,6 +38,10 @@ export class NetworkClient {
   playerId?: string;
   world: ArenaBounds = WORLD_SIZE;
   private socket?: WebSocket;
+  private reconnectTimer?: number;
+  private handshakeTimer?: number;
+  private retryAttempt = 0;
+  private stopped = false;
   private sequence = 0;
   private actionId = 0;
   private movementAbilities = false;
@@ -58,6 +63,7 @@ export class NetworkClient {
   }
 
   private connect() {
+    if (this.stopped || this.socket || this.reconnectTimer !== undefined) return;
     this.report('Đang kết nối…');
     let socket: WebSocket;
     try {
@@ -67,19 +73,27 @@ export class NetworkClient {
       return;
     }
     this.socket = socket;
-    const timeout = window.setTimeout(() => socket.close(), HANDSHAKE_TIMEOUT_MS);
+    this.handshakeTimer = window.setTimeout(() => {
+      if (this.socket === socket) socket.close();
+    }, HANDSHAKE_TIMEOUT_MS);
     let detail = '';
+    let incompatible = false;
 
-    socket.addEventListener('open', () => this.send({ version: PROTOCOL_VERSION, type: 'join' }));
+    socket.addEventListener('open', () => {
+      if (this.socket === socket) this.send({ version: PROTOCOL_VERSION, type: 'join' });
+    });
     socket.addEventListener('message', (event) => {
+      if (this.socket !== socket || socket.readyState !== WebSocket.OPEN) return;
       const message = typeof event.data === 'string' ? parseServerMessage(event.data) : undefined;
       if (!message) {
         detail = 'Giao thức máy chủ không hợp lệ.';
+        incompatible = true;
         socket.close(4000, 'Invalid server message');
         return;
       }
       if (message.type === 'welcome') {
-        window.clearTimeout(timeout);
+        window.clearTimeout(this.handshakeTimer);
+        this.handshakeTimer = undefined;
         this.playerId = message.playerId;
         this.world = message.world;
         this.movementAbilities = message.movementAbilities === true;
@@ -92,11 +106,13 @@ export class NetworkClient {
       } else if (message.type === 'snapshot' && this.playerId) {
         if ((message.combatMode ?? 'PVE') !== this.combatMode) {
           detail = 'Chế độ đấu trường không đúng.';
+          incompatible = true;
           socket.close(4000, 'Combat mode mismatch');
           return;
         }
         const latest = this.snapshots.at(-1);
         if (latest && message.tick <= latest.message.tick) return;
+        this.retryAttempt = 0;
         const events = [
           ...(message.combatEvents ?? []), ...(message.counterattackEvents ?? []),
           ...(message.parryEvents ?? []), ...(message.projectileEvents ?? []),
@@ -113,24 +129,55 @@ export class NetworkClient {
       } else if (message.type === 'error') {
         detail = message.code;
         this.report(`Máy chủ báo lỗi (${message.code}).`);
+        if (message.code === 'UNSUPPORTED_VERSION' || message.code === 'PVP_CLIENT_REQUIRED') {
+          incompatible = true;
+          socket.close(4000, 'Incompatible server');
+        }
       }
     });
-    socket.addEventListener('close', () => {
-      window.clearTimeout(timeout);
+    socket.addEventListener('close', ({ code }) => {
+      if (this.socket !== socket) return;
+      window.clearTimeout(this.handshakeTimer);
+      this.handshakeTimer = undefined;
       this.socket = undefined;
-      this.playerId = undefined;
-      this.snapshots = [];
-      this.sequence = 0;
-      this.actionId = 0;
-      this.movementAbilities = false;
-      this.meleeCombat = false;
-      this.meleeParry = false;
-      this.projectileCombat = false;
-      this.actions = [];
-      this.feedback.reset();
+      this.resetSession();
+      if (incompatible || code === 1002 || code === 1003 || code === 1007 || code === 1009) {
+        this.report(detail ? `Kết nối không tương thích (${detail}).` : 'Giao thức kết nối không tương thích.');
+        return;
+      }
+      const nominal = Math.min(MAX_RECONNECT_MS, RECONNECT_MS * 2 ** Math.min(this.retryAttempt++, 5));
+      const base = code === 1013 || detail === 'SERVER_FULL' ? Math.max(3000, nominal) : nominal;
       this.report(detail ? `Mất kết nối (${detail}) · Đang thử lại…` : 'Mất kết nối · Đang thử lại…');
-      window.setTimeout(() => this.connect(), RECONNECT_MS);
+      this.reconnectTimer = window.setTimeout(() => {
+        this.reconnectTimer = undefined;
+        this.connect();
+      }, base * (0.8 + 0.2 * Math.random()));
     });
+  }
+
+  stop() {
+    this.stopped = true;
+    window.clearTimeout(this.reconnectTimer);
+    window.clearTimeout(this.handshakeTimer);
+    this.reconnectTimer = undefined;
+    this.handshakeTimer = undefined;
+    const socket = this.socket;
+    this.socket = undefined;
+    this.resetSession();
+    socket?.close();
+  }
+
+  private resetSession() {
+    this.playerId = undefined;
+    this.snapshots = [];
+    this.sequence = 0;
+    this.actionId = 0;
+    this.movementAbilities = false;
+    this.meleeCombat = false;
+    this.meleeParry = false;
+    this.projectileCombat = false;
+    this.actions = [];
+    this.feedback.reset();
   }
 
   queueAction(type: OnlineAction, aim?: Vec2) {

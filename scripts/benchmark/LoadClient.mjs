@@ -70,8 +70,9 @@ export class LoadClient {
   nonce = 0;
   pendingPings = new Map();
 
-  constructor(port, mode, measurements, { latency = 0, jitter = 0, random = Math.random } = {}) {
+  constructor(port, mode, measurements, { latency = 0, jitter = 0, random = Math.random, cohort } = {}) {
     this.measurements = measurements;
+    this.cohort = cohort;
     this.mode = mode;
     this.inbound = new OrderedDelay(latency, jitter, random);
     this.outbound = new OrderedDelay(latency, jitter, random);
@@ -84,10 +85,18 @@ export class LoadClient {
       }, 6500);
       this.socket.on('open', () => this.send({ version: PROTOCOL_VERSION, type: 'join' }));
       this.socket.on('error', (error) => {
-        if (!this.intentionalClose) measurements.error(error.message);
+        if (!this.intentionalClose && !this.joinError) measurements.error(error.message);
+      });
+      this.socket.on('unexpected-response', (_request, response) => {
+        this.joinError = response.statusCode === 503 ? 'UPGRADE_BUSY' : `HTTP_${response.statusCode}`;
+        response.resume();
+        this.socket.terminate();
       });
       this.socket.on('message', (data) => {
-        if (measurements.active) measurements.inboundBytes += data.byteLength;
+        if (measurements.active) {
+          measurements.inboundBytes += data.byteLength;
+          if (cohort) cohort.inboundBytes += data.byteLength;
+        }
         if (!this.inbound.push(() => {
           const message = parseServerMessage(data.toString());
           if (!message) {
@@ -118,8 +127,11 @@ export class LoadClient {
         this.outbound.clear();
         this.pendingPings.clear();
         if (measurements.active && this.id) {
-          if (this.intentionalClose || this.slowReceiver) measurements.expectedCloses++;
-          else measurements.unexpectedCloses++;
+          if (this.intentionalClose || this.wasSlow) measurements.expectedCloses++;
+          else {
+            measurements.unexpectedCloses++;
+            if (cohort) cohort.unexpectedCloses++;
+          }
         }
         if (!this.id) {
           const error = new Error(this.joinError ?? `Socket closed before welcome (${code})`);
@@ -142,10 +154,19 @@ export class LoadClient {
     const now = performance.now();
     stats.snapshotCount++;
     stats.snapshotBytes += bytes;
+    if (this.cohort) {
+      this.cohort.snapshotCount++;
+      this.cohort.snapshotBytes += bytes;
+    }
     if (this.lastArrival !== undefined) {
       const interval = now - this.lastArrival;
       stats.intervals.add(interval);
-      if (this.previousInterval !== undefined) stats.jitter.add(Math.abs(interval - this.previousInterval));
+      this.cohort?.intervals.add(interval);
+      if (this.previousInterval !== undefined) {
+        const jitter = Math.abs(interval - this.previousInterval);
+        stats.jitter.add(jitter);
+        this.cohort?.jitter.add(jitter);
+      }
       this.previousInterval = interval;
     }
     this.lastArrival = now;
@@ -167,7 +188,9 @@ export class LoadClient {
     const started = this.pendingPings.get(nonce);
     this.pendingPings.delete(nonce);
     if (!this.measurements.active || started === undefined || started < this.measurements.started) return;
-    this.measurements.rtt.add(performance.now() - started);
+    const rtt = performance.now() - started;
+    this.measurements.rtt.add(rtt);
+    this.cohort?.rtt.add(rtt);
     this.measurements.pongs++;
   }
 
@@ -193,8 +216,14 @@ export class LoadClient {
   }
 
   pauseReception() {
+    this.wasSlow = true;
     this.slowReceiver = true;
     this.socket.pause();
+  }
+
+  resumeReception() {
+    this.slowReceiver = false;
+    this.socket.resume();
   }
 
   async close() {

@@ -88,3 +88,27 @@ Máy chủ còn gửi WebSocket control ping mỗi 15 giây và kết thúc sock
 ## Benchmark Phase 2.5A
 
 Load client dùng `join`, `input`, `ping`, `pong`, snapshot và subprotocol hiện có. RTT benchmark lấy chênh lệch đồng hồ monotonic quanh ping/pong cùng nonce. Kích thước ghi nhận là byte UTF-8 của payload ứng dụng. Combat event hiện không có action ID để ghép một lần gửi với kết quả trúng đòn. IPC điều khiển tiến trình benchmark hoạt động riêng với WebSocket game. [Phương pháp đo](BENCHMARK_METHODOLOGY.md)
+
+## Admission, đóng socket và reconnect Phase 2.5B
+
+- Tối đa 64 slot được giữ, gồm socket chờ join và player đã join. Khi hết slot, `SERVER_FULL` và close 1013 vẫn áp dụng. Tối đa 72 transport WebSocket được theo dõi đồng thời, gồm cả transport đang đóng/từ chối. Khi chạm trần transport, yêu cầu upgrade nhận HTTP 503 trước khi cấp WebSocket. Trình duyệt có thể chỉ báo close 1006 cho upgrade thất bại.
+- Join hợp lệ trong 5 giây. Server vẫn dùng control ping theo chu kỳ 15 giây và kết thúc nếu tới chu kỳ tiếp theo chưa nhận pong. Player idle có thể duy trì phiên nhờ control pong. JSON ping/pong độc lập để đo RTT ứng dụng.
+- Server chỉ gửi khi socket `OPEN`. Nếu đã có dữ liệu đệm, server xét `bufferedAmount + byte UTF-8 + 10` trước khi gửi và kết thúc kết nối khi vượt 64 KiB. Socket có queue rỗng được gửi một snapshot đầy đủ dù snapshot lớn hơn 64 KiB. `bufferedAmount` chỉ phản ánh hàng chờ mà `ws` quan sát, ngoài phần TCP/kernel.
+- `welcome`, `error`, `pong` và snapshot giữ schema v1. Với socket còn trong ngân sách gửi, frame đến theo thứ tự WebSocket. Khi socket vượt ngân sách, có thể mất phản hồi vốn chưa gửi hoặc frame còn trên đường truyền. Server dùng snapshot đầy đủ làm nguồn HP và trạng thái. Combat event có trần 128, chỉ là phản hồi hiển thị, lọc theo tick join và loại trùng theo ID ở client. Reconnect bắt đầu phiên mới, không phát lại sự kiện cũ.
+- Browser tự thử lại với nominal 1,5 giây tăng gấp đôi đến 30 giây, jitter đều trong khoảng 80–100% nominal. `SERVER_FULL` hoặc close 1013 dùng nominal tối thiểu 3 giây. Snapshot hợp lệ đầu tiên reset mức retry. Client dừng retry khi gặp phản hồi/gói không tương thích hoặc khi trang bị hủy. Chỉ socket hiện tại được cập nhật phiên hay điều khiển timer.
+
+```mermaid
+sequenceDiagram
+    participant C as Browser
+    participant S as GameServer
+    C->>S: WebSocket upgrade
+    alt Đã chạm trần 72 transport
+        S-->>C: HTTP 503 khi upgrade
+        C->>C: Backoff lỗi kết nối tạm thời
+    else 64 slot đều đang giữ
+        S-->>C: SERVER_FULL rồi close 1013
+        C->>C: Một timer backoff, tối thiểu 2,4 giây thực
+    end
+    C->>S: Kết nối và join lại sau timer
+    S-->>C: Khi có slot, welcome cấp UUID mới và snapshot đầy đủ
+```

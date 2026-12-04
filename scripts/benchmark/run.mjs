@@ -11,9 +11,10 @@ import {
   INPUT_HZ, MAX_ACTIVE_PROJECTILES, MAX_PLAYERS, SIMULATION_HZ, SNAPSHOT_HZ,
 } from '../../src/shared/config.ts';
 import { MAX_COMBAT_EVENTS } from '../../src/shared/protocol.ts';
+import { Samples } from '../../src/server/metrics/ServerMetrics.ts';
 
-async function startWorker(mode, instrumentation) {
-  const child = fork(new URL('./worker.mjs', import.meta.url), [mode, instrumentation], {
+async function startWorker(mode, instrumentation, serverRoot) {
+  const child = fork(new URL('./worker.mjs', import.meta.url), [mode, instrumentation, ...(serverRoot ? [serverRoot] : [])], {
     stdio: ['ignore', 'ignore', 'inherit', 'ipc'], execArgv: [],
   });
   const pending = new Map();
@@ -91,10 +92,18 @@ export function environment() {
 }
 
 export async function runBenchmark(config, signal) {
-  const worker = await startWorker(config.mode, config.instrumentation);
+  const worker = await startWorker(config.mode, config.instrumentation, config.serverRoot);
   const stats = createMeasurements();
+  const healthy = createMeasurements();
+  const congested = createMeasurements();
+  const reconnectMs = new Samples();
+  const slowTransitions = { paused: 0, resumed: 0, disconnected: 0 };
+  const slowTimers = new Set();
+  const slowTasks = new Set();
   const clients = new Set();
   const slots = [];
+  const traffic = config.traffic ?? config.scenario;
+  const slowCount = Math.min(config.slowClients ?? (config.scenario === 'slow' ? 1 : 0), config.clientCount);
   let churn;
   let workload;
   let pings;
@@ -106,7 +115,7 @@ export async function runBenchmark(config, signal) {
 
   async function connect(slot) {
     const client = new LoadClient(worker.port, config.mode, stats, {
-      latency: config.latency, jitter: config.jitter, random: slot.networkRandom,
+      latency: config.latency, jitter: config.jitter, random: slot.networkRandom, cohort: slot.cohort,
     });
     clients.add(client);
     client.closed.then(() => clients.delete(client));
@@ -122,7 +131,7 @@ export async function runBenchmark(config, signal) {
         await connect(slot);
         return;
       } catch (error) {
-        if (error.code !== 'SERVER_FULL' || backoffMs === null) throw error;
+        if (!['SERVER_FULL', 'UPGRADE_BUSY'].includes(error.code) || backoffMs === null) throw error;
         if (stats.active) stats.capacityRetries++;
         await delay(backoffMs);
       }
@@ -134,8 +143,11 @@ export async function runBenchmark(config, signal) {
     clearInterval(workload);
     clearInterval(pings);
     clearInterval(churnTimer);
+    for (const timer of slowTimers) clearTimeout(timer);
+    slowTimers.clear();
     await Promise.allSettled([...clients].map((client) => client.close()));
     await churn;
+    await Promise.allSettled(slowTasks);
     await Promise.allSettled([...clients].map((client) => client.close()));
   }
 
@@ -144,14 +156,14 @@ export async function runBenchmark(config, signal) {
     for (let index = 0; index < config.clientCount; index++) {
       const seed = (config.seed + Math.imul(index + 1, 2654435761)) >>> 0;
       slots.push({
-        drive: makeDriver(config.scenario, seededRandom(seed)),
+        drive: makeDriver(traffic, seededRandom(seed)),
+        cohort: index < slowCount ? congested : healthy,
         networkRandom: seededRandom(seed ^ 0x95a45c15), client: undefined,
       });
     }
     await Promise.all(slots.map(connect));
     const initialResources = await worker.request('resources');
     if (initialResources.players !== config.clientCount) throw new Error('Server roster differs from configured count');
-    const slowCount = config.scenario === 'slow' ? Math.min(config.slowClients, slots.length) : 0;
     const churnCount = config.scenario === 'churn' ? Math.min(config.churnClients, slots.length) : 0;
     running = true;
     workload = setInterval(() => {
@@ -173,12 +185,25 @@ export async function runBenchmark(config, signal) {
     if (churnCount) {
       churnTimer = setInterval(() => {
         if (churn || !running) return;
-        const selected = Array.from({ length: churnCount }, () => slots[churnIndex++ % slots.length]);
-        churn = Promise.allSettled(selected.map(async (slot) => {
+        const selected = Array.from({ length: churnCount }, () => slots[churnIndex++ % slots.length])
+          .filter((slot) => !slot.managedSlow);
+        const closing = selected.map((slot) => {
           const previous = slot.client;
           slot.client = undefined;
-          await previous?.close();
+          return previous?.close();
+        });
+        const released = config.reconnectTiming === 'slot-release' ? Promise.all(closing).then(async () => {
+          const deadline = performance.now() + 1500;
+          while (running && (await worker.request('resources')).sessionCount > config.clientCount - selected.length) {
+            if (performance.now() >= deadline) throw Error('Timed out waiting for released slots');
+            await delay(10);
+          }
+        }) : undefined;
+        churn = Promise.allSettled(selected.map(async (slot, index) => {
+          const began = performance.now();
+          if (config.reconnectTiming !== 'early') await (released ?? closing[index]);
           if (running) await reconnect(slot);
+          if (stats.active && slot.client) reconnectMs.add(performance.now() - began);
         })).then((results) => {
           for (const result of results) {
             if (running && result.status === 'rejected') stats.error(result.reason.message);
@@ -195,13 +220,54 @@ export async function runBenchmark(config, signal) {
     stats.started = generatorStart;
     stats.active = true;
     await worker.request('start', { sampleIntervalMs: Math.max(1000, Math.ceil(config.duration * 1000 / 899)) });
-    for (const slot of slots.slice(0, slowCount)) slot.client.pauseReception();
+    function scheduleSlow(callback, seconds) {
+      const timer = setTimeout(() => {
+        slowTimers.delete(timer);
+        if (running) callback();
+      }, seconds * 1000);
+      slowTimers.add(timer);
+    }
+    function pauseSlot(slot) {
+      const paused = slot.client;
+      if (!paused || paused.socket.readyState !== paused.socket.OPEN) return;
+      slot.managedSlow = true;
+      paused.pauseReception();
+      slowTransitions.paused++;
+      if (config.slowPause > 0) scheduleSlow(() => {
+        if (slot.client !== paused || paused.socket.readyState !== paused.socket.OPEN) return;
+        paused.resumeReception();
+        slowTransitions.resumed++;
+        slot.managedSlow = false;
+      }, config.slowPause);
+      const task = paused.closed.then(async () => {
+        if (!running || slot.client !== paused) return;
+        slowTransitions.disconnected++;
+        if (config.slowReconnect) {
+          const began = performance.now();
+          await reconnect(slot);
+          if (stats.active && slot.client) reconnectMs.add(performance.now() - began);
+        }
+        slot.managedSlow = false;
+      }).catch((error) => { if (running) stats.error(error.message); });
+      slowTasks.add(task);
+      void task.then(() => slowTasks.delete(task));
+    }
+    for (const [index, slot] of slots.slice(0, slowCount).entries()) {
+      scheduleSlow(() => pauseSlot(slot), (config.slowStart ?? 0) + index * (config.slowStagger ?? 0));
+    }
     await delay(config.duration * 1000, undefined, { signal });
     const server = await worker.request('finish');
     const generatorElapsed = (performance.now() - generatorStart) / 1000;
     const generatorUsage = process.cpuUsage(generatorCpu);
     stats.active = false;
     const client = stats.report();
+    function cohortReport(group, size) {
+      return {
+        size, snapshotCount: group.snapshotCount, snapshotBytes: group.snapshotBytes, unexpectedCloses: group.unexpectedCloses,
+        rttMs: group.rtt.summary(), snapshotIntervalMs: group.intervals.summary(), snapshotJitterMs: group.jitter.summary(),
+        snapshotHzPerInitialClient: size ? group.snapshotCount / generatorElapsed / size : null,
+        inboundBytesPerSecond: group.inboundBytes / generatorElapsed };
+    }
     running = false;
     clearInterval(workload);
     clearInterval(pings);
@@ -217,7 +283,8 @@ export async function runBenchmark(config, signal) {
       await delay(20, undefined, { signal });
     } while (performance.now() < deadline);
     const afterShutdown = await worker.request('close');
-    const cleanupOk = ['activeConnections', 'sessionCount', 'players', 'projectiles', 'pendingActions', 'bufferedActions', 'queuedEvents']
+    const cleanupOk = ['activeConnections', 'sessionCount', 'players', 'projectiles', 'pendingActions', 'bufferedActions', 'queuedEvents',
+      ...(!config.serverRoot ? ['pendingHandshakes', 'closingSockets'] : [])]
       .every((key) => afterDisconnect[key] === 0 && afterShutdown[key] === 0);
     return {
       timestamp, config: { ...config, slowCount, churnCount }, environment: config.environment ?? environment(),
@@ -227,7 +294,9 @@ export async function runBenchmark(config, signal) {
         time: 'milliseconds unless named Seconds', bytes: 'UTF-8 application payload bytes except memory and send queue',
         cpu: 'percent of one logical core', rate: 'per second', jitter: 'absolute difference of consecutive snapshot intervals per connection',
       },
-      server, client,
+      server, client, reconnectMs: reconnectMs.summary(),
+      cohorts: { healthy: cohortReport(healthy, slots.length - slowCount), congested: cohortReport(congested, slowCount) },
+      slowTransitions,
       loadGenerator: {
         elapsedSeconds: generatorElapsed,
         cpuOneCorePercent: (generatorUsage.user + generatorUsage.system) / (generatorElapsed * 10000),
@@ -266,7 +335,9 @@ async function main() {
     console.log(`npm run benchmark -- [--clients 1,8,16,32,64] [--scenario idle,movement,pve,pvp,burst,churn,slow]
   [--preset smoke|full|soak] [--mode pve|pvp] [--warmup SECONDS] [--duration SECONDS] [--cooldown SECONDS]
   [--repetitions COUNT] [--seed INTEGER] [--output DIRECTORY] [--metrics on,off]
-  [--latency MS] [--jitter MS] [--slow-clients COUNT] [--churn-clients COUNT] [--churn-interval SECONDS]`);
+  [--latency MS] [--jitter MS] [--slow-clients COUNT] [--slow-start SECONDS] [--slow-stagger SECONDS]
+  [--slow-pause SECONDS] [--slow-reconnect] [--traffic movement|pve|pvp|burst] [--server-root DIR]
+  [--churn-clients COUNT] [--churn-interval SECONDS] [--reconnect-timing client-close|early|slot-release]`);
     return;
   }
   const controller = new AbortController();
@@ -282,7 +353,8 @@ async function main() {
       for (const clientCount of options.clients) {
         for (let repetition = 1; repetition <= options.repetitions; repetition++) {
           for (const instrumentation of options.instrumentation) {
-            const mode = options.mode ?? (scenario === 'pvp' || scenario === 'burst' ? 'PVP' : 'PVE');
+            const traffic = options.traffic ?? scenario;
+            const mode = options.mode ?? (traffic === 'pvp' || traffic === 'burst' ? 'PVP' : 'PVE');
             const name = `${scenario}-${clientCount}-${mode.toLowerCase()}-${instrumentation}-${repetition}`;
             console.log(`Running ${name} (${options.warmup}s warm-up, ${options.duration}s measurement)`);
             const config = {
@@ -290,6 +362,8 @@ async function main() {
               warmup: options.warmup, duration: options.duration, cooldown: options.cooldown,
               latency: options.latency, jitter: options.jitter, slowClients: options.slowClients,
               churnClients: options.churnClients, churnInterval: options.churnInterval,
+              traffic, slowStart: options.slowStart, slowStagger: options.slowStagger, slowPause: options.slowPause,
+              slowReconnect: options.slowReconnect, reconnectTiming: options.reconnectTiming, serverRoot: options.serverRoot,
             };
             try {
               const result = await runBenchmark({ ...config, environment: machine }, controller.signal);

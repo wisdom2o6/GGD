@@ -31,3 +31,7 @@
 | Instrumentation tùy chọn và lưu mẫu có trần | Đo chi tiết qua tham số server và lấy báo cáo bằng IPC cục bộ. JSON/CSV/Markdown được ghi sau cửa sổ đo. |
 | Đo RTT qua ping/pong hiện có | Giữ giao thức v1. Báo RTT, jitter snapshot và các bước server riêng. Delay mô phỏng trì hoãn JSON FIFO ở biên client. |
 | Slow receiver dừng đọc socket | Dùng `ws.pause()` để quan sát bộ đệm TCP và hàng đợi gửi thực. Baseline giữ nguyên ngưỡng ngắt backlog. |
+| Tách slot phiên và transport đang đóng | Giữ 64 slot, tối đa thêm 8 transport tạm trong lúc trả lỗi/close. Thu hồi player qua cleanup theo socket khi server quan sát trạng thái đóng. |
+| Xét ngân sách gửi trước frame | Giữ 64 KiB cho queue đang có dữ liệu. Cho phép một frame đầy đủ khi queue rỗng. Dùng terminate theo từng socket, không lưu bản snapshot chờ. |
+| Browser backoff có jitter và giới hạn | Mỗi lần chỉ có một socket và một timer thử lại. Reset khi nhận snapshot hợp lệ, ngừng khi giao thức không tương thích hoặc khi trang bị hủy. |
+| Lưu ngữ cảnh callback bất thường | Giữ 32 bản ghi gần nhất khi vượt ngân sách hoặc trần catch-up, gồm fan-out, payload, queue, heap và counter lifecycle. |

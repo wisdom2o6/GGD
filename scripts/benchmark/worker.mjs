@@ -1,7 +1,11 @@
-import { startGameServer } from '../../src/server/GameServer.ts';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { ServerMetrics } from '../../src/server/metrics/ServerMetrics.ts';
 
-const [mode, instrumentation] = process.argv.slice(2);
+const [mode, instrumentation, serverRoot] = process.argv.slice(2);
+const { startGameServer } = await import(serverRoot
+  ? pathToFileURL(resolve(serverRoot, 'src/server/GameServer.ts')).href
+  : new URL('../../src/server/GameServer.ts', import.meta.url).href);
 const metrics = new ServerMetrics();
 const server = await startGameServer({
   port: 0, combatMode: mode, metrics: instrumentation === 'on' ? metrics : undefined, log: () => {},

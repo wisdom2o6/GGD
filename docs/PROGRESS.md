@@ -75,6 +75,14 @@
 - Đã sửa shutdown để đợi socket close và cleanup phiên trước khi `close()` hoàn tất. Giữ rate limit, WebSocket v1, tần số mô phỏng/snapshot, PvE/PvP, nội suy và luật chiến đấu.
 - Đã phủ 35 tổ hợp kịch bản/số client bằng các lượt ngắn. Các lượt 64 socket đo thấy chi phí fan-out cao hơn tạo và mã hóa snapshot. Lượt slow 30 giây ghi queue cực đại 77.703 byte và một ngắt vì backlog. Các client còn lại tiếp tục nhận snapshot. Hai lượt soak churn 64 client đo 300 giây mỗi lượt. Lượt đầu ghi hai lần join nhận `SERVER_FULL`. Lượt sau phục hồi cả ba lần từ chối bằng retry có giới hạn, đạt 300 lượt join và dọn sạch tài nguyên. [Số liệu và giới hạn đo](benchmarks/BASELINE.md)
 
+## Phase 2.5B
+
+- Baseline 88/88 kiểm thử đạt. Sau triển khai, typecheck, build và 92/92 kiểm thử đạt. Bổ sung hồi quy trần slot/transport, timeout join, heartbeat, ngân sách frame và backoff trên clock mô phỏng.
+- Dùng một đường cleanup khi socket đóng, giữ trần 64 slot và thêm trần 72 transport tạm. Tách lỗi đầy slot khỏi lỗi giao thức. Browser dùng backoff có jitter. Không đổi schema snapshot hoặc luật gameplay.
+- Đối chiếu WebSocket thật với tối đa 16 socket dừng đọc trong nhóm 64 client. Dữ liệu mới tách nhóm khỏe, slot release, backlog dự kiến và ngữ cảnh tick bất thường. [Báo cáo Phase 2.5B](benchmarks/NETWORK_STABILITY.md)
+- Hai lượt soak 64 client, mỗi lượt 300 giây, giữ khoảng 60/20 Hz và dọn sạch tài nguyên. Lượt chuẩn ghi 300 lần join. Khi thêm tám socket pause, server ngắt đúng tám socket vì backlog, ghi tổng 308 lần join và không mất kết nối ngoài kế hoạch ở nhóm khỏe.
+- Phép đối chiếu reconnect sớm cùng tải PvP 64 client ghi 64 lần `SERVER_FULL` ở bản trước và 0 ở bản sau. Bản sau thu hồi 64 slot trước callback close. Các lượt churn ngắn và soak đều tách số liệu retry khỏi mất kết nối ngoài kế hoạch.
+
 ## Giới hạn
 
 Thế giới online nằm trong RAM, giới hạn 64 phiên và cho phép người chơi đi xuyên qua nhau. Dummy, phi kiếm, HP, hiệu ứng xác nhận và người chơi từ xa hiển thị trễ khoảng 100 ms ở cấu hình mặc định. Kiếm tồn tại giữa hai snapshot có thể chỉ hiện vòng impact và số sát thương. Hai đòn PvP cùng tick chịu quy tắc ưu tiên xoay. Lượt tiếp xúc tại nơi đông người, stagger Parry và khả năng né phi kiếm cần kiểm thử cân bằng dưới độ trễ thật. Baseline hiện đo loopback và delay JSON mô phỏng. Máy chủ chưa dùng prediction, rollback hoặc kiểm thử tải production.

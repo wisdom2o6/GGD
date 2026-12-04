@@ -39,6 +39,9 @@ function counters() {
     inboundMessages: 0, inboundBytes: 0, outboundMessages: 0, outboundBytes: 0,
     validationFailures: 0, rateLimited: 0, sendErrors: 0, socketErrors: 0,
     heartbeatTerminations: 0, backlogTerminations: 0, snapshotMessages: 0, snapshotBytes: 0,
+    upgradeRejections: 0, serverFullRejections: 0, joinTimeouts: 0, incompatibleJoins: 0,
+    slotsReleased: 0, reapedClosingSessions: 0, projectedBacklogTerminations: 0,
+    transportOnlyReleases: 0, ownerProjectilesRemoved: 0,
     actionsAccepted: 0, actionsRejected: 0, actionsExpired: 0, actionsDropped: 0,
     meleeHits: 0, parries: 0, projectileHits: 0, eventsDelivered: 0, eventOverflows: 0,
     projectileCapRejections: 0, playerDefeats: 0, playerRespawns: 0,
@@ -51,7 +54,9 @@ export class ServerMetrics {
     'fullTickMs' | 'simulationMs' | 'schedulingDelayMs' | 'schedulerCallbackMs' | 'snapshotCreateMs' |
     'serializationMs' | 'encodedSnapshotBytes' | 'recipientsPerSnapshot' | 'broadcastFanoutMs' |
     'snapshotPipelineMs' | 'projectileStepMs' | 'players' | 'livingDummies' | 'projectiles' |
-    'projectilesAtSpawn' | 'pendingActions' | 'bufferedActions' | 'queuedEvents', Samples
+    'projectilesAtSpawn' | 'pendingActions' | 'bufferedActions' | 'queuedEvents' |
+    'joinAdmissionMs' | 'slotReleaseMs' | 'sessionCleanupMs' | 'closeToTransportMs' | 'trackedSockets' |
+    'reservedSessions' | 'pendingHandshakes' | 'pendingAtFull' | 'queueAtTerminationBytes', Samples
   >();
   private readonly capacity: number;
   private lag = monitorEventLoopDelay({ resolution: 10 });
@@ -60,6 +65,7 @@ export class ServerMetrics {
   private elu = performance.eventLoopUtilization();
   private active = false;
   private maxSendQueueBytes = 0;
+  private abnormal: Record<string, number>[] = [];
 
   constructor(capacity = 8192) {
     this.capacity = capacity;
@@ -69,6 +75,7 @@ export class ServerMetrics {
     this.counts = counters();
     this.samples.clear();
     this.maxSendQueueBytes = 0;
+    this.abnormal.length = 0;
     this.started = performance.now();
     this.cpu = process.cpuUsage();
     this.elu = performance.eventLoopUtilization();
@@ -96,6 +103,12 @@ export class ServerMetrics {
     if (this.active) this.maxSendQueueBytes = Math.max(bytes, this.maxSendQueueBytes);
   }
 
+  recordAbnormal(sample: Record<string, number>) {
+    if (!this.active) return;
+    if (this.abnormal.length === 32) this.abnormal.shift();
+    this.abnormal.push(sample);
+  }
+
   report() {
     const elapsedSeconds = (performance.now() - this.started) / 1000;
     const cpu = process.cpuUsage(this.cpu);
@@ -106,6 +119,7 @@ export class ServerMetrics {
       counters: { ...this.counts },
       samples: Object.fromEntries(Array.from(this.samples, ([name, sample]) => [name, sample.summary()])),
       gauges: { maxSendQueueBytes: this.maxSendQueueBytes },
+      abnormalCallbacks: [...this.abnormal],
       runtime: {
         cpuUserMs: cpu.user / 1000, cpuSystemMs: cpu.system / 1000,
         cpuOneCorePercent: (cpu.user + cpu.system) / (elapsedSeconds * 10_000),

@@ -38,11 +38,11 @@ Hoàn thành bộ đo tùy chọn, bộ tạo tải WebSocket thật, báo cáo 
 
 ## Phase 2.5B | Network Stability & Backpressure
 
-Đo và cải thiện ổn định khi client đọc chậm hoặc kết nối lại. Ưu tiên đo thời gian giải phóng slot sau khi client thấy đóng, lý do ngắt, giới hạn queue và tác động lên client khỏe khi nhiều socket chậm. Chạy lại cùng workload sau mỗi thay đổi.
+Đã triển khai vòng đời slot rõ ràng, kiểm tra backlog dự kiến, backoff có jitter, và đo riêng nhóm khỏe khi nhiều socket dừng đọc. [Đối chiếu Phase 2.5B](benchmarks/NETWORK_STABILITY.md)
 
 ## Phase 2.5C | Snapshot & Bandwidth Optimization
 
-Giảm byte truyền và chi phí phát theo số người nhận dựa trên số đo đã có. Đối chiếu CPU, payload và tính tương thích bằng benchmark.
+Đo chi phí phát và byte/s theo số người nhận trước mỗi thay đổi. Ưu tiên giảm payload snapshot và số byte phải ghi cho mỗi socket. Đo lại fan-out, healthy RTT, khoảng nhận snapshot và backpressure ở 64 client, gồm nhóm nhiều socket dừng đọc. Tiếp tục đối chiếu đầy đủ HP, trạng thái và combat event trong lần kết nối mới.
 
 ## Phase 2.5D | Latency & Responsiveness
 

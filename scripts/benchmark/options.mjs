@@ -12,10 +12,12 @@ const PRESETS = {
 export function parseOptions(args) {
   const keys = [
     'preset', 'clients', 'scenario', 'mode', 'warmup', 'duration', 'cooldown', 'repetitions', 'seed',
-    'output', 'metrics', 'latency', 'jitter', 'slow-clients', 'churn-clients', 'churn-interval',
+    'output', 'metrics', 'latency', 'jitter', 'slow-clients', 'slow-start', 'slow-stagger', 'slow-pause',
+    'churn-clients', 'churn-interval', 'traffic', 'reconnect-timing', 'server-root',
   ];
   const { values } = parseArgs({
-    args, options: { ...Object.fromEntries(keys.map((key) => [key, { type: 'string' }])), help: { type: 'boolean' } },
+    args, options: { ...Object.fromEntries(keys.map((key) => [key, { type: 'string' }])),
+      help: { type: 'boolean' }, 'slow-reconnect': { type: 'boolean' } },
   });
   if (values.help) return { help: true };
   const preset = Object.hasOwn(PRESETS, values.preset ?? 'default') ? PRESETS[values.preset ?? 'default'] : undefined;
@@ -35,6 +37,11 @@ export function parseOptions(args) {
   };
   const clients = [...new Set(options.clients.split(',').map((n) => number('clients', n, 1, MAX_PLAYERS, true)))];
   const scenarios = list('scenario', options.scenario, SCENARIOS);
+  const one = (label, choices) => {
+    if (options[label] === undefined) return;
+    if (!choices.includes(options[label])) throw new Error(`Invalid --${label}: ${options[label]}`);
+    return options[label];
+  };
   const modes = options.mode ? list('mode', options.mode, ['pve', 'pvp']) : undefined;
   if (modes?.length > 1) throw new Error('Choose one --mode per invocation');
   if ((scenarios.includes('pve') && modes?.[0] === 'pvp') || (scenarios.includes('pvp') && modes?.[0] === 'pve')) {
@@ -51,7 +58,14 @@ export function parseOptions(args) {
     instrumentation: list('metrics', options.metrics ?? 'on', ['on', 'off']),
     latency: number('latency', options.latency ?? '0', 0, 250, true),
     jitter: number('jitter', options.jitter ?? '0', 0, 100, true),
-    slowClients: number('slow-clients', options['slow-clients'] ?? '1', 1, MAX_PLAYERS, true),
+    slowClients: options['slow-clients'] === undefined ? undefined : number('slow-clients', options['slow-clients'], 0, MAX_PLAYERS, true),
+    slowStart: number('slow-start', options['slow-start'] ?? '0', 0, 3600),
+    slowStagger: number('slow-stagger', options['slow-stagger'] ?? '0', 0, 60),
+    slowPause: number('slow-pause', options['slow-pause'] ?? '0', 0, 3600),
+    slowReconnect: values['slow-reconnect'] ?? false,
+    traffic: one('traffic', ['movement', 'pve', 'pvp', 'burst']),
+    reconnectTiming: one('reconnect-timing', ['client-close', 'early', 'slot-release']) ?? 'client-close',
+    serverRoot: options['server-root'],
     churnClients: number('churn-clients', options['churn-clients'] ?? '2', 1, MAX_PLAYERS, true),
     churnInterval: number('churn-interval', options['churn-interval'] ?? '2', 0.5, 120),
   };

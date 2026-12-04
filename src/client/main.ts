@@ -31,6 +31,9 @@ if (offline) {
   const network = new NetworkClient(url, (message) => {
     if (status.textContent !== message) status.textContent = message;
   });
+  window.addEventListener('pagehide', (event) => {
+    if (!event.persisted) network.stop();
+  });
   function getWorldAim(pointer: Vec2) {
     const { world } = network;
     const viewport = renderer.getArenaViewport(world);
