@@ -1,0 +1,50 @@
+import { PROTOCOL_VERSION } from './protocol.ts';
+
+export const AUTH_PATH = '/play';
+export const AUTH_LEGACY_PROTOCOL = 'ggd-auth-v1-legacy';
+export const AUTH_COMPACT_PROTOCOL = 'ggd-auth-v1-compact-1';
+export const MAX_AUTH_MESSAGE_BYTES = 2304;
+export const AUTH_TERMINAL_CLOSE = 4401;
+
+export type AuthClientMessage = { version: typeof PROTOCOL_VERSION } & (
+  | { type: 'auth' | 'auth_renew'; accessToken: string }
+  | { type: 'sync_ack'; syncId: string; tick: number }
+);
+export type AuthServerMessage = { version: typeof PROTOCOL_VERSION } & (
+  | { type: 'auth_result' | 'auth_renew_result'; expiresInMs: number }
+  | { type: 'initial_sync'; syncId: string; tick: number }
+  | { type: 'auth_expired' | 'auth_revoked' }
+);
+
+export function isAccessToken(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9._-]{1,2048}$/.test(value);
+}
+function isTick(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+function isSyncId(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-f0-9-]{36}$/.test(value);
+}
+
+export function parseAuthClient(data: Record<string, unknown> | undefined): AuthClientMessage | null | undefined {
+  if (!data) return undefined;
+  const { type, version, accessToken, syncId, tick } = data;
+  if (type === 'auth' || type === 'auth_renew') {
+    return version === PROTOCOL_VERSION && Object.keys(data).length === 3 && isAccessToken(accessToken)
+      ? { version, type, accessToken } : null;
+  }
+  if (type === 'sync_ack') {
+    return version === PROTOCOL_VERSION && Object.keys(data).length === 4 && isSyncId(syncId) && isTick(tick)
+      ? { version, type, syncId, tick } : null;
+  }
+}
+
+export function parseAuthServer(data: Record<string, unknown> | undefined): AuthServerMessage | undefined {
+  if (!data || data.version !== PROTOCOL_VERSION) return;
+  const { version, type, expiresInMs, syncId, tick } = data;
+  const fields = Object.keys(data).length;
+  if ((type === 'auth_result' || type === 'auth_renew_result') && fields === 3 && isTick(expiresInMs) &&
+      expiresInMs > 0 && expiresInMs <= 900_000) return { version, type, expiresInMs };
+  if (type === 'initial_sync' && fields === 4 && isSyncId(syncId) && isTick(tick)) return { version, type, syncId, tick };
+  if ((type === 'auth_expired' || type === 'auth_revoked') && fields === 2) return { version, type };
+}

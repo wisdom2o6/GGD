@@ -1,6 +1,7 @@
 import { WebSocket } from 'ws';
-import { parseServerMessage, PROTOCOL_VERSION, PVP_SUBPROTOCOL } from '../../src/shared/protocol.ts';
-import { COMPACT_SUBPROTOCOL, decodeServerFrame } from '../../src/shared/snapshotCodec.ts';
+import { PROTOCOL_VERSION, PVP_SUBPROTOCOL, readObject } from '../../src/shared/protocol.ts';
+import { COMPACT_SUBPROTOCOL, decodeServerObject } from '../../src/shared/snapshotCodec.ts';
+import { AUTH_COMPACT_PROTOCOL, AUTH_LEGACY_PROTOCOL, AUTH_PATH, parseAuthServer } from '../../src/shared/authProtocol.ts';
 import { Samples } from '../../src/server/metrics/ServerMetrics.ts';
 
 // Delay complete JSON messages in FIFO order at the load client boundary.
@@ -52,6 +53,7 @@ export function createMeasurements() {
     capacityRetries: 0, failures: 0, errors: [], pausedTransportErrors: {},
     tcpInboundBytes: 0, decode: new Samples(65536),
     rtt: new Samples(65536), intervals: new Samples(65536), jitter: new Samples(65536),
+    authHandshake: new Samples(), authJoin: new Samples(), authInitial: new Samples(),
     error(message) {
       this.failures++;
       if (this.errors.length < 32) this.errors.push(message);
@@ -66,6 +68,7 @@ export function createMeasurements() {
         rttMs: this.rtt.summary(),
         tcpInboundBytes: this.tcpInboundBytes, snapshotDecodeMs: this.decode.summary(),
         snapshotIntervalMs: this.intervals.summary(), snapshotJitterMs: this.jitter.summary(),
+        authHandshakeMs: this.authHandshake.summary(), authJoinMs: this.authJoin.summary(), authInitialMs: this.authInitial.summary(),
       };
     },
   };
@@ -79,32 +82,40 @@ export class LoadClient {
 
   constructor(port, mode, measurements, { latency = 0, uplink = latency, downlink = latency,
     jitter = 0, spike = 0, random = Math.random, cohort,
-    format = 'legacy', compression = 'off', trace } = {}) {
+    format = 'legacy', compression = 'off', trace, auth } = {}) {
     this.measurements = measurements;
     this.cohort = cohort;
     this.mode = mode;
     this.inbound = new OrderedDelay(downlink, jitter, random, spike);
     this.outbound = new OrderedDelay(uplink, jitter, random, spike);
     const compact = format === 'compact';
-    this.socket = new WebSocket(`ws://127.0.0.1:${port}`, compact ? [PVP_SUBPROTOCOL, COMPACT_SUBPROTOCOL] : PVP_SUBPROTOCOL, {
-      handshakeTimeout: 5000, perMessageDeflate: compression === 'on',
+    const protocol = auth ? (compact ? AUTH_COMPACT_PROTOCOL : AUTH_LEGACY_PROTOCOL)
+      : (compact ? [PVP_SUBPROTOCOL, COMPACT_SUBPROTOCOL] : PVP_SUBPROTOCOL);
+    this.socket = new WebSocket(`ws://127.0.0.1:${port}${auth ? AUTH_PATH : ''}`, protocol, {
+      handshakeTimeout: 5000, perMessageDeflate: compression === 'on', origin: auth?.origin,
     });
     this.socket.on('upgrade', (response) => { this.transport = response.socket; });
     this.closed = new Promise((resolve) => { this.socket.once('close', resolve); });
     this.joined = new Promise((resolve, reject) => {
+      let authStarted;
+      let joinStarted;
+      let joined = false;
       const timeout = setTimeout(() => {
         reject(new Error('Timed out waiting for welcome'));
         this.socket.terminate();
       }, 6500);
       this.socket.on('open', () => {
         this.initialTcpBytes = this.transport.bytesRead;
-        if ((compact && this.socket.protocol !== COMPACT_SUBPROTOCOL) ||
+        if (((compact || auth) && this.socket.protocol !== (auth ? protocol : COMPACT_SUBPROTOCOL)) ||
           (compression === 'on' && this.socket.extensions !== 'permessage-deflate')) {
           reject(new Error('Requested benchmark capability was not negotiated'));
           this.socket.close();
           return;
         }
-        this.send({ version: PROTOCOL_VERSION, type: 'join' });
+        if (auth) {
+          authStarted = performance.now();
+          this.send({ version: PROTOCOL_VERSION, type: 'auth', accessToken: auth.token });
+        } else this.send({ version: PROTOCOL_VERSION, type: 'join' });
       });
       this.socket.on('error', (error) => this.recordTransportError(error));
       this.socket.on('unexpected-response', (_request, response) => {
@@ -120,7 +131,24 @@ export class LoadClient {
         if (!this.inbound.push(() => {
           const started = measurements.active ? performance.now() : 0;
           const json = data.toString();
-          const message = compact ? decodeServerFrame(json, true) : parseServerMessage(json);
+          const object = readObject(json);
+          const control = auth && parseAuthServer(object);
+          if (control) {
+            if (control.type === 'auth_result') {
+              measurements.authHandshake.add(performance.now() - authStarted);
+              joinStarted = performance.now();
+              this.send({ version: PROTOCOL_VERSION, type: 'join' });
+            } else if (control.type === 'initial_sync' && this.snapshot?.tick === control.tick) {
+              measurements.authInitial.add(performance.now() - joinStarted);
+              this.send({ version: PROTOCOL_VERSION, type: 'sync_ack', syncId: control.syncId, tick: control.tick });
+              joined = true;
+              clearTimeout(timeout);
+              if (measurements.active) measurements.connects++;
+              resolve(this);
+            } else if (control.type === 'auth_renew_result') this.renewResult?.('OK');
+            return;
+          }
+          const message = decodeServerObject(object, compact);
           if (!message) {
             measurements.error('Invalid server frame');
             return;
@@ -131,10 +159,14 @@ export class LoadClient {
               this.socket.close();
               return;
             }
-            clearTimeout(timeout);
             this.id = message.playerId;
-            if (measurements.active) measurements.connects++;
-            resolve(this);
+            if (auth) measurements.authJoin.add(performance.now() - joinStarted);
+            else {
+              joined = true;
+              clearTimeout(timeout);
+              if (measurements.active) measurements.connects++;
+              resolve(this);
+            }
           } else if (message.type === 'snapshot') {
             if ((message.combatMode ?? 'PVE') !== this.mode) {
               measurements.error('Snapshot combat mode mismatch');
@@ -148,7 +180,9 @@ export class LoadClient {
             this.receiveSnapshot(message, data.byteLength);
           } else if (message.type === 'pong') this.receivePong(message.nonce);
           else if (message.type === 'error') {
-            if (this.id) measurements.error(message.code);
+            if (this.renewResult && ['AUTH_BUSY', 'AUTH_UNAVAILABLE', 'AUTH_RATE_LIMITED', 'AUTH_STALE'].includes(message.code)) {
+              this.renewResult(message.code);
+            } else if (joined) measurements.error(message.code);
             else this.joinError = message.code;
           }
         })) this.delayOverflow();
@@ -159,6 +193,7 @@ export class LoadClient {
         this.inbound.clear();
         this.outbound.clear();
         this.pendingPings.clear();
+        this.renewResult?.('CLOSED');
         if (measurements.active && this.id) {
           if (this.intentionalClose || this.wasSlow) measurements.expectedCloses++;
           else {
@@ -166,11 +201,23 @@ export class LoadClient {
             if (cohort) cohort.unexpectedCloses++;
           }
         }
-        if (!this.id) {
+        if (!joined) {
           const error = new Error(this.joinError ?? `Socket closed before welcome (${code})`);
           reject(Object.assign(error, { code: this.joinError }));
         }
       });
+    });
+  }
+
+  renew(accessToken) {
+    return new Promise(resolve => {
+      const timeout = setTimeout(() => this.renewResult?.('TIMEOUT'), 5500);
+      this.renewResult = result => {
+        clearTimeout(timeout);
+        this.renewResult = undefined;
+        resolve(result);
+      };
+      this.send({ version: PROTOCOL_VERSION, type: 'auth_renew', accessToken });
     });
   }
 

@@ -4,7 +4,7 @@
 
 `src/server/index.ts` đọc cấu hình khi bật auth, kiểm tra kết nối và hai bảng đã migrate trước khi lắng nghe. `GameServer.ts` nhận HTTP listener tùy chọn trên cùng cổng nâng cấp WebSocket. `src/server/auth/` chứa cấu hình, validation và rate limit, PasswordService, JWT/cookie, HTTP và dịch vụ account/session. `src/server/db/repositories.ts` tiếp tục là biên truy cập SQL parameterized. Guard `authenticate` trả ngữ cảnh tối thiểu cho code phía server. Public DTO của endpoint session gồm account ID, username và hạn phiên.
 
-WebSocket vẫn cấp phiên guest theo giao thức v1. Tác vụ HTTP có ngân sách riêng với 64 slot gameplay và 72 transport WebSocket. PostgreSQL và Argon2id chạy ngoài `GameWorld.step`, tạo snapshot và WS fan-out. Database giữ bảy bảng, 51 cột nghiệp vụ và sáu migration đã có. Gameplay guest và luyện tập offline vẫn chạy khi auth tắt và thiếu DB.
+Phase 3.3 dùng chung dịch vụ xác minh JWT/PG với WebSocket. Gameplay auth và HTTP có ngân sách tiếp nhận riêng và dùng chung DB pool. PostgreSQL và Argon2id chạy ngoài `GameWorld.step`, tạo snapshot và WS fan-out. Database giữ bảy bảng, 51 cột nghiệp vụ và sáu migration đã có. Khi auth tắt, guest và luyện tập offline chạy được khi DB vắng mặt. [Admission WebSocket](AUTHENTICATED_WEBSOCKET.md)
 
 Yêu cầu học thuật FR01–FR05 và BR01–BR06 được đối chiếu trong ma trận. Định dạng định danh cụ thể, TTL, cookie, mức rate limit và ngân sách tài nguyên là chính sách triển khai. [Ma trận truy vết](REQUIREMENTS_TRACEABILITY.md)
 
@@ -29,7 +29,7 @@ Yêu cầu học thuật FR01–FR05 và BR01–BR06 được đối chiếu tro
 
 ## Biên HTTP, trình duyệt và cấu hình
 
-Bản dev bật HTTP tại một origin loopback, qua Vite proxy nếu dùng client dev. HTTP không an toàn chỉ dùng với `AUTH_COOKIE_SECURE=false` và Origin `localhost`, `127.0.0.1` hoặc `[::1]`. Backend có auth luôn bind vào IP loopback. Môi trường HTTPS cần reverse proxy kết thúc TLS, phục vụ cùng origin frontend, chuyển tiếp HTTP API và upgrade WSS. Đặt `AUTH_COOKIE_SECURE=true` cùng Origin HTTPS chính xác. Auth ở Phase 3.2 chỉ bảo vệ HTTP.
+Bản dev bật HTTP tại một origin loopback, qua Vite proxy nếu dùng client dev. HTTP không an toàn chỉ dùng với `AUTH_COOKIE_SECURE=false` và Origin `localhost`, `127.0.0.1` hoặc `[::1]`. Backend có auth luôn bind vào IP loopback. Môi trường HTTPS cần reverse proxy kết thúc TLS, phục vụ cùng origin frontend, chuyển tiếp HTTP API và upgrade WSS. Đặt `AUTH_COOKIE_SECURE=true` cùng Origin HTTPS chính xác.
 
 Cookie host-only, `HttpOnly`, `SameSite=Strict`, path `/api/auth` và `Max-Age` đến hạn tuyệt đối. Logout xóa với cùng scope và thuộc tính. Mọi POST yêu cầu Origin cùng chuỗi cấu hình. Đây là kiểm tra CSRF phía server, thêm vào cookie SameSite. API không mở CORS. Trình duyệt giữ access token trong bộ nhớ. JWT tránh URL và refresh token tránh JavaScript storage. XSS cùng origin vẫn có thể thao tác thay người dùng.
 
@@ -58,4 +58,4 @@ Log vận hành ghi mã lỗi HTTP 5xx và request ID ngẫu nhiên ra stderr. C
 
 Chạy `npm run typecheck`, `npm run build`, `npm test`, `npm run test:db` và `npm run benchmark:auth`. DB suite yêu cầu `TEST_DATABASE_URL` trỏ tới PostgreSQL local thử nghiệm. Mỗi lượt tạo schema ngẫu nhiên và dọn schema đó. Auth suite chạy nối tiếp foundation vì migration giữ advisory lock cấp database. [Hợp đồng HTTP](AUTHENTICATION_API.md) · [Báo cáo xác minh](../benchmarks/AUTHENTICATION.md)
 
-Phase 3.3 cần thiết kế admission WebSocket dùng danh tính đã xác thực, gắn socket với account/session và định nghĩa cơ chế thu hồi khi socket còn mở. Cần giữ bước kiểm quyền sở hữu nhân vật và versioned persistence tại biên phù hợp của các pha sau. Logout HTTP hiện áp dụng cho phiên PostgreSQL. Giao thức và vòng đời socket guest thuộc Phase 2.
+Phase 3.3 nối logout HTTP với registry socket sau commit PostgreSQL và revalidate phiên active theo batch. Character ownership và versioned persistence thuộc các pha sau. [Vòng đời WebSocket đã triển khai](AUTHENTICATED_WEBSOCKET.md)

@@ -1,13 +1,19 @@
 import { randomUUID } from 'node:crypto';
-import { createServer, type RequestListener } from 'node:http';
+import { createServer, type IncomingMessage, type RequestListener } from 'node:http';
 import { WebSocket, WebSocketServer, type RawData } from 'ws';
 import { DEFAULT_SERVER_PORT, MAX_PLAYERS, SIMULATION_HZ, SNAPSHOT_HZ, WORLD_SIZE, type CombatMode } from '../shared/config.ts';
 import {
-  MAX_CLIENT_MESSAGE_BYTES, parseClientMessage, PROTOCOL_VERSION, PVP_SUBPROTOCOL,
+  MAX_CLIENT_MESSAGE_BYTES, parseClientObject, readObject, PROTOCOL_VERSION, PVP_SUBPROTOCOL,
   type CombatHit, type ParrySuccess, type ProjectileHit, type ServerMessage,
 } from '../shared/protocol.ts';
 import { COMPACT_SUBPROTOCOL, packSnapshot } from '../shared/snapshotCodec.ts';
+import {
+  AUTH_COMPACT_PROTOCOL, AUTH_LEGACY_PROTOCOL, AUTH_PATH, MAX_AUTH_MESSAGE_BYTES, parseAuthClient,
+  type AuthServerMessage,
+} from '../shared/authProtocol.ts';
 import { GameWorld } from './GameWorld.ts';
+import { createGameplayAuth, type GameplayAuthOptions } from './auth/gameplay.ts';
+import { isLoopback } from './auth/config.ts';
 import type { ServerMetrics } from './metrics/ServerMetrics.ts';
 import type { LatencyTrace } from './metrics/LatencyTrace.ts';
 
@@ -34,6 +40,7 @@ interface ServerOptions {
   compression?: boolean;
   trace?: LatencyTrace;
   httpListener?: RequestListener;
+  authenticated?: GameplayAuthOptions;
 }
 
 const MESSAGES_PER_SECOND = 60;
@@ -60,6 +67,7 @@ export async function startGameServer({
   compression = false,
   trace,
   httpListener,
+  authenticated,
 }: ServerOptions = {}) {
   if (!Number.isSafeInteger(tickRate) || !Number.isSafeInteger(snapshotRate) ||
     snapshotRate < 1 || tickRate < snapshotRate || tickRate > 1000) {
@@ -68,28 +76,45 @@ export async function startGameServer({
   if (![joinTimeoutMs, heartbeatIntervalMs].every((value) => Number.isInteger(value) && value >= 1 && value <= 2 ** 31 - 1)) {
     throw new RangeError('Expected positive millisecond timer intervals');
   }
+  if (authenticated && !isLoopback(host)) throw new Error('Authenticated WebSocket requires a loopback backend');
 
   const world = new GameWorld(combatMode, metrics, trace);
   const sessions = new Map<WebSocket, ClientSession>();
   let pendingHandshakes = 0;
   const closeObserved = new WeakMap<WebSocket, number>();
+  const auth = authenticated && createGameplayAuth(authenticated, {
+    reply, error: rejectMessage, close: closeSocket,
+  }, metrics);
   const http = httpListener && createServer({
     maxHeaderSize: 8192, headersTimeout: 10_000, requestTimeout: 10_000, connectionsCheckingInterval: 1000,
   }, httpListener);
   const webSocketOptions = {
     ...(http ? { server: http } : { host, port }),
-    maxPayload: MAX_CLIENT_MESSAGE_BYTES,
+    maxPayload: authenticated ? MAX_AUTH_MESSAGE_BYTES : MAX_CLIENT_MESSAGE_BYTES,
     perMessageDeflate: compression ? {
       serverNoContextTakeover: true, clientNoContextTakeover: true,
       serverMaxWindowBits: 12, clientMaxWindowBits: 12,
       concurrencyLimit: 8, threshold: 1024, zlibDeflateOptions: { level: 1, memLevel: 4 },
     } : false as const,
     handleProtocols(protocols: Set<string>) {
+      if (authenticated) {
+        if (protocols.has(AUTH_COMPACT_PROTOCOL)) return AUTH_COMPACT_PROTOCOL;
+        return protocols.has(AUTH_LEGACY_PROTOCOL) ? AUTH_LEGACY_PROTOCOL : false;
+      }
+      // Authenticated clients must explicitly negotiate the authenticated endpoint.
+      protocols.delete(AUTH_COMPACT_PROTOCOL);
+      protocols.delete(AUTH_LEGACY_PROTOCOL);
       if (protocols.has(COMPACT_SUBPROTOCOL)) return COMPACT_SUBPROTOCOL;
       return protocols.values().next().value ?? false;
     },
     closeTimeout: 2000,
-    verifyClient(_info: unknown, done: (accept: boolean, status?: number) => void) {
+    verifyClient({ req }: { req: IncomingMessage }, done: (accept: boolean, status?: number) => void) {
+      if (authenticated) {
+        if (req.headers.origin !== authenticated.origin) return done(false, 403);
+        if (req.url !== AUTH_PATH) return done(false, 404);
+        const offered = req.headers['sec-websocket-protocol']?.split(',').map(item => item.trim()) ?? [];
+        if (!offered.includes(AUTH_COMPACT_PROTOCOL) && !offered.includes(AUTH_LEGACY_PROTOCOL)) return done(false, 426);
+      }
       if (server.clients.size < MAX_TRACKED_SOCKETS) done(true);
       else {
         if (metrics) metrics.counts.upgradeRejections++;
@@ -109,6 +134,7 @@ export async function startGameServer({
   });
   if (http) http.on('error', () => log('HTTP listener error'));
   server.on('error', (error) => log(`WebSocket server error: ${error.message}`));
+  auth?.start();
 
   function observeClosing(socket: WebSocket) {
     if (metrics && !closeObserved.has(socket)) closeObserved.set(socket, performance.now());
@@ -120,6 +146,7 @@ export async function startGameServer({
     observeClosing(socket);
     const started = metrics ? performance.now() : 0;
     sessions.delete(socket);
+    auth?.remove(socket);
     clearTimeout(session.joinTimeout);
     if (session.playerId) world.despawn(session.playerId);
     else pendingHandshakes--;
@@ -173,8 +200,8 @@ export async function startGameServer({
     return true;
   }
 
-  function reply(socket: WebSocket, message: ServerMessage) {
-    send(socket, JSON.stringify(message));
+  function reply(socket: WebSocket, message: ServerMessage | AuthServerMessage) {
+    return send(socket, JSON.stringify(message));
   }
 
   function rejectMessage(socket: WebSocket, code: string) {
@@ -193,12 +220,14 @@ export async function startGameServer({
   }
 
   function handleMessage(socket: WebSocket, session: ClientSession, data: RawData, binary: boolean) {
+    const bytes = (metrics || (auth && binary)) ?
+      (Array.isArray(data) ? data.reduce((total, chunk) => total + chunk.byteLength, 0) : data.byteLength) : 0;
     if (metrics) {
       metrics.counts.inboundMessages++;
-      metrics.counts.inboundBytes += Array.isArray(data) ?
-        data.reduce((bytes, chunk) => bytes + chunk.byteLength, 0) : data.byteLength;
+      metrics.counts.inboundBytes += bytes;
     }
     if (socket.readyState !== WebSocket.OPEN || sessions.get(socket) !== session) return;
+    if (auth && !auth.alive(socket)) return;
     const now = performance.now();
     session.tokens = Math.min(MESSAGE_BURST, session.tokens + (now - session.lastRefill) * MESSAGES_PER_SECOND / 1000);
     session.lastRefill = now;
@@ -209,10 +238,34 @@ export async function startGameServer({
     }
     session.tokens--;
     if (binary) {
+      if (auth && bytes > MAX_CLIENT_MESSAGE_BYTES) {
+        closeSocket(socket, 1009, 'Gameplay message too large');
+        return;
+      }
       rejectMessage(socket, 'INVALID_MESSAGE');
       return;
     }
-    const parsed = parseClientMessage(data.toString());
+    const text = data.toString();
+    const object = readObject(text);
+    if (auth) {
+      const control = parseAuthClient(object);
+      if (control) {
+        if (auth.handle(socket, control)) {
+          clearTimeout(session.joinTimeout);
+          metrics?.observe('authSyncMs', performance.now() - session.connectedAt);
+        }
+        return;
+      }
+      if (Buffer.byteLength(text) > MAX_CLIENT_MESSAGE_BYTES) {
+        closeSocket(socket, 1009, 'Gameplay message too large');
+        return;
+      }
+      if (control === null) {
+        rejectMessage(socket, 'INVALID_AUTH_MESSAGE');
+        return;
+      }
+    }
+    const parsed = parseClientObject(object);
     if ('error' in parsed) {
       rejectMessage(socket, parsed.error);
       return;
@@ -223,9 +276,15 @@ export async function startGameServer({
         rejectMessage(socket, 'ALREADY_JOINED');
         return;
       }
-      if (combatMode === 'PVP' && socket.protocol !== PVP_SUBPROTOCOL && socket.protocol !== COMPACT_SUBPROTOCOL) {
+      if (!auth && combatMode === 'PVP' && socket.protocol !== PVP_SUBPROTOCOL && socket.protocol !== COMPACT_SUBPROTOCOL) {
         rejectMessage(socket, 'PVP_CLIENT_REQUIRED');
         closeSocket(socket, 1008, 'PvP client required');
+        return;
+      }
+      const denied = auth?.claim(socket);
+      if (denied) {
+        rejectMessage(socket, denied);
+        if (denied === 'CONTROLLER_EXISTS') closeSocket(socket, 1013, 'Controller already active');
         return;
       }
       const playerId = randomUUID();
@@ -239,7 +298,7 @@ export async function startGameServer({
       if (metrics) metrics.counts.connectionsJoined++;
       session.joinedTick = world.currentTick;
       if (metrics) metrics.observe('joinAdmissionMs', performance.now() - session.connectedAt);
-      clearTimeout(session.joinTimeout);
+      if (!auth) clearTimeout(session.joinTimeout);
       reply(socket, {
         version: PROTOCOL_VERSION, type: 'welcome', playerId, world: WORLD_SIZE, tickRate, snapshotRate, combatMode,
         movementAbilities: true, meleeCombat: true, meleeParry: true, projectileCombat: true,
@@ -248,7 +307,11 @@ export async function startGameServer({
       return;
     }
     if (!session.playerId) {
-      rejectMessage(socket, 'JOIN_REQUIRED');
+      rejectMessage(socket, auth ? 'AUTH_JOIN_REQUIRED' : 'JOIN_REQUIRED');
+      return;
+    }
+    if (auth && !auth.inWorld(socket)) {
+      rejectMessage(socket, 'SYNC_REQUIRED');
       return;
     }
     if (message.type === 'input') {
@@ -274,7 +337,7 @@ export async function startGameServer({
       if (metrics) metrics.counts.socketErrors++;
       if (socket.readyState === WebSocket.OPEN) closeSocket(socket);
       else release(socket);
-      log(`Client socket error: ${error.message}`);
+      log(auth ? 'Authenticated WebSocket transport error' : `Client socket error: ${error.message}`);
     });
     let owner: ClientSession | undefined;
     socket.once('close', (code) => {
@@ -294,8 +357,8 @@ export async function startGameServer({
       return;
     }
     const joinTimeout = setTimeout(() => {
-      rejectMessage(socket, 'JOIN_TIMEOUT');
-      closeSocket(socket, 1008, 'Join timeout');
+      rejectMessage(socket, auth ? 'AUTH_TIMEOUT' : 'JOIN_TIMEOUT');
+      closeSocket(socket, auth ? 4401 : 1008, 'Join timeout');
     }, joinTimeoutMs);
     const connectedAt = performance.now();
     const session: ClientSession = {
@@ -306,6 +369,7 @@ export async function startGameServer({
       joinTimeout,
     };
     sessions.set(socket, session);
+    auth?.add(socket, connectedAt + joinTimeoutMs);
     owner = session;
     pendingHandshakes++;
     metrics?.observe('reservedSessions', sessions.size);
@@ -337,7 +401,10 @@ export async function startGameServer({
       if (duration > stepMs) metrics.counts.tickOverruns++;
     }
     if (metrics) metrics.counts.discardedScheduleMs += elapsed - admitted;
-    if (accumulatedMs >= stepMs) reapClosingSessions();
+    if (accumulatedMs >= stepMs) {
+      reapClosingSessions();
+      auth?.expire();
+    }
     while (accumulatedMs >= stepMs) {
       if (metrics) {
         if (steps) recordFullTick();
@@ -420,7 +487,8 @@ export async function startGameServer({
         if (joinedTick === undefined) continue;
         let eventStart = 0;
         while (eventStart < events.length && events[eventStart].tick <= joinedTick) eventStart++;
-        const compact = socket.protocol === COMPACT_SUBPROTOCOL;
+        if (auth && !auth.alive(socket)) continue;
+        const compact = socket.protocol === COMPACT_SUBPROTOCOL || socket.protocol === AUTH_COMPACT_PROTOCOL;
         const frames = compact ? compactFrames : legacyFrames;
         let frame = frames.get(eventStart);
         if (!frame) {
@@ -430,11 +498,14 @@ export async function startGameServer({
           if (metrics) encodingTime += performance.now() - startEncode;
         }
         const { message, bytes, eventCount } = frame;
-        if (send(socket, message, bytes, snapshot.tick) && metrics) {
-          recipients++;
-          metrics.counts.snapshotMessages++;
-          metrics.counts.snapshotBytes += bytes;
-          metrics.counts.eventsDelivered += eventCount;
+        if (send(socket, message, bytes, snapshot.tick)) {
+          auth?.sentSnapshot(socket, snapshot.tick);
+          if (metrics) {
+            recipients++;
+            metrics.counts.snapshotMessages++;
+            metrics.counts.snapshotBytes += bytes;
+            metrics.counts.eventsDelivered += eventCount;
+          }
         }
       }
       if (metrics) {
@@ -486,6 +557,7 @@ export async function startGameServer({
       ...world.getResourceCounts(), activeConnections: server.clients.size, sessionCount: sessions.size,
       pendingHandshakes, closingSockets: server.clients.size - sessions.size,
       tick: world.currentTick, sendQueueBytes, maxSocketQueueBytes,
+      ...auth?.resources(),
     };
   }
 
@@ -493,10 +565,12 @@ export async function startGameServer({
   return {
     port: (server.address() as { port: number }).port,
     readResources,
+    revokeAuthSession: (sessionId: string) => auth?.revoke(sessionId),
     close() {
       closing ??= Promise.all([new Promise<void>((resolve, reject) => {
         clearInterval(simulation);
         clearInterval(heartbeat);
+        auth?.stop();
         world.drainCombatEvents();
         const sockets = [...server.clients];
         const socketsClosed = Promise.all(sockets.map((socket) => new Promise<void>((done) => {

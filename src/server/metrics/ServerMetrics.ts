@@ -45,6 +45,7 @@ function counters() {
     actionsAccepted: 0, actionsRejected: 0, actionsExpired: 0, actionsDropped: 0,
     meleeHits: 0, parries: 0, projectileHits: 0, eventsDelivered: 0, eventOverflows: 0,
     projectileCapRejections: 0, playerDefeats: 0, playerRespawns: 0,
+    authQueries: 0, authRevalidations: 0, authBusy: 0, authDbBusy: 0, authRecheckFailures: 0,
   };
 }
 
@@ -56,7 +57,9 @@ export class ServerMetrics {
     'snapshotPipelineMs' | 'projectileStepMs' | 'players' | 'livingDummies' | 'projectiles' |
     'projectilesAtSpawn' | 'pendingActions' | 'bufferedActions' | 'queuedEvents' |
     'joinAdmissionMs' | 'slotReleaseMs' | 'sessionCleanupMs' | 'closeToTransportMs' | 'trackedSockets' |
-    'reservedSessions' | 'pendingHandshakes' | 'pendingAtFull' | 'queueAtTerminationBytes', Samples
+    'reservedSessions' | 'pendingHandshakes' | 'pendingAtFull' | 'queueAtTerminationBytes' |
+    'authJobs' | 'authAdmissionMs' | 'authRenewMs' | 'authRevalidationMs' | 'authRecheckIntervalMs' |
+    'authRevocationCleanupMs' | 'authSyncMs', Samples
   >();
   private readonly capacity: number;
   private lag = monitorEventLoopDelay({ resolution: 10 });

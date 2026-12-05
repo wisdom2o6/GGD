@@ -42,7 +42,11 @@ GAME_MODE=pve
 3. Đặt `AUTH_ENABLED=true` và `AUTH_ALLOWED_ORIGIN` khớp URL Vite. Ví dụ local mặc định là `http://localhost:5173`. Khởi động bằng `npm run dev`.
 4. Gọi `POST /api/auth/register`, `POST /api/auth/login` và `GET /api/auth/session`. Refresh và logout cũng có endpoint riêng.
 
-Online gameplay vẫn dùng kết nối guest của Phase 2. Test DB và benchmark xác thực yêu cầu `TEST_DATABASE_URL` local riêng. [Hợp đồng API](docs/design/AUTHENTICATION_API.md) · [Cấu hình và chính sách](docs/design/AUTHENTICATION_IMPLEMENTATION.md) · [Kết quả đo](docs/benchmarks/AUTHENTICATION.md)
+## WebSocket xác thực Phase 3.3
+
+Đặt `VITE_WS_AUTH=true` cùng `AUTH_ENABLED=true` và khởi động lại Vite. Vite proxy nhận WSS/WS cùng origin ở `/play` và chuyển tiếp HTTP ở `/api/auth`. Nếu đã đặt `VITE_WS_URL`, dùng URL xác thực kết thúc bằng `/play`. Đăng ký và đăng nhập qua API. Sau khi browser có cookie, tải lại game để `AuthClient` xin JWT và bắt đầu AUTH, JOIN và đồng bộ đầu. Client tự renew trên cùng kết nối. UI login đầy đủ thuộc pha sau.
+
+`AUTH_ENABLED=false` và `VITE_WS_AUTH=false` dành cho guest dev. Chế độ luyện tập offline mở từ liên kết sẵn có. Test DB và `npm run benchmark:ws-auth` yêu cầu `TEST_DATABASE_URL` local riêng. [Hợp đồng HTTP](docs/design/AUTHENTICATION_API.md) · [Giao thức WebSocket xác thực](docs/design/AUTHENTICATED_WEBSOCKET.md) · [Benchmark](docs/benchmarks/AUTHENTICATED_WEBSOCKET.md)
 
 ## Thử multiplayer
 

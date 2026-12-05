@@ -141,7 +141,11 @@ function isActionRequest(value: unknown): value is ActionRequest {
 
 export function parseClientMessage(text: string):
   { message: ClientMessage } | { error: string } {
-  const data = readObject(text);
+  return parseClientObject(readObject(text));
+}
+
+export function parseClientObject(data: Record<string, unknown> | undefined):
+  { message: ClientMessage } | { error: string } {
   if (!data) return { error: 'INVALID_MESSAGE' };
   if (data.version !== PROTOCOL_VERSION) return { error: 'UNSUPPORTED_VERSION' };
 

@@ -123,6 +123,14 @@ export function createAuthSessionRepository(database: SqlExecutor) {
       SELECT a.id, a.username, s.expires_at FROM auth_sessions s JOIN accounts a ON a.id = s.account_id
       WHERE s.id = $1 AND s.account_id = $2 AND s.revoked_at IS NULL
         AND s.expires_at > clock_timestamp() AND a.status = 'ACTIVE'`, [id, accountId]),
+    async findActiveBatch(identities: { sessionId: string; accountId: string }[]) {
+      const { rows } = await database.query<{ id: string; expires_at: Date }>(`
+        SELECT s.id, s.expires_at FROM unnest($1::uuid[], $2::uuid[]) AS requested(id, account_id)
+        JOIN auth_sessions s USING (id, account_id) JOIN accounts a ON a.id = s.account_id
+        WHERE s.revoked_at IS NULL AND s.expires_at > clock_timestamp() AND a.status = 'ACTIVE'`,
+      [identities.map(item => item.sessionId), identities.map(item => item.accountId)]);
+      return new Map(rows.map(row => [row.id, row.expires_at]));
+    },
     lockActiveOwner: (id: string) => find<{ id: string }>(database, `
       SELECT a.id FROM accounts a JOIN auth_sessions s ON s.account_id = a.id
       WHERE s.id = $1 AND a.status = 'ACTIVE' FOR SHARE OF a`, [id]),

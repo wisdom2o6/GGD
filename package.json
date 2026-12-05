@@ -24,6 +24,7 @@
     "benchmark:responsiveness": "node scripts/benchmark/responsiveness.mjs",
     "benchmark:parry": "node scripts/benchmark/parry-latency.mjs",
     "benchmark:auth": "node --env-file-if-exists=.env.local scripts/benchmark/authentication.mjs",
+    "benchmark:ws-auth": "node --env-file-if-exists=.env.local scripts/benchmark/authenticated-websocket.mjs",
     "preview": "vite preview"
   },
   "devDependencies": {

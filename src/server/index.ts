@@ -1,4 +1,5 @@
 import { startGameServer } from './GameServer.ts';
+import type { GameplayAuthOptions } from './auth/gameplay.ts';
 import { readAuthConfig } from './auth/config.ts';
 import { readDatabaseConfig } from './db/config.ts';
 import { createDatabase, type Database } from './db/database.ts';
@@ -17,16 +18,22 @@ try {
   }
   const config = readAuthConfig(process.env, host);
   let httpListener;
+  let authenticated: GameplayAuthOptions | undefined;
+  let revokeSession: ((sessionId: string) => void) | undefined;
   if (config) {
     database = createDatabase(readDatabaseConfig(process.env));
     await database.query('SELECT id, password_hash, status FROM accounts LIMIT 0');
     await database.query('SELECT id, account_id, expires_at, revoked_at, refresh_token_hash FROM auth_sessions LIMIT 0');
     const { createAuthHttp } = await import('./auth/http.ts');
-    ({ listener: httpListener } = await createAuthHttp(database, config, {
+    const http = await createAuthHttp(database, config, {
       log: event => console.error(JSON.stringify({ event: 'auth_http_error', ...event })),
-    }));
+      onLogout: sessionId => revokeSession?.(sessionId),
+    });
+    httpListener = http.listener;
+    authenticated = { origin: config.origin, service: http.authorization };
   }
-  const server = await startGameServer({ host, port, combatMode, httpListener });
+  const server = await startGameServer({ host, port, combatMode, httpListener, authenticated });
+  revokeSession = server.revokeAuthSession;
   console.log(`Game server listening on ${host}:${server.port} (${combatMode})`);
 
   async function shutdown() {

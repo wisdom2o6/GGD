@@ -13,6 +13,10 @@ export interface AuthMeasurements {
   response?(route: string, status: number, ms: number, code?: string): void;
 }
 
+export interface SessionIdentity { accountId: string; sessionId: string }
+
+export interface AccessIdentity extends SessionIdentity { accessExpiresAt: number }
+
 export async function createAuthService(database: Database, config: AuthConfig, measurements?: AuthMeasurements) {
   const passwords = new PasswordService(config, measurements?.hash);
   const dummy = await passwords.hash(randomBytes(32).toString('base64url'));
@@ -33,7 +37,18 @@ export async function createAuthService(database: Database, config: AuthConfig, 
     return { body: await jwt.issue(accountId, sessionId, expiresAt), cookie: `${sessionId}.${secret}`, expiresAt };
   }
 
+  async function validate(identity: SessionIdentity) {
+    const active = await query(() => sessions.findActive(identity.sessionId, identity.accountId));
+    if (!active) throw unauthorized();
+    return { accountId: active.id, sessionId: identity.sessionId, username: active.username, expiresAt: active.expires_at };
+  }
+
   return {
+    authorization: {
+      identify: jwt.verify,
+      validate,
+      batch: (identities: SessionIdentity[]) => query(() => sessions.findActiveBatch(identities)),
+    },
     hashUsage: () => passwords.usage,
     async register(body: unknown, signal: AbortSignal) {
       const { username, email, password } = registrationFields(body);
@@ -80,14 +95,15 @@ export async function createAuthService(database: Database, config: AuthConfig, 
       if (!identity) throw unauthorized();
       signal.throwIfAborted();
       await query(() => sessions.revoke(identity.sessionId, identity.accountId));
+      return identity;
     },
     async authenticate(header: string | undefined, signal: AbortSignal) {
       const identity = await jwt.verify(header);
       if (!identity) throw unauthorized();
       signal.throwIfAborted();
-      const active = await query(() => sessions.findActive(identity.sessionId, identity.accountId));
-      if (!active) throw unauthorized();
-      return { accountId: active.id, sessionId: identity.sessionId, username: active.username, expiresAt: active.expires_at };
+      return validate(identity);
     },
   };
 }
+
+export type SessionAuthorization = Awaited<ReturnType<typeof createAuthService>>['authorization'];

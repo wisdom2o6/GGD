@@ -30,7 +30,7 @@ export function createAccessTokens(config: AuthConfig, now = Date.now) {
             typeof iat !== 'number' || typeof exp !== 'number' || !Number.isSafeInteger(iat) ||
             !Number.isSafeInteger(exp) || iat > Math.floor(currentDate.getTime() / 1000) ||
             exp <= iat || exp - iat > config.accessTtl) return null;
-        return { accountId: sub, sessionId: sid };
+        return { accountId: sub, sessionId: sid, accessExpiresAt: exp * 1000 };
       } catch {
         return null;
       }

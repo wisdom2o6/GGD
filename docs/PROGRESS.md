@@ -115,11 +115,11 @@
 
 ## Phase 3.2
 
-Đã triển khai đăng ký, login, JWT access token, refresh rotation, logout và guard HTTP kiểm phiên PostgreSQL. Typecheck, build, 116 kiểm thử thông thường và 14 kiểm thử PostgreSQL đạt trên Windows. Đã đo HTTP auth đồng thời với 8 và 64 khách WebSocket trong sáu kịch bản. WebSocket vẫn dùng admission guest cho tới Phase 3.3. [Hợp đồng HTTP](design/AUTHENTICATION_API.md) · [Thiết kế và giới hạn](design/AUTHENTICATION_IMPLEMENTATION.md) · [Kết quả đo và trạng thái trình duyệt](benchmarks/AUTHENTICATION.md)
+Đã triển khai đăng ký, login, JWT access token, refresh rotation, logout và guard HTTP kiểm phiên PostgreSQL. Typecheck, build, 116 kiểm thử thông thường và 14 kiểm thử PostgreSQL đạt trên Windows. Đã đo HTTP auth đồng thời với 8 và 64 khách WebSocket trong sáu kịch bản. [Hợp đồng HTTP](design/AUTHENTICATION_API.md) · [Kết quả Phase 3.2](benchmarks/AUTHENTICATION.md)
 
-## Phase 3.2
+## Phase 3.3
 
-Đã triển khai đăng ký, login, JWT access token, refresh rotation, logout và guard HTTP kiểm phiên PostgreSQL. Typecheck, build, 116 kiểm thử thông thường và 14 kiểm thử PostgreSQL đạt trên Windows. Đã đo HTTP auth đồng thời với 8 và 64 khách WebSocket trong sáu kịch bản. WebSocket vẫn dùng admission guest cho tới Phase 3.3. [Hợp đồng HTTP](design/AUTHENTICATION_API.md) · [Thiết kế và giới hạn](design/AUTHENTICATION_IMPLEMENTATION.md) · [Kết quả đo và trạng thái trình duyệt](benchmarks/AUTHENTICATION.md)
+Đã nối JWT và phiên PostgreSQL vào admission WebSocket, có ACK snapshot, renewal in-band, callback logout sau commit và lease kiểm phiên theo batch. Gameplay xác thực bind một controller tạm mỗi account. Reconnect xác thực lại và nhận Player mới cùng snapshot hiện tại. Kiểm thử PostgreSQL đạt 24/24, Chrome HTTPS/WSS đạt và soak 64 client trong 300 giây hoàn tất với 505 lần renewal. [Thiết kế, chính sách và ranh giới Phase 3.4](design/AUTHENTICATED_WEBSOCKET.md) · [Bằng chứng kiểm thử](benchmarks/AUTHENTICATED_WEBSOCKET.md)
 
 ## Giới hạn
 

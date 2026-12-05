@@ -110,7 +110,10 @@ function unpackSnapshot(data: Record<string, unknown>): SnapshotMessage | undefi
 }
 
 export function decodeServerFrame(text: string, compact: boolean): ServerMessage | undefined {
-  const frame = readObject(text);
+  return decodeServerObject(readObject(text), compact);
+}
+
+export function decodeServerObject(frame: Record<string, unknown> | undefined, compact: boolean): ServerMessage | undefined {
   if (!frame) return;
   if (frame.t === 's1') return compact ? unpackSnapshot(frame) : undefined;
   if (compact && frame.type === 'snapshot') return;

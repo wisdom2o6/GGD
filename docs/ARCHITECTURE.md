@@ -1,10 +1,14 @@
 # Kiến trúc GGD
 
+## Biên xác thực WebSocket Phase 3.3
+
+`GameServer.ts` gắn registry `src/server/auth/gameplay.ts` vào socket khi `AUTH_ENABLED=true`. AUTH và AUTH_RENEW dùng chung JWT validator và PostgreSQL pool với HTTP. JOIN chỉ spawn sau AUTH, claim một controller cho mỗi account và mở input sau ACK snapshot đầy đủ đầu tiên. Player giữ UUID runtime riêng. Hạn cục bộ được kiểm ở cổng input, trước tick và lúc fan-out. Batch kiểm phiên chạy ở timer riêng. Logout phát callback sau commit và tước quyền trước HTTP 204. [Vòng đời, giới hạn và sơ đồ](design/AUTHENTICATED_WEBSOCKET.md)
+
 ## Biên xác thực HTTP Phase 3.2
 
 Khi bật auth, máy chủ HTTP và WebSocket dùng chung cổng. `src/server/auth` có handler HTTP, guard JWT và PostgreSQL, password service với hàng đợi giới hạn và các dịch vụ phiên. `src/server/db` tập trung repository và transaction. Vite chuyển tiếp `/api/auth` từ origin dev. Máy chủ lắng nghe loopback khi bật auth để có thể đặt sau proxy HTTPS/WSS cùng origin.
 
-Guard cho API dùng account ID và session ID bền vững. Vòng lặp authoritative tiếp tục dùng ID guest runtime riêng. HTTP có ngân sách tiếp nhận riêng, ngoài đường xử lý tick, snapshot và WebSocket. [Thiết kế và kiểm thử xác thực](design/AUTHENTICATION_IMPLEMENTATION.md)
+Guard cho API dùng account ID và session ID bền vững. Vòng lặp authoritative dùng UUID của Player runtime. HTTP có ngân sách tiếp nhận riêng, ngoài đường xử lý tick, snapshot và WebSocket. [Thiết kế và kiểm thử xác thực](design/AUTHENTICATION_IMPLEMENTATION.md)
 
 ## Biên persistence Phase 3.1
 

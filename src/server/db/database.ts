@@ -33,6 +33,8 @@ export function createDatabase(config: DatabaseConfig, schema = 'public') {
     connectionTimeoutMillis: config.connectionTimeoutMillis,
     idleTimeoutMillis: config.idleTimeoutMillis,
     statement_timeout: config.statementTimeoutMillis,
+    // PostgreSQL's statement deadline cannot deliver a reply over a stalled TCP connection.
+    query_timeout: config.statementTimeoutMillis + 1000,
     idle_in_transaction_session_timeout: config.statementTimeoutMillis * 2,
     options: `-c search_path=${schemaIdentifier(schema)}`,
     ssl: false,
@@ -59,6 +61,9 @@ export function createDatabase(config: DatabaseConfig, schema = 'public') {
   }
 
   return {
+    resources() {
+      return { admitted, connections: pool.totalCount, idle: pool.idleCount, waiting: pool.waitingCount };
+    },
     query<Row extends QueryResultRow>(sql: string, values?: unknown[]) {
       return use(async client => {
         let discard = false;

@@ -1,7 +1,9 @@
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { getHeapSpaceStatistics } from 'node:v8';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { createServer, connect as connectTcp } from 'node:net';
 import { LatencyTrace } from '../../src/server/metrics/LatencyTrace.ts';
 import { Samples, ServerMetrics } from '../../src/server/metrics/ServerMetrics.ts';
 
@@ -14,8 +16,13 @@ const trace = traceOption === 'on' ? new LatencyTrace(65_536) : undefined;
 let auth;
 let database;
 let authSamples;
+let authenticated;
+let makeFixtures;
+let makeTokens;
+let cutDatabaseLink;
+let revoke;
 if (authOption) {
-  const { schema, scenario, origin } = JSON.parse(authOption);
+  const { schema, scenario, origin, gameplay } = JSON.parse(authOption);
   const { readDatabaseConfig } = await import('../../src/server/db/config.ts');
   const { createDatabase } = await import('../../src/server/db/database.ts');
   const { createAuthHttp } = await import('../../src/server/auth/http.ts');
@@ -26,11 +33,43 @@ if (authOption) {
     unavailable.port = '1';
     dbConfig.connectionString = unavailable.href;
   }
+  if (scenario === 'ws-outage') {
+    // Isolate the fault to this benchmark's connections, leaving PostgreSQL and other clients running.
+    const target = new URL(dbConfig.connectionString);
+    const sockets = new Set();
+    let cut = false;
+    const link = createServer(client => {
+      const upstream = connectTcp(Number(target.port || 5432), target.hostname.replace(/^\[|\]$/g, ''));
+      for (const socket of [client, upstream]) {
+        sockets.add(socket);
+        socket.on('error', () => socket.destroy());
+        socket.once('close', () => {
+          sockets.delete(socket);
+          (socket === client ? upstream : client).destroy();
+        });
+      }
+      client.pipe(upstream).pipe(client);
+    });
+    link.listen(0, '127.0.0.1');
+    await once(link, 'listening');
+    cutDatabaseLink = () => {
+      if (cut) return;
+      cut = true;
+      link.close();
+      for (const socket of sockets) socket.destroy();
+    };
+    const endpoint = new URL(target);
+    endpoint.hostname = '127.0.0.1';
+    endpoint.port = String(link.address().port);
+    dbConfig.connectionString = endpoint.href;
+  }
   database = createDatabase(dbConfig, schema);
-  auth = await createAuthHttp(database, readAuthConfig({
+  const authConfig = readAuthConfig({
     AUTH_ENABLED: 'true', JWT_SECRET: randomBytes(32).toString('base64url'),
     JWT_ISSUER: 'bench', JWT_AUDIENCE: 'bench-api', AUTH_ALLOWED_ORIGIN: origin, AUTH_COOKIE_SECURE: 'false',
-  }, '127.0.0.1'), {
+  }, '127.0.0.1');
+  auth = await createAuthHttp(database, authConfig, {
+    onLogout: id => revoke?.(id),
     measurements: {
       hash: ms => authSamples?.hash.add(ms),
       database: ms => authSamples?.database.add(ms),
@@ -43,11 +82,45 @@ if (authOption) {
       },
     },
   });
+  if (gameplay) {
+    authenticated = { origin, service: auth.authorization };
+    const { createAccountRepository, createAuthSessionRepository } = await import('../../src/server/db/repositories.ts');
+    const { createAccessTokens, createRefreshSecret } = await import('../../src/server/auth/tokens.ts');
+    const { PasswordService } = await import('../../src/server/auth/password.ts');
+    const signer = createAccessTokens(authConfig);
+    const fixtures = [];
+    const initialTtlMs = ['simultaneous', 'soak', 'stagger', 'saturation'].includes(scenario) ? 60_000 : 180_000;
+    makeFixtures = async count => {
+      if (fixtures.length || !Number.isInteger(count) || count < 1 || count > 64) throw Error('Invalid fixture count');
+      const passwordHash = await new PasswordService(authConfig).hash(' phase33 isolated benchmark ');
+      await database.transaction(async client => {
+        const accounts = createAccountRepository(client);
+        const sessions = createAuthSessionRepository(client);
+        for (let index = 0; index < count; index++) {
+          const username = `ws_${randomUUID().replaceAll('-', '').slice(0, 22)}`;
+          const account = await accounts.create({ username, email: `${username}@example.test`, passwordHash });
+          const secret = createRefreshSecret();
+          const expiresAt = new Date(Date.now() + 3_600_000);
+          const session = await sessions.create({ accountId: account.id, refreshTokenHash: secret.digest, expiresAt });
+          fixtures.push({ accountId: account.id, sessionId: session.id, username, cookie: `ggd_refresh=${session.id}.${secret.secret}` });
+        }
+      });
+      return Promise.all(fixtures.map(async (item, index) => ({
+        index, username: item.username, accountId: item.accountId, sessionId: item.sessionId, cookie: item.cookie,
+        token: (await signer.issue(item.accountId, item.sessionId, new Date(Date.now() + initialTtlMs))).accessToken,
+      })));
+    };
+    makeTokens = async indices => Promise.all(indices.map(async index => {
+      const item = fixtures[index];
+      return (await signer.issue(item.accountId, item.sessionId, new Date(Date.now() + 90_000))).accessToken;
+    }));
+  }
 }
 const server = await startGameServer({
   port: 0, combatMode: mode, compression: compression === 'on', metrics: instrumentation === 'on' ? metrics : undefined, log: () => {},
-  trace, httpListener: auth?.listener,
+  trace, httpListener: auth?.listener, authenticated,
 });
+revoke = server.revokeAuthSession;
 let timer;
 let timeline = [];
 let start;
@@ -59,6 +132,7 @@ function readSample() {
   timeline.push({
     elapsedMs: performance.now() - start.time, rssBytes: rss, heapUsedBytes: heapUsed, heapTotalBytes: heapTotal,
     ...server.readResources(),
+    database: database?.resources(),
   });
 }
 
@@ -94,7 +168,10 @@ function heapCheckpoint() {
 function stop() {
   clearInterval(timer);
   metrics.stop();
-  shutdown ??= server.close().finally(() => database?.close());
+  shutdown ??= server.close().finally(async () => {
+    cutDatabaseLink?.();
+    await database?.close();
+  });
   return shutdown;
 }
 
@@ -105,10 +182,18 @@ process.once('disconnect', () => {
   });
 });
 
-process.on('message', async ({ id, request, sampleIntervalMs }) => {
+process.on('message', async ({ id, request, sampleIntervalMs, count, indices }) => {
   try {
     let value;
-    if (request === 'start') {
+    if (request === 'fixture' && makeFixtures) value = await makeFixtures(count);
+    else if (request === 'tokens' && makeTokens) value = await makeTokens(indices);
+    else if (request === 'cut-db' && cutDatabaseLink) cutDatabaseLink();
+    else if (request === 'hold-db' && authenticated && database) {
+      const held = Array.from({ length: 12 }, () => database.query('SELECT pg_sleep(1.2)'));
+      const peak = database.resources();
+      const outcomes = await Promise.allSettled(held);
+      value = { peak, rejected: outcomes.filter(item => item.status === 'rejected').length };
+    } else if (request === 'start') {
       clearInterval(timer);
       timeline = [];
       const heap = heapCheckpoint();
@@ -138,6 +223,7 @@ process.on('message', async ({ id, request, sampleIntervalMs }) => {
       await stop();
       value = {
         ...server.readResources(),
+        database: database?.resources(),
         activeTimers: process.getActiveResourcesInfo().filter(type => type === 'Timeout').length,
       };
     }

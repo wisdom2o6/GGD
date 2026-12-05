@@ -94,7 +94,8 @@ test('access JWT validates signature, header, time, audience and required claim 
   const sid = randomUUID();
   const { accessToken, expiresIn } = await tokens.issue(sub, sid, new Date(now + 60_000));
   assert.equal(expiresIn, 60);
-  assert.deepEqual(await tokens.verify(`Bearer ${accessToken}`), { accountId: sub, sessionId: sid });
+  assert.deepEqual(await tokens.verify(`Bearer ${accessToken}`),
+    { accountId: sub, sessionId: sid, accessExpiresAt: now + 60_000 });
   const payload = { sub, sid, iat: epoch, exp: epoch + 60, iss: config.issuer, aud: config.audience, jti: randomUUID() };
   const sign = (claims: JWTPayload, alg = 'HS256', key = config.secret, typ = 'at+jwt') =>
     new SignJWT(claims).setProtectedHeader({ alg, typ }).sign(key);

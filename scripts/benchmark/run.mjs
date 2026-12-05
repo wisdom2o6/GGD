@@ -120,6 +120,7 @@ export async function runBenchmark(config, signal, exercise) {
       latency: config.latency, uplink: config.uplink, downlink: config.downlink,
       jitter: config.jitter, spike: config.spike, random: slot.networkRandom, cohort: slot.cohort,
       format: config.format, compression: config.compression, trace: slot === slots.at(-1) ? trace : undefined,
+      auth: slot.credential && { origin: config.auth.origin, token: slot.credential.token },
     });
     clients.add(client);
     client.closed.then(() => clients.delete(client));
@@ -135,7 +136,7 @@ export async function runBenchmark(config, signal, exercise) {
         await connect(slot);
         return;
       } catch (error) {
-        if (!['SERVER_FULL', 'UPGRADE_BUSY'].includes(error.code) || backoffMs === null) throw error;
+        if (!['SERVER_FULL', 'UPGRADE_BUSY', 'AUTH_BUSY', 'CONTROLLER_EXISTS'].includes(error.code) || backoffMs === null) throw error;
         if (stats.active) stats.capacityRetries++;
         await delay(backoffMs);
       }
@@ -165,7 +166,14 @@ export async function runBenchmark(config, signal, exercise) {
         networkRandom: seededRandom(seed ^ 0x95a45c15), client: undefined,
       });
     }
-    await Promise.all(slots.map(connect));
+    if (config.auth?.gameplay) {
+      const credentials = await worker.request('fixture', { count: slots.length });
+      for (let offset = 0; offset < slots.length; offset += 4) {
+        const group = slots.slice(offset, offset + 4);
+        group.forEach((slot, index) => { slot.credential = credentials[offset + index]; });
+        await Promise.all(group.map(connect));
+      }
+    } else await Promise.all(slots.map(connect));
     const initialResources = await worker.request('resources');
     if (initialResources.players !== config.clientCount) throw new Error('Server roster differs from configured count');
     const churnCount = config.scenario === 'churn' ? Math.min(config.churnClients, slots.length) : 0;
@@ -276,7 +284,9 @@ export async function runBenchmark(config, signal, exercise) {
       };
       scheduleSlow(() => cycle(0), (config.slowStart ?? 0) + index * (config.slowStagger ?? 0));
     }
-    await Promise.all([delay(config.duration * 1000, undefined, { signal }), exercise?.(worker.port)]);
+    const [, exerciseResult] = await Promise.all([
+      delay(config.duration * 1000, undefined, { signal }), exercise?.(worker.port, { slots, worker, reconnect }),
+    ]);
     const server = await worker.request('finish');
     const generatorElapsed = (performance.now() - generatorStart) / 1000;
     const generatorUsage = process.cpuUsage(generatorCpu);
@@ -309,7 +319,9 @@ export async function runBenchmark(config, signal, exercise) {
     const cleanupOk = workerExit?.code === 0 && afterShutdown.activeTimers === 0 &&
       ['activeConnections', 'sessionCount', 'players', 'projectiles', 'pendingActions', 'bufferedActions', 'queuedEvents',
       ...(!config.serverRoot ? ['pendingHandshakes', 'closingSockets'] : [])]
-      .every((key) => afterDisconnect[key] === 0 && afterShutdown[key] === 0);
+      .every((key) => afterDisconnect[key] === 0 && afterShutdown[key] === 0) &&
+      (!config.auth?.gameplay || (['authConnections', 'authControllers', 'authJobs'].every(key => afterShutdown[key] === 0) &&
+        ['admitted', 'connections', 'waiting'].every(key => afterShutdown.database?.[key] === 0)));
     return {
       timestamp, config: { ...config, slowCount, churnCount }, environment: config.environment ?? environment(),
       serverConfig: { tickHz: SIMULATION_HZ, snapshotHz: SNAPSHOT_HZ, maxPlayers: MAX_PLAYERS,
@@ -318,7 +330,7 @@ export async function runBenchmark(config, signal, exercise) {
         time: 'milliseconds unless named Seconds', bytes: 'UTF-8 application payload bytes except memory and send queue',
         cpu: 'percent of one logical core', rate: 'per second', jitter: 'absolute difference of consecutive snapshot intervals per connection',
       },
-      server, client, trace, reconnectMs: reconnectMs.summary(),
+      server, client, trace, exerciseResult, reconnectMs: reconnectMs.summary(),
       cohorts: { healthy: cohortReport(healthy, slots.length - slowCount), congested: cohortReport(congested, slowCount) },
       slowTransitions,
       loadGenerator: {

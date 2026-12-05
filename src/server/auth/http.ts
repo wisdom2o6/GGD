@@ -78,6 +78,7 @@ export async function createAuthHttp(database: Database, config: AuthConfig, opt
   log?: (event: { requestId: string; code: string }) => void;
   measurements?: AuthMeasurements;
   deadlineMs?: number;
+  onLogout?: (sessionId: string) => void;
 } = {}) {
   const auth = await createAuthService(database, config, options.measurements);
   const ipLimits = new RateLimiter(4096);
@@ -133,13 +134,15 @@ export async function createAuthHttp(database: Database, config: AuthConfig, opt
         send(response, 200, result.body);
         return;
       }
-      case '/api/auth/logout':
+      case '/api/auth/logout': {
         await readBody(request, 0, signal);
-        await auth.logout(bearer, signal);
+        const { sessionId } = await auth.logout(bearer, signal);
+        options.onLogout?.(sessionId);
         signal.throwIfAborted();
         response.setHeader('Set-Cookie', refreshCookie(config, ''));
         send(response, 204);
         return;
+      }
       case '/api/auth/session': {
         await readBody(request, 0, signal);
         const { accountId, username, expiresAt } = await auth.authenticate(bearer, signal);
@@ -211,5 +214,6 @@ export async function createAuthHttp(database: Database, config: AuthConfig, opt
       void handle(request, response).catch(() => response.destroy());
     },
     hashUsage: auth.hashUsage,
+    authorization: auth.authorization,
   };
 }

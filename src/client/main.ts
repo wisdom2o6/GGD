@@ -3,6 +3,8 @@ import { clamp, type Vec2 } from '../shared/math';
 import { Input } from './Input';
 import { Renderer } from './Renderer';
 import { NetworkClient } from './network/NetworkClient';
+import { AuthClient } from './network/AuthClient';
+import { AUTH_PATH } from '../shared/authProtocol';
 import { startOffline } from './offline';
 
 const canvas = document.querySelector<HTMLCanvasElement>('#gameCanvas')!;
@@ -27,10 +29,13 @@ if (offline) {
 } else {
   status.hidden = false;
   controls.hidden = false;
-  const url = import.meta.env.VITE_WS_URL || `ws://127.0.0.1:${DEFAULT_SERVER_PORT}`;
+  const auth = import.meta.env.VITE_WS_AUTH === 'true' ? new AuthClient() : undefined;
+  const sameOrigin = new URL(AUTH_PATH, window.location.href);
+  sameOrigin.protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const url = import.meta.env.VITE_WS_URL || (auth ? sameOrigin.href : `ws://127.0.0.1:${DEFAULT_SERVER_PORT}`);
   const network = new NetworkClient(url, (message) => {
     if (status.textContent !== message) status.textContent = message;
-  });
+  }, auth);
   window.addEventListener('pagehide', (event) => {
     if (!event.persisted) network.stop();
   });

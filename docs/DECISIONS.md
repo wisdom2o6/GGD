@@ -2,6 +2,10 @@
 
 | Quyết định | Lý do và hệ quả |
 | --- | --- |
+| Thương lượng subprotocol xác thực ở `/play` | Mode auth yêu cầu Origin khớp và AUTH hợp lệ. Legacy JSON và compact s1 tiếp tục dùng định dạng hiện có. |
+| Một controller tạm mỗi account và ACK snapshot đầu | Claim đồng bộ trên tiến trình authoritative. Server xác nhận ACK bằng tick và challenge theo socket trước khi nhận gameplay input. |
+| Lease cục bộ và batch PostgreSQL | Auth runtime kiểm thời hạn mà không chạm DB trong tick. Batch kiểm session tới hạn và lease 10 giây fail closed khi DB lỗi. |
+| Thu hồi runtime sau commit logout | Thông báo nối trực tiếp từ HTTP tới registry, áp dụng trước 204 cho đúng session. Mỗi thao tác async kiểm entry và deadline khi trả về. |
 | Dùng Argon2id và JWT HS256 qua thư viện | Hash native async có trần đồng thời và hàng đợi. JWT dùng issuer, audience và thời hạn bắt buộc. Guard kiểm lại phiên PostgreSQL cho mỗi yêu cầu bảo vệ. |
 | Giữ một refresh digest hiện tại trên mỗi session | Transaction khóa account rồi session và đổi hash có điều kiện. Phiên có hạn tuyệt đối. Logout dùng bearer để giữ định danh phiên khi cookie xoay đồng thời. |
 | Dùng cookie HttpOnly cùng origin và kiểm Origin cho POST | Cookie giữ refresh credential ngoài JavaScript. Vite proxy hỗ trợ loopback. Môi trường HTTPS cần proxy cùng origin, HTTPS/WSS và cookie Secure. |
