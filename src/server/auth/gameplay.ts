@@ -2,16 +2,37 @@ import { randomUUID } from 'node:crypto';
 import type { WebSocket } from 'ws';
 import { type AuthClientMessage, type AuthServerMessage, AUTH_TERMINAL_CLOSE } from '../../shared/authProtocol.ts';
 import { PROTOCOL_VERSION } from '../../shared/protocol.ts';
+import { MAX_PLAYERS } from '../../shared/config.ts';
 import { DatabaseError } from '../db/database.ts';
 import type { ServerMetrics } from '../metrics/ServerMetrics.ts';
 import { AuthError, RateLimiter } from './policy.ts';
 import type { AccessIdentity, SessionAuthorization } from './service.ts';
+import type { CharacterResumeAuthorization, CharacterSelection } from '../characters/service.ts';
+import type { CharacterLoad } from '../characters/persistence.ts';
 
 const MAX_JOBS = 4;
 const MAX_AUTH_ATTEMPTS = 96;
 const JOB_TIMEOUT_MS = 5000;
 const RENEW_INTERVAL_MS = 1000;
-type Phase = 'CONNECTED' | 'AUTH_PENDING' | 'AUTHENTICATED' | 'INITIAL_SYNC' | 'IN_WORLD';
+type Phase = 'CONNECTED' | 'AUTH_PENDING' | 'AUTHENTICATED' | 'JOIN_PENDING' | 'INITIAL_SYNC' | 'IN_WORLD';
+
+interface Controller {
+  socket: WebSocket;
+  entity: Entity;
+  activeSince?: number;
+  resumed: boolean;
+  reservedAt: number;
+}
+
+interface Entity {
+  accountId: string;
+  characterId: string;
+  playerId: string;
+  mapId: string;
+  controller?: Controller;
+  lostAt?: number;
+  lastDamageAt?: number;
+}
 
 interface Context extends AccessIdentity {
   sessionExpiresAt: number;
@@ -28,11 +49,15 @@ interface Connection {
   jobDeadline?: number;
   nextRenew: number;
   sync?: { syncId: string; tick: number };
+  controller?: Controller;
 }
 
 export interface GameplayAuthOptions {
   origin: string;
   service: SessionAuthorization;
+  selectCharacter: CharacterSelection;
+  verifyResume: CharacterResumeAuthorization;
+  retention?: false | { graceMs?: number; hardLimitMs?: number; quietMs?: number; now?: () => number };
   recheckMs?: number;
   leaseMs?: number;
 }
@@ -41,9 +66,17 @@ export function createGameplayAuth(options: GameplayAuthOptions, hooks: {
   reply: (socket: WebSocket, message: AuthServerMessage) => boolean;
   error: (socket: WebSocket, code: string) => void;
   close: (socket: WebSocket, code: number, reason: string) => void;
+  join: (socket: WebSocket, playerId: string, character?: CharacterLoad) => void;
+  neutralize: (playerId: string) => void;
+  despawn: (playerId: string) => void;
+  blocksLoad: (characterId: string, accountId: string) => boolean;
 }, metrics?: ServerMetrics) {
   const connections = new Map<WebSocket, Connection>();
-  const owners = new Map<string, WebSocket>();
+  const accounts = new Map<string, Entity>();
+  const characters = new Map<string, Entity>();
+  const players = new Map<string, Entity>();
+  const retaining = new Set<Entity>();
+  const pendingAdmissions = new Map<string, { count: number; generation: number }>();
   const attempts = new RateLimiter(1);
   const recheckMs = options.recheckMs ?? 5000;
   const leaseMs = options.leaseMs ?? 10_000;
@@ -52,11 +85,59 @@ export function createGameplayAuth(options: GameplayAuthOptions, hooks: {
   }
   let jobs = 0;
   let checking = false;
+  let stopping = false;
+  const retention = options.retention || {};
+  const graceMs = retention.graceMs ?? 15_000;
+  const hardLimitMs = retention.hardLimitMs ?? 30_000;
+  const quietMs = retention.quietMs ?? 5000;
+  const retentionNow = retention.now ?? (() => performance.now());
+  if (![graceMs, hardLimitMs, quietMs].every(value => Number.isSafeInteger(value) && value > 0) ||
+      graceMs > hardLimitMs || quietMs > hardLimitMs || hardLimitMs > 60_000) throw new RangeError('Invalid retention intervals');
+
+  function retentionDeadline(entity: Entity) {
+    const lostAt = entity.lostAt!;
+    return Math.min(lostAt + hardLimitMs, Math.max(lostAt + graceMs, (entity.lastDamageAt ?? -Infinity) + quietMs));
+  }
+
+  function destroy(entity: Entity, expiredAt?: number) {
+    if (characters.get(entity.characterId) !== entity) return;
+    accounts.delete(entity.accountId);
+    characters.delete(entity.characterId);
+    players.delete(entity.playerId);
+    retaining.delete(entity);
+    entity.controller = undefined;
+    hooks.despawn(entity.playerId);
+    if (expiredAt !== undefined) {
+      if (metrics) metrics.counts.retentionExpiries++;
+      metrics?.observe('retentionDurationMs', expiredAt - entity.lostAt!);
+      metrics?.observe('retentionExpiryLagMs', expiredAt - retentionDeadline(entity));
+    }
+  }
 
   function remove(socket: WebSocket) {
-    const account = connections.get(socket)?.context?.accountId;
-    if (account && owners.get(account) === socket) owners.delete(account);
+    const controller = connections.get(socket)?.controller;
     connections.delete(socket);
+    if (!controller || controller.entity.controller !== controller) return;
+    const { entity, activeSince } = controller;
+    entity.controller = undefined;
+    hooks.neutralize(entity.playerId);
+    if (stopping || options.retention === false || (activeSince === undefined && entity.lostAt === undefined)) {
+      destroy(entity);
+      return;
+    }
+    const at = retentionNow();
+    // An abandoned rebind never rearms grace. A successful controller must
+    // remain active continuously for at least a full basic grace to rearm it.
+    if (activeSince !== undefined && (entity.lostAt === undefined || at - activeSince >= graceMs)) {
+      entity.lostAt = at;
+      if (metrics) metrics.counts.retentionStarts++;
+    }
+    if (at >= retentionDeadline(entity)) {
+      if (activeSince !== undefined) {
+        if (metrics) metrics.counts.retentionBudgetExhausted++;
+        destroy(entity);
+      } else destroy(entity, at);
+    } else retaining.add(entity);
   }
   function end(socket: WebSocket, reason: string, notice?: 'auth_expired' | 'auth_revoked', temporary = false) {
     const started = performance.now();
@@ -77,12 +158,25 @@ export function createGameplayAuth(options: GameplayAuthOptions, hooks: {
       end(socket, 'AUTH_EXPIRED', 'auth_expired');
     } else if (context && now >= context.leaseDeadline) {
       end(socket, 'AUTH_UNAVAILABLE', undefined, true);
+    } else if (connection.controller?.resumed && phase === 'INITIAL_SYNC' &&
+        retentionNow() >= retentionDeadline(connection.controller.entity)) {
+      end(socket, 'CHARACTER_RETENTION_EXPIRED', undefined, true);
     } else if (phase !== 'IN_WORLD' && now >= admissionDeadline) {
       end(socket, 'AUTH_TIMEOUT');
     } else if (jobDeadline !== undefined && now >= jobDeadline) {
       end(socket, 'AUTH_UNAVAILABLE', undefined, true);
     } else return true;
     return false;
+  }
+
+  function expireRetention() {
+    if (!retaining.size) return;
+    const at = retentionNow();
+    for (const entity of retaining) {
+      if (at < retentionDeadline(entity)) continue;
+      if (entity.controller) end(entity.controller.socket, 'CHARACTER_RETENTION_EXPIRED', undefined, true);
+      else destroy(entity, at);
+    }
   }
 
   function markChecked(context: Context, now: number) {
@@ -227,6 +321,89 @@ export function createGameplayAuth(options: GameplayAuthOptions, hooks: {
     }
   }
 
+  async function claim(socket: WebSocket, characterId: string) {
+    const connection = connections.get(socket);
+    const context = connection?.context;
+    const started = performance.now();
+    if (!connection || !enforce(socket, connection, started, Date.now())) return;
+    if (connection.phase === 'JOIN_PENDING') return hooks.error(socket, 'JOIN_PENDING');
+    if (connection.controller) return hooks.error(socket, 'ALREADY_JOINED');
+    if (connection.phase !== 'AUTHENTICATED' || !context) return hooks.error(socket, 'AUTH_REQUIRED');
+    expireRetention();
+    if (hooks.blocksLoad(characterId, context.accountId)) {
+      end(socket, 'CHARACTER_SAVE_PENDING', undefined, true);
+      return;
+    }
+
+    connection.phase = 'JOIN_PENDING';
+    connection.jobDeadline = started + JOB_TIMEOUT_MS;
+    const pending = pendingAdmissions.get(characterId) ?? { count: 0, generation: 0 };
+    pendingAdmissions.set(characterId, pending);
+    pending.count++;
+    const generation = pending.generation;
+    const observed = characters.get(characterId);
+    const candidate = options.retention !== false && observed?.accountId === context.accountId ? observed : undefined;
+    const hadController = !!observed?.controller;
+    try {
+      let character: CharacterLoad | undefined;
+      if (candidate) await options.verifyResume(context, characterId, candidate.mapId);
+      else character = await options.selectCharacter(context, characterId);
+      if (connection.context !== context || !enforce(socket, connection, performance.now(), Date.now())) return;
+      expireRetention();
+      if (candidate && characters.get(characterId) !== candidate) {
+        end(socket, 'CHARACTER_RETENTION_EXPIRED', undefined, true);
+        return;
+      }
+      if (hooks.blocksLoad(characterId, context.accountId)) {
+        end(socket, 'CHARACTER_SAVE_PENDING', undefined, true);
+        return;
+      }
+      const accountEntity = accounts.get(context.accountId);
+      if (hadController || generation !== pending.generation || (accountEntity && accountEntity !== candidate) ||
+          candidate?.controller || (!candidate && characters.has(characterId))) {
+        if (metrics) metrics.counts.duplicateControllers++;
+        end(socket, 'CONTROLLER_EXISTS', undefined, true);
+        return;
+      }
+      if (!candidate && characters.size >= MAX_PLAYERS) {
+        if (metrics) metrics.counts.entityCapacityRejections++;
+        end(socket, 'SERVER_FULL', undefined, true);
+        return;
+      }
+      const entity: Entity = candidate ?? { accountId: context.accountId, characterId, playerId: randomUUID(), mapId: character!.mapId };
+      const controller = { socket, entity, resumed: !!candidate, reservedAt: performance.now() };
+      connection.controller = entity.controller = controller;
+      if (!candidate) {
+        accounts.set(entity.accountId, entity);
+        characters.set(entity.characterId, entity);
+        players.set(entity.playerId, entity);
+      }
+      if (metrics) {
+        metrics.counts.controllerGenerations++;
+        if (candidate) metrics.counts.resumeReservations++;
+      }
+      pending.generation++;
+      connection.phase = 'INITIAL_SYNC';
+      hooks.join(socket, entity.playerId, character);
+    } catch (error) {
+      if (connection.context !== context || !enforce(socket, connection, performance.now(), Date.now())) return;
+      if (error instanceof AuthError) {
+        if (error.status === 401) end(socket, 'AUTH_REVOKED', 'auth_revoked');
+        else {
+          connection.phase = 'AUTHENTICATED';
+          hooks.error(socket, error.code);
+        }
+      } else {
+        end(socket, error instanceof DatabaseError && error.code === 'DB_BUSY' ? 'DB_BUSY' : 'CHARACTER_DB_UNAVAILABLE',
+          undefined, true);
+      }
+    } finally {
+      if (--pending.count === 0) pendingAdmissions.delete(characterId);
+      connection.jobDeadline = undefined;
+      metrics?.observe('characterLookupMs', performance.now() - started);
+    }
+  }
+
   let scheduler: NodeJS.Timeout | undefined;
   return {
     start() { scheduler ??= setInterval(() => { void revalidate(); }, Math.min(250, recheckMs)); },
@@ -234,25 +411,39 @@ export function createGameplayAuth(options: GameplayAuthOptions, hooks: {
       connections.set(socket, { phase: 'CONNECTED', admissionDeadline, nextRenew: 0 });
     },
     remove,
-    stop() { clearInterval(scheduler); },
+    stop() {
+      stopping = true;
+      clearInterval(scheduler);
+      for (const entity of characters.values()) destroy(entity);
+    },
     expire() {
       const now = performance.now();
       const wall = Date.now();
       for (const [socket, connection] of connections) enforce(socket, connection, now, wall);
+      expireRetention();
     },
     alive(socket: WebSocket) {
       const connection = connections.get(socket);
       return !!connection && enforce(socket, connection, performance.now(), Date.now());
     },
     inWorld(socket: WebSocket) { return connections.get(socket)?.phase === 'IN_WORLD'; },
-    claim(socket: WebSocket) {
-      const connection = connections.get(socket);
-      const context = connection?.context;
-      if (!connection || connection.phase !== 'AUTHENTICATED' || !context) return 'AUTH_REQUIRED';
-      if (owners.has(context.accountId)) return 'CONTROLLER_EXISTS';
-      owners.set(context.accountId, socket);
-      connection.phase = 'INITIAL_SYNC';
+    canSave(playerId: string) {
+      const entity = players.get(playerId);
+      return !!entity && (!retaining.has(entity) || retentionNow() < retentionDeadline(entity));
     },
+    damaged(attackerId: string, targetId: string) {
+      if (options.retention === false) return;
+      const at = retentionNow();
+      const attacker = players.get(attackerId);
+      const target = players.get(targetId);
+      if (attacker && (!retaining.has(attacker) || at < retentionDeadline(attacker))) attacker.lastDamageAt = at;
+      if (target) {
+        const retained = retaining.has(target);
+        if (!retained || at < retentionDeadline(target)) target.lastDamageAt = at;
+        if (metrics && retained) metrics.counts.retainedDamageContacts++;
+      }
+    },
+    claim,
     sentSnapshot(socket: WebSocket, tick: number) {
       const connection = connections.get(socket);
       if (connection?.phase !== 'INITIAL_SYNC' || connection.sync) return;
@@ -269,6 +460,13 @@ export function createGameplayAuth(options: GameplayAuthOptions, hooks: {
           hooks.error(socket, 'INVALID_SYNC');
           return false;
         }
+        const controller = connection.controller!;
+        controller.activeSince = retentionNow();
+        retaining.delete(controller.entity);
+        if (controller.resumed) {
+          if (metrics) metrics.counts.resumeCompleted++;
+          metrics?.observe('resumeSyncMs', performance.now() - controller.reservedAt);
+        } else if (metrics) metrics.counts.freshAdmissions++;
         connection.sync = undefined;
         connection.phase = 'IN_WORLD';
         return true;
@@ -284,7 +482,17 @@ export function createGameplayAuth(options: GameplayAuthOptions, hooks: {
       }
     },
     resources() {
-      return { authConnections: connections.size, authControllers: owners.size, authJobs: jobs };
+      let controllers = 0;
+      let activeControllers = 0;
+      let rebinding = 0;
+      for (const entity of characters.values()) {
+        if (entity.controller) controllers++;
+        if (entity.controller?.activeSince !== undefined) activeControllers++;
+      }
+      for (const entity of retaining) if (entity.controller) rebinding++;
+      return { authConnections: connections.size, authControllers: controllers, activeControllers,
+        characterControllers: controllers, authJobs: jobs,
+        retainedEntities: retaining.size - rebinding, rebindingEntities: rebinding, characterEntities: characters.size };
     },
   };
 }

@@ -58,4 +58,11 @@ Theo dõi trạng thái kỹ thuật của ma trận 60 giây × 3, soak 64 clie
 
 ## Phase 3 | Xác thực và cơ sở dữ liệu
 
-Phase 3.0 rà soát Chương 1–2 của báo cáo WQL. Phase 3.1 triển khai PostgreSQL và versioned migration cho bảy bảng. Phase 3.2 triển khai Account & Authentication qua HTTP. Phase 3.3 triển khai admission WebSocket xác thực, đồng bộ ban đầu, renewal, thu hồi runtime và kết nối lại với Player tạm. Phase 3.4 dành cho Character Management theo account đã xác thực, gồm kiểm quyền đọc/tạo/chọn và chính sách chỉ số khởi tạo. Persistent resume, ghi có version vào runtime và disconnect grace tiếp tục theo các pha đã bàn giao. [Phase 3.3](design/AUTHENTICATED_WEBSOCKET.md) · [Tài liệu bàn giao](PHASE_3_HANDOFF.md)
+Phase 3.0 rà soát Chương 1–2 của báo cáo WQL. Phase 3.1 triển khai PostgreSQL và versioned migration cho bảy bảng. Phase 3.2 triển khai Account & Authentication qua HTTP. Phase 3.3 triển khai admission WebSocket xác thực, đồng bộ ban đầu, renewal và thu hồi runtime. Phase 3.4 bổ sung đọc, tạo, chọn nhân vật thuộc account và bắt buộc Character ID khi JOIN. [Thiết kế Phase 3.4](design/CHARACTER_MANAGEMENT.md)
+
+- **3.5A · Load & Save Foundation** nạp X/Y, autosave theo version và chờ write cũ giải quyết trước khi cấp quyền ghi mới. [Thiết kế](design/CHARACTER_PERSISTENCE.md)
+- **3.5B · Disconnect Grace & Entity Resume** triển khai giữ entity theo profile phát triển, combat tiếp diễn và cấp controller mới sau JOIN/ACK. Cần duyệt chính sách sản phẩm và giới hạn còn lại của BR58. [Vòng đời](design/CHARACTER_RESUME.md)
+- **3.5C · Final Save, Shutdown & Recovery** chốt chụp state cuối, xử lý deadline khi shutdown và phục hồi sau lỗi.
+- **3.5D · Persistence Stress Test & Acceptance** chạy stress cho cả vòng đời persistence, disconnect, resume và recovery.
+
+Phase 3.6 dành cho UI tài khoản và nhân vật. [Tài liệu bàn giao](PHASE_3_HANDOFF.md)

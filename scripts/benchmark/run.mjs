@@ -120,7 +120,7 @@ export async function runBenchmark(config, signal, exercise) {
       latency: config.latency, uplink: config.uplink, downlink: config.downlink,
       jitter: config.jitter, spike: config.spike, random: slot.networkRandom, cohort: slot.cohort,
       format: config.format, compression: config.compression, trace: slot === slots.at(-1) ? trace : undefined,
-      auth: slot.credential && { origin: config.auth.origin, token: slot.credential.token },
+      auth: slot.credential && { origin: config.auth.origin, token: slot.credential.token, characterId: slot.credential.characterId },
     });
     clients.add(client);
     client.closed.then(() => clients.delete(client));
@@ -136,7 +136,8 @@ export async function runBenchmark(config, signal, exercise) {
         await connect(slot);
         return;
       } catch (error) {
-        if (!['SERVER_FULL', 'UPGRADE_BUSY', 'AUTH_BUSY', 'CONTROLLER_EXISTS'].includes(error.code) || backoffMs === null) throw error;
+        if (!['SERVER_FULL', 'UPGRADE_BUSY', 'AUTH_BUSY', 'CONTROLLER_EXISTS', 'DB_BUSY', 'CHARACTER_SAVE_PENDING',
+          'CHARACTER_RETENTION_EXPIRED'].includes(error.code) || backoffMs === null) throw error;
         if (stats.active) stats.capacityRetries++;
         await delay(backoffMs);
       }
@@ -168,8 +169,9 @@ export async function runBenchmark(config, signal, exercise) {
     }
     if (config.auth?.gameplay) {
       const credentials = await worker.request('fixture', { count: slots.length });
-      for (let offset = 0; offset < slots.length; offset += 4) {
-        const group = slots.slice(offset, offset + 4);
+      const batch = credentials[0]?.characterId ? 2 : 4;
+      for (let offset = 0; offset < slots.length; offset += batch) {
+        const group = slots.slice(offset, offset + batch);
         group.forEach((slot, index) => { slot.credential = credentials[offset + index]; });
         await Promise.all(group.map(connect));
       }
@@ -265,6 +267,9 @@ export async function runBenchmark(config, signal, exercise) {
             const began = performance.now();
             await reconnect(slot);
             if (slot.client !== client) {
+              if (config.auth?.retention && (slot.client.id !== client.id || slot.client.admission !== 'resumed')) {
+                throw Error('Slow receiver did not resume its retained entity');
+              }
               slowTransitions.rejoined++;
               if (stats.active) reconnectMs.add(performance.now() - began);
               watch(slot.client);
@@ -319,9 +324,15 @@ export async function runBenchmark(config, signal, exercise) {
     const cleanupOk = workerExit?.code === 0 && afterShutdown.activeTimers === 0 &&
       ['activeConnections', 'sessionCount', 'players', 'projectiles', 'pendingActions', 'bufferedActions', 'queuedEvents',
       ...(!config.serverRoot ? ['pendingHandshakes', 'closingSockets'] : [])]
-      .every((key) => afterDisconnect[key] === 0 && afterShutdown[key] === 0) &&
-      (!config.auth?.gameplay || (['authConnections', 'authControllers', 'authJobs'].every(key => afterShutdown[key] === 0) &&
-        ['admitted', 'connections', 'waiting'].every(key => afterShutdown.database?.[key] === 0)));
+      .every((key) => afterShutdown[key] === 0 &&
+        (config.auth?.retention && ['players', 'projectiles'].includes(key) ?
+          afterDisconnect.players === afterDisconnect.retainedEntities : afterDisconnect[key] === 0)) &&
+      (!config.auth?.gameplay || (['authConnections', 'authControllers', 'authJobs',
+        ...(!config.serverRoot ? ['characterControllers', 'characterEntities', 'retainedEntities', 'rebindingEntities'] : [])]
+        .every(key => afterShutdown[key] === 0) &&
+        ['admitted', 'connections', 'waiting'].every(key => afterShutdown.database?.[key] === 0))) &&
+      (!config.auth?.autosave || ['persistenceOwners', 'persistenceQueue', 'persistenceActive', 'persistenceFinalizing']
+        .every(key => afterShutdown[key] === 0));
     return {
       timestamp, config: { ...config, slowCount, churnCount }, environment: config.environment ?? environment(),
       serverConfig: { tickHz: SIMULATION_HZ, snapshotHz: SNAPSHOT_HZ, maxPlayers: MAX_PLAYERS,

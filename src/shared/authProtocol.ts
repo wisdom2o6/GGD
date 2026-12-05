@@ -1,8 +1,9 @@
 import { PROTOCOL_VERSION } from './protocol.ts';
+import { isCharacterId } from './characters.ts';
 
 export const AUTH_PATH = '/play';
-export const AUTH_LEGACY_PROTOCOL = 'ggd-auth-v1-legacy';
-export const AUTH_COMPACT_PROTOCOL = 'ggd-auth-v1-compact-1';
+export const AUTH_LEGACY_PROTOCOL = 'ggd-auth-character-v1-legacy';
+export const AUTH_COMPACT_PROTOCOL = 'ggd-auth-character-v1-compact-1';
 export const MAX_AUTH_MESSAGE_BYTES = 2304;
 export const AUTH_TERMINAL_CLOSE = 4401;
 
@@ -10,6 +11,14 @@ export type AuthClientMessage = { version: typeof PROTOCOL_VERSION } & (
   | { type: 'auth' | 'auth_renew'; accessToken: string }
   | { type: 'sync_ack'; syncId: string; tick: number }
 );
+export type CharacterJoin = { version: typeof PROTOCOL_VERSION; type: 'join'; characterId: string };
+
+export function parseCharacterJoin(data: Record<string, unknown>): CharacterJoin | undefined {
+  const { version, type, characterId } = data;
+  if (type === 'join' && version === PROTOCOL_VERSION && Object.keys(data).length === 3 && isCharacterId(characterId)) {
+    return { version, type, characterId: characterId.toLowerCase() };
+  }
+}
 export type AuthServerMessage = { version: typeof PROTOCOL_VERSION } & (
   | { type: 'auth_result' | 'auth_renew_result'; expiresInMs: number }
   | { type: 'initial_sync'; syncId: string; tick: number }

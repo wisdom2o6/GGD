@@ -8,7 +8,7 @@ import {
 } from '../shared/protocol.ts';
 import { COMPACT_SUBPROTOCOL, packSnapshot } from '../shared/snapshotCodec.ts';
 import {
-  AUTH_COMPACT_PROTOCOL, AUTH_LEGACY_PROTOCOL, AUTH_PATH, MAX_AUTH_MESSAGE_BYTES, parseAuthClient,
+  AUTH_COMPACT_PROTOCOL, AUTH_LEGACY_PROTOCOL, AUTH_PATH, MAX_AUTH_MESSAGE_BYTES, parseAuthClient, parseCharacterJoin,
   type AuthServerMessage,
 } from '../shared/authProtocol.ts';
 import { GameWorld } from './GameWorld.ts';
@@ -16,6 +16,7 @@ import { createGameplayAuth, type GameplayAuthOptions } from './auth/gameplay.ts
 import { isLoopback } from './auth/config.ts';
 import type { ServerMetrics } from './metrics/ServerMetrics.ts';
 import type { LatencyTrace } from './metrics/LatencyTrace.ts';
+import { createPositionPersistence, type CharacterLoad, type PersistenceOptions } from './characters/persistence.ts';
 
 interface ClientSession {
   playerId?: string;
@@ -41,6 +42,7 @@ interface ServerOptions {
   trace?: LatencyTrace;
   httpListener?: RequestListener;
   authenticated?: GameplayAuthOptions;
+  persistence?: PersistenceOptions;
 }
 
 const MESSAGES_PER_SECOND = 60;
@@ -68,6 +70,7 @@ export async function startGameServer({
   trace,
   httpListener,
   authenticated,
+  persistence,
 }: ServerOptions = {}) {
   if (!Number.isSafeInteger(tickRate) || !Number.isSafeInteger(snapshotRate) ||
     snapshotRate < 1 || tickRate < snapshotRate || tickRate > 1000) {
@@ -78,12 +81,21 @@ export async function startGameServer({
   }
   if (authenticated && !isLoopback(host)) throw new Error('Authenticated WebSocket requires a loopback backend');
 
-  const world = new GameWorld(combatMode, metrics, trace);
+  let auth: ReturnType<typeof createGameplayAuth> | undefined;
+  const world = new GameWorld(combatMode, metrics, trace, authenticated
+    ? (attacker, target) => auth?.damaged(attacker, target) : undefined);
+  const saves = authenticated && persistence && createPositionPersistence(persistence, id => world.position(id), metrics);
   const sessions = new Map<WebSocket, ClientSession>();
   let pendingHandshakes = 0;
   const closeObserved = new WeakMap<WebSocket, number>();
-  const auth = authenticated && createGameplayAuth(authenticated, {
-    reply, error: rejectMessage, close: closeSocket,
+  auth = authenticated && createGameplayAuth(authenticated, {
+    reply, error: rejectMessage, close: closeSocket, join: joinWorld,
+    neutralize: id => world.revokeController(id),
+    despawn: id => {
+      saves?.remove(id);
+      world.despawn(id);
+    },
+    blocksLoad: (id, accountId) => saves?.blocksLoad(id, accountId) ?? false,
   }, metrics);
   const http = httpListener && createServer({
     maxHeaderSize: 8192, headersTimeout: 10_000, requestTimeout: 10_000, connectionsCheckingInterval: 1000,
@@ -135,6 +147,7 @@ export async function startGameServer({
   if (http) http.on('error', () => log('HTTP listener error'));
   server.on('error', (error) => log(`WebSocket server error: ${error.message}`));
   auth?.start();
+  saves?.start();
 
   function observeClosing(socket: WebSocket) {
     if (metrics && !closeObserved.has(socket)) closeObserved.set(socket, performance.now());
@@ -148,8 +161,8 @@ export async function startGameServer({
     sessions.delete(socket);
     auth?.remove(socket);
     clearTimeout(session.joinTimeout);
-    if (session.playerId) world.despawn(session.playerId);
-    else pendingHandshakes--;
+    if (!session.playerId) pendingHandshakes--;
+    else if (!auth) world.despawn(session.playerId);
     if (metrics) {
       metrics.counts.slotsReleased++;
       const finished = performance.now();
@@ -219,6 +232,42 @@ export async function startGameServer({
     reply(socket, { version: PROTOCOL_VERSION, type: 'error', code });
   }
 
+  function joinWorld(socket: WebSocket, playerId: string, character?: CharacterLoad) {
+    const session = sessions.get(socket);
+    if (!session || socket.readyState !== WebSocket.OPEN) return;
+    const resumed = !!auth && !character;
+    if (!(resumed ? world.position(playerId) : world.spawn(playerId, character?.position))) {
+      rejectMessage(socket, 'SERVER_FULL');
+      closeSocket(socket, 1013, 'World is full');
+      return;
+    }
+    session.playerId = playerId;
+    pendingHandshakes--;
+    if (resumed) world.resetControllerSequence(playerId);
+    if (character) {
+      if (saves && !saves.attach(playerId, character, world.spawnSlot(playerId)!, world.position(playerId)!,
+          () => !!auth?.canSave(playerId))) {
+        rejectMessage(socket, 'CHARACTER_SAVE_PENDING');
+        closeSocket(socket, 1013, 'Previous save pending');
+        return;
+      }
+      if (!character.position) {
+        if (metrics) metrics.counts.positionFallbacks++;
+        log('Invalid saved arena position; used slot spawn');
+      }
+    }
+    if (metrics) metrics.counts.connectionsJoined++;
+    session.joinedTick = world.currentTick;
+    metrics?.observe('joinAdmissionMs', performance.now() - session.connectedAt);
+    if (!auth) clearTimeout(session.joinTimeout);
+    reply(socket, {
+      version: PROTOCOL_VERSION, type: 'welcome', playerId, world: WORLD_SIZE, tickRate, snapshotRate, combatMode,
+      movementAbilities: true, meleeCombat: true, meleeParry: true, projectileCombat: true,
+      admission: auth ? (resumed ? 'resumed' : 'fresh') : undefined,
+    });
+    log(`Player joined: ${playerId}`);
+  }
+
   function handleMessage(socket: WebSocket, session: ClientSession, data: RawData, binary: boolean) {
     const bytes = (metrics || (auth && binary)) ?
       (Array.isArray(data) ? data.reduce((total, chunk) => total + chunk.byteLength, 0) : data.byteLength) : 0;
@@ -252,6 +301,7 @@ export async function startGameServer({
       if (control) {
         if (auth.handle(socket, control)) {
           clearTimeout(session.joinTimeout);
+          if (session.playerId) saves?.activate(session.playerId);
           metrics?.observe('authSyncMs', performance.now() - session.connectedAt);
         }
         return;
@@ -262,6 +312,12 @@ export async function startGameServer({
       }
       if (control === null) {
         rejectMessage(socket, 'INVALID_AUTH_MESSAGE');
+        return;
+      }
+      if (object?.type === 'join' && object.version === PROTOCOL_VERSION) {
+        const join = parseCharacterJoin(object);
+        if (join) void auth.claim(socket, join.characterId);
+        else rejectMessage(socket, object.characterId === undefined ? 'CHARACTER_REQUIRED' : 'INVALID_CHARACTER_JOIN');
         return;
       }
     }
@@ -281,29 +337,7 @@ export async function startGameServer({
         closeSocket(socket, 1008, 'PvP client required');
         return;
       }
-      const denied = auth?.claim(socket);
-      if (denied) {
-        rejectMessage(socket, denied);
-        if (denied === 'CONTROLLER_EXISTS') closeSocket(socket, 1013, 'Controller already active');
-        return;
-      }
-      const playerId = randomUUID();
-      if (!world.spawn(playerId)) {
-        rejectMessage(socket, 'SERVER_FULL');
-        closeSocket(socket, 1013, 'World is full');
-        return;
-      }
-      session.playerId = playerId;
-      pendingHandshakes--;
-      if (metrics) metrics.counts.connectionsJoined++;
-      session.joinedTick = world.currentTick;
-      if (metrics) metrics.observe('joinAdmissionMs', performance.now() - session.connectedAt);
-      if (!auth) clearTimeout(session.joinTimeout);
-      reply(socket, {
-        version: PROTOCOL_VERSION, type: 'welcome', playerId, world: WORLD_SIZE, tickRate, snapshotRate, combatMode,
-        movementAbilities: true, meleeCombat: true, meleeParry: true, projectileCombat: true,
-      });
-      log(`Player joined: ${playerId}`);
+      joinWorld(socket, randomUUID());
       return;
     }
     if (!session.playerId) {
@@ -311,6 +345,7 @@ export async function startGameServer({
       return;
     }
     if (auth && !auth.inWorld(socket)) {
+      if (metrics && message.type === 'input') metrics.counts.preSyncInputsBlocked++;
       rejectMessage(socket, 'SYNC_REQUIRED');
       return;
     }
@@ -412,6 +447,7 @@ export async function startGameServer({
         metrics.observe('schedulingDelayMs', accumulatedMs - stepMs + (elapsed - admitted) + (stepStarted - now));
       }
       world.step(stepMs / 1000, now);
+      saves?.observe();
       if (metrics) metrics.observe('simulationMs', performance.now() - stepStarted);
       steps++;
       accumulatedMs -= stepMs;
@@ -558,6 +594,7 @@ export async function startGameServer({
       pendingHandshakes, closingSockets: server.clients.size - sessions.size,
       tick: world.currentTick, sendQueueBytes, maxSocketQueueBytes,
       ...auth?.resources(),
+      ...saves?.resources(),
     };
   }
 
@@ -567,7 +604,7 @@ export async function startGameServer({
     readResources,
     revokeAuthSession: (sessionId: string) => auth?.revoke(sessionId),
     close() {
-      closing ??= Promise.all([new Promise<void>((resolve, reject) => {
+      closing ??= Promise.all([saves?.close(), new Promise<void>((resolve, reject) => {
         clearInterval(simulation);
         clearInterval(heartbeat);
         auth?.stop();

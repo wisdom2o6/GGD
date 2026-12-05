@@ -121,6 +121,18 @@
 
 Đã nối JWT và phiên PostgreSQL vào admission WebSocket, có ACK snapshot, renewal in-band, callback logout sau commit và lease kiểm phiên theo batch. Gameplay xác thực bind một controller tạm mỗi account. Reconnect xác thực lại và nhận Player mới cùng snapshot hiện tại. Kiểm thử PostgreSQL đạt 24/24, Chrome HTTPS/WSS đạt và soak 64 client trong 300 giây hoàn tất với 505 lần renewal. [Thiết kế, chính sách và ranh giới Phase 3.4](design/AUTHENTICATED_WEBSOCKET.md) · [Bằng chứng kiểm thử](benchmarks/AUTHENTICATED_WEBSOCKET.md)
 
+## Phase 3.4
+
+Đã kiểm tra PostgreSQL 18.6 local, sáu migration và 51 cột nghiệp vụ. Character API truy vấn theo account, tạo nguyên tử nhân vật cùng stats và kiểm quota đồng thời. WebSocket yêu cầu Character ID, kiểm owner trước spawn và giữ binding qua renewal. Chrome headless đã thử tạo, chọn, chiến đấu, renew, logout, restart, JOIN lại và mở offline. Profile tạo nhân vật vẫn cần bật tường minh cho dev. [Thiết kế](design/CHARACTER_MANAGEMENT.md) · [Bằng chứng](benchmarks/CHARACTER_MANAGEMENT.md)
+
+## Phase 3.5A
+
+JOIN xác thực nạp X/Y hợp lệ trước snapshot đầu. Scheduler gom tọa độ dirty, giới hạn hai job và lưu qua CAS `characters.version`. Xung đột hoặc commit không rõ kết quả khóa ghi cho thế hệ hiện tại. Reconnect trong khi lượt ghi cũ còn chạy được thử lại sau khi finalization hoàn tất. [Thiết kế](design/CHARACTER_PERSISTENCE.md) · [Kiểm thử và hiệu năng](benchmarks/CHARACTER_PERSISTENCE.md)
+
+## Phase 3.5B
+
+Tách transport, controller, world entity và persistence owner. Entity mất controller tiếp tục nhận và gây sát thương theo luật combat hiện tại. JOIN cùng account xác minh lại quyền và reserve thế hệ controller mới, giữ UUID và state nếu còn hạn. Benchmark và kiểm thử dùng cả đường resume và fresh load sau expiry/restart. [Thiết kế](design/CHARACTER_RESUME.md) · [Bằng chứng](benchmarks/CHARACTER_RESUME.md)
+
 ## Giới hạn
 
 Thế giới online nằm trong RAM, giới hạn 64 phiên và cho phép người chơi đi xuyên qua nhau. Dummy, phi kiếm, HP, hiệu ứng xác nhận và người chơi từ xa hiển thị trễ khoảng 100 ms ở cấu hình mặc định. Kiếm tồn tại giữa hai snapshot có thể chỉ hiện vòng impact và số sát thương. Hai đòn PvP cùng tick chịu quy tắc ưu tiên xoay. Lượt tiếp xúc tại nơi đông người, stagger Parry và khả năng né phi kiếm cần kiểm thử cân bằng dưới độ trễ thật. Baseline hiện đo loopback và delay JSON mô phỏng. Máy chủ chưa dùng prediction, rollback hoặc kiểm thử tải production.

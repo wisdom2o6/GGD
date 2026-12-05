@@ -5,6 +5,8 @@ export class AuthTemporarilyUnavailable extends Error {}
 
 export class AuthClient {
   private access?: { value: string; deadline: number };
+  private accountId?: string;
+  private identityListeners = new Set<() => void>();
   private refreshing?: Promise<string>;
   private changing = false;
   private generation = 0;
@@ -16,6 +18,12 @@ export class AuthClient {
     return this.refresh();
   }
 
+  async getTokenContext() {
+    await this.getToken();
+    if (this.changing || !this.access) throw new LoginRequired();
+    return { token: this.access.value, generation: this.generation };
+  }
+
   refresh() {
     if (this.changing) return Promise.reject(new LoginRequired());
     const generation = this.generation;
@@ -23,7 +31,7 @@ export class AuthClient {
       try {
         return await this.receiveAccess(await this.request('refresh'), generation);
       } catch (error) {
-        if (!(error instanceof AuthTemporarilyUnavailable)) this.access = undefined;
+        if (!(error instanceof AuthTemporarilyUnavailable)) this.clearAccess();
         throw error;
       }
     }).finally(() => { this.refreshing = undefined; });
@@ -36,7 +44,7 @@ export class AuthClient {
     try {
       await this.refreshing?.catch(() => {});
       return await this.withCookieLock(async () => {
-        this.access = undefined;
+        this.clearAccess();
         return this.receiveAccess(await this.request('login', JSON.stringify({ identifier, password })));
       });
     } finally {
@@ -53,7 +61,7 @@ export class AuthClient {
         const token = this.access && this.access.deadline - performance.now() > 2000
           ? this.access.value : await this.receiveAccess(await this.request('refresh'));
         await this.request('logout', undefined, token);
-        this.access = undefined;
+        this.clearAccess();
       });
     } finally {
       this.changing = false;
@@ -63,6 +71,21 @@ export class AuthClient {
   clearAccess() {
     this.generation++;
     this.access = undefined;
+    this.setAccount(undefined);
+  }
+
+  onIdentityChange(listener: () => void) {
+    this.identityListeners.add(listener);
+    return () => { this.identityListeners.delete(listener); };
+  }
+
+  get identityGeneration() { return this.generation; }
+
+  private setAccount(accountId: string | undefined) {
+    if (this.accountId === accountId) return;
+    this.accountId = accountId;
+    this.generation++;
+    for (const listener of this.identityListeners) listener();
   }
 
   private async withCookieLock<T>(operation: () => Promise<T>) {
@@ -98,7 +121,14 @@ export class AuthClient {
     const body = await response.json().catch(() => null) as { accessToken?: unknown; expiresIn?: unknown } | null;
     if (generation !== this.generation || !body || !isAccessToken(body.accessToken) || typeof body.expiresIn !== 'number' ||
         !Number.isSafeInteger(body.expiresIn) || body.expiresIn <= 0 || body.expiresIn > 900) throw new LoginRequired();
+    let accountId: unknown;
+    try {
+      // Used only to clear browser selection when a refreshed cookie belongs to a different account.
+      accountId = JSON.parse(atob(body.accessToken.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).sub;
+    } catch { throw new LoginRequired(); }
+    if (typeof accountId !== 'string') throw new LoginRequired();
     this.access = { value: body.accessToken, deadline: performance.now() + body.expiresIn * 1000 };
+    this.setAccount(accountId);
     return body.accessToken;
   }
 }

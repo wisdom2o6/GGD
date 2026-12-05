@@ -1,6 +1,7 @@
 import { defineConfig, loadEnv } from 'vite';
 import { DEFAULT_SERVER_PORT } from './src/shared/config.ts';
 import { AUTH_PATH } from './src/shared/authProtocol.ts';
+import { CHARACTER_PATH } from './src/shared/characters.ts';
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, '.', 'WQL_SERVER_');
@@ -9,6 +10,7 @@ export default defineConfig(({ mode }) => {
   return {
     server: { proxy: {
       '/api/auth': { target: `http://${host}:${port}` },
+      [CHARACTER_PATH]: { target: `http://${host}:${port}` },
       [AUTH_PATH]: { target: `http://${host}:${port}`, ws: true },
     } },
   };

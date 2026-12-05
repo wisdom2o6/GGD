@@ -44,6 +44,7 @@ interface WorldPlayer {
   lastProcessedSeq: number;
   resetRemaining: number;
   tracedCombat?: { origin: ActionOrigin; resolved: boolean };
+  neutral?: boolean;
 }
 
 function playerSpawn(slot: number): Vec2 {
@@ -67,11 +68,14 @@ export class GameWorld {
   private readonly metrics?: ServerMetrics;
   private readonly trace?: LatencyTrace;
   readonly combatMode: CombatMode;
+  private readonly onDamage?: (attackerId: string, targetId: string) => void;
 
-  constructor(combatMode: CombatMode = 'PVE', metrics?: ServerMetrics, trace?: LatencyTrace) {
+  constructor(combatMode: CombatMode = 'PVE', metrics?: ServerMetrics, trace?: LatencyTrace,
+    onDamage?: (attackerId: string, targetId: string) => void) {
     this.combatMode = combatMode;
     this.metrics = metrics;
     this.trace = trace;
+    this.onDamage = onDamage;
   }
 
   get currentTick() { return this.tick; }
@@ -89,14 +93,14 @@ export class GameWorld {
     };
   }
 
-  spawn(id: string): boolean {
+  spawn(id: string, position?: Readonly<Vec2>): boolean {
     if (this.players.has(id)) return false;
     const occupied = new Set([...this.players.values()].map(({ spawnSlot }) => spawnSlot));
     let slot = 0;
     while (occupied.has(slot)) slot++;
     if (slot >= MAX_PLAYERS) return false;
 
-    const { x, y } = playerSpawn(slot);
+    const { x, y } = position ?? playerSpawn(slot);
     this.players.set(id, {
       player: new Player(x, y),
       spawnSlot: slot,
@@ -108,6 +112,28 @@ export class GameWorld {
       resetRemaining: 0,
     });
     return true;
+  }
+
+  position(id: string): Readonly<Vec2> | undefined { return this.players.get(id)?.player.pos; }
+  spawnSlot(id: string): number | undefined { return this.players.get(id)?.spawnSlot; }
+
+  revokeController(id: string) {
+    const entry = this.players.get(id);
+    if (!entry) return;
+    this.clearTracedInputs(id, entry);
+    if (this.metrics) this.metrics.counts.actionsDropped += entry.actions.length + Number(!!entry.player.bufferedAction);
+    entry.input = undefined;
+    entry.actions.length = 0;
+    entry.bufferedAction = undefined;
+    entry.player.bufferedAction = null;
+    entry.player.bufferTimer = 0;
+    entry.neutral = true;
+  }
+
+  resetControllerSequence(id: string) {
+    const entry = this.players.get(id);
+    if (!entry) return;
+    entry.lastInputSeq = entry.lastActionId = entry.lastProcessedSeq = -1;
   }
 
   despawn(id: string) {
@@ -140,6 +166,7 @@ export class GameWorld {
       this.trace?.action('rejected', this.tick, id, { ...input.action, seq: input.seq });
     }
     if (entry.player.hp === 0) return;
+    entry.neutral = false;
     entry.input = input;
     entry.inputTime = now;
     if (action) {
@@ -177,11 +204,11 @@ export class GameWorld {
         }
         continue;
       }
-      if (!input) {
+      if (!input && !entry.neutral) {
         if (player.state === 'STAGGER') player.updateMovement(dt, ZERO_MOVE, player.pos, WORLD_SIZE);
         continue;
       }
-      const fresh = now - entry.inputTime <= INPUT_TIMEOUT_MS;
+      const fresh = input !== undefined && now - entry.inputTime <= INPUT_TIMEOUT_MS;
 
       while (entry.actions.length && isExpired(entry.actions[0], now)) {
         const expired = entry.actions.shift()!;
@@ -207,10 +234,12 @@ export class GameWorld {
       const previousState = player.state;
       const buffered = player.bufferedAction ? entry.bufferedAction : undefined;
       let executed = false;
-      player.updateMovement(dt, fresh ? input.move : ZERO_MOVE, {
+      const aim = input ? {
         x: input.aim.x * WORLD_SIZE.width,
         y: input.aim.y * WORLD_SIZE.height,
-      }, WORLD_SIZE, {
+      } : player.pos;
+      player.updateMovement(dt, fresh ? input.move : ZERO_MOVE, aim, WORLD_SIZE, {
+        keepFacing: !input,
         actionAim: entry.bufferedAction?.aim,
         onAction: trace && buffered ? (type) => {
           if (buffered.type !== type) return;
@@ -475,6 +504,7 @@ export class GameWorld {
 
   private recordEvent(event: Omit<CombatHit, 'id' | 'tick'> | Omit<ParrySuccess, 'id' | 'tick'> | Omit<ProjectileHit, 'id' | 'tick'>,
     projectileOrigin?: ActionOrigin) {
+    if (event.type !== 'PARRY_SUCCESS' && event.damage > 0) this.onDamage?.(event.attackerId, event.targetId);
     const counts = this.metrics?.counts;
     if (counts) {
       if (event.type === 'MELEE_HIT') counts.meleeHits++;

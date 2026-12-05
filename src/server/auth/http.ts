@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { STATUS_CODES } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { CHARACTER_PATH } from '../../shared/characters.ts';
+import { createCharacterService } from '../characters/service.ts';
 import { DatabaseError } from '../db/database.ts';
 import type { Database } from '../db/database.ts';
 import type { AuthConfig } from './config.ts';
@@ -79,23 +81,44 @@ export async function createAuthHttp(database: Database, config: AuthConfig, opt
   measurements?: AuthMeasurements;
   deadlineMs?: number;
   onLogout?: (sessionId: string) => void;
+  characterProfile?: boolean;
 } = {}) {
   const auth = await createAuthService(database, config, options.measurements);
+  const characters = createCharacterService(database, auth.authorization, options.characterProfile);
+  const creationLimits = new RateLimiter(4096);
   const ipLimits = new RateLimiter(4096);
   const loginLimits = new RateLimiter(4096);
   const refreshLimits = new RateLimiter(4096);
   let active = 0;
 
   async function dispatch(request: IncomingMessage, response: ServerResponse, path: string, signal: AbortSignal) {
-    const method = routes.get(path);
+    const characterRoute = path === CHARACTER_PATH || path.startsWith(CHARACTER_PATH + '/');
+    const method = path === CHARACTER_PATH && request.method === 'POST' ? 'POST' :
+      characterRoute ? 'GET' : routes.get(path);
     if (!method) throw new AuthError(404, 'NOT_FOUND');
     if (request.method !== method) {
-      response.setHeader('Allow', method);
+      response.setHeader('Allow', path === CHARACTER_PATH ? 'GET, POST' : method);
       throw new AuthError(405, 'METHOD_NOT_ALLOWED');
     }
     if (method === 'POST' && request.headers.origin !== config.origin) throw new AuthError(403, 'INVALID_ORIGIN');
     const ip = (request.socket.remoteAddress ?? 'unknown').replace(/^::ffff:(?=\d+\.)/i, '');
     const bearer = request.headers.authorization;
+    if (characterRoute) {
+      const body = method === 'POST' ? await readJson(request, signal) : await readBody(request, 0, signal);
+      const result = await characters.http(bearer, signal, async identity => {
+        if (method === 'POST') {
+          creationLimits.hit(identity.accountId, 8, minute);
+          return characters.create(identity, body, signal);
+        }
+        if (path === CHARACTER_PATH + '/classes') return characters.classes();
+        if (path === CHARACTER_PATH + '/realms') return characters.realms();
+        if (path === CHARACTER_PATH) return characters.list(identity.accountId);
+        return characters.details(identity.accountId, path.slice(CHARACTER_PATH.length + 1));
+      });
+      signal.throwIfAborted();
+      send(response, method === 'POST' ? 201 : 200, result);
+      return;
+    }
 
     switch (path) {
       case '/api/auth/register': {
@@ -156,7 +179,12 @@ export async function createAuthHttp(database: Database, config: AuthConfig, opt
     const path = (request.url ?? '').split('?', 1)[0];
     request.on('error', () => response.destroy());
     response.on('error', () => response.destroy());
-    if (path !== '/api/auth' && !path.startsWith('/api/auth/')) {
+    const characterRoute = path === CHARACTER_PATH || path.startsWith(CHARACTER_PATH + '/');
+    const route = characterRoute
+      ? (path === CHARACTER_PATH || path === CHARACTER_PATH + '/classes' || path === CHARACTER_PATH + '/realms'
+        ? path : CHARACTER_PATH + '/:id')
+      : routes.has(path) ? path : 'unknown';
+    if (!characterRoute && path !== '/api/auth' && !path.startsWith('/api/auth/')) {
       const body = STATUS_CODES[426]!;
       response.writeHead(426, { 'Content-Type': 'text/plain', 'Content-Length': body.length }).end(body);
       return;
@@ -176,14 +204,14 @@ export async function createAuthHttp(database: Database, config: AuthConfig, opt
       if (response.writableEnded || response.destroyed) return;
       if (!request.readableEnded) response.setHeader('Connection', 'close');
       if (error.retryAfter) response.setHeader('Retry-After', String(error.retryAfter));
-      if (error.status === 401 && path === '/api/auth/session') response.setHeader('WWW-Authenticate', 'Bearer');
+      if (error.status === 401 && (characterRoute || path === '/api/auth/session')) response.setHeader('WWW-Authenticate', 'Bearer');
       send(response, error.status, { error: error.code, requestId });
       if (error.status >= 500) options.log?.({ requestId, code });
     }
 
     if (active >= maxRequests) {
       fail(new AuthError(503, 'AUTH_HTTP_BUSY', 1));
-      options.measurements?.response?.(routes.has(path) ? path : 'unknown', 503, performance.now() - start, code);
+      options.measurements?.response?.(route, 503, performance.now() - start, code);
       return;
     }
     active++;
@@ -204,7 +232,7 @@ export async function createAuthHttp(database: Database, config: AuthConfig, opt
       clearTimeout(timer);
       response.off('close', abortOnClose);
       active--;
-      options.measurements?.response?.(routes.has(path) ? path : 'unknown',
+      options.measurements?.response?.(route,
         response.writableEnded ? response.statusCode : 0, performance.now() - start, code);
     }
   }
@@ -215,5 +243,7 @@ export async function createAuthHttp(database: Database, config: AuthConfig, opt
     },
     hashUsage: auth.hashUsage,
     authorization: auth.authorization,
+    selectCharacter: characters.select,
+    verifyResume: characters.verifyResume,
   };
 }

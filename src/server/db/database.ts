@@ -45,10 +45,13 @@ export function createDatabase(config: DatabaseConfig, schema = 'public') {
   let admitted = 0;
   let shutdown: Promise<void> | undefined;
   let finishAdmissions: (() => void) | undefined;
+  const backgroundLimit = Math.max(1, config.max - 2);
+  const canStartBackground = () => !shutdown && admitted < backgroundLimit;
 
-  async function use<T>(operation: (client: PoolClient) => Promise<T>): Promise<T> {
+  async function use<T>(operation: (client: PoolClient) => Promise<T>, background = false): Promise<T> {
     if (shutdown) throw new DatabaseError('DB_CLOSED');
-    if (admitted >= config.max + config.queueMax) throw new DatabaseError('DB_BUSY');
+    const limit = background ? backgroundLimit : config.max + config.queueMax;
+    if (admitted >= limit) throw new DatabaseError('DB_BUSY');
     admitted++;
     try {
       return await operation(await pool.connect());
@@ -61,6 +64,7 @@ export function createDatabase(config: DatabaseConfig, schema = 'public') {
   }
 
   return {
+    canStartBackground,
     resources() {
       return { admitted, connections: pool.totalCount, idle: pool.idleCount, waiting: pool.waitingCount };
     },
@@ -77,7 +81,7 @@ export function createDatabase(config: DatabaseConfig, schema = 'public') {
         }
       });
     },
-    transaction<T>(operation: (client: SqlExecutor) => Promise<T>) {
+    transaction<T>(operation: (client: SqlExecutor) => Promise<T>, options?: { background?: boolean }) {
       return use(async client => {
         let discard = false;
         try {
@@ -97,7 +101,7 @@ export function createDatabase(config: DatabaseConfig, schema = 'public') {
         } finally {
           client.release(discard);
         }
-      });
+      }, options?.background);
     },
     close() {
       shutdown ??= new Promise<void>(resolve => {

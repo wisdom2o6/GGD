@@ -21,10 +21,12 @@ let makeFixtures;
 let makeTokens;
 let cutDatabaseLink;
 let revoke;
+let persistence;
+let saveFaultUntil = 0;
 if (authOption) {
-  const { schema, scenario, origin, gameplay } = JSON.parse(authOption);
+  const { schema, scenario, origin, gameplay, autosave, retention } = JSON.parse(authOption);
   const { readDatabaseConfig } = await import('../../src/server/db/config.ts');
-  const { createDatabase } = await import('../../src/server/db/database.ts');
+  const { createDatabase, DatabaseError } = await import('../../src/server/db/database.ts');
   const { createAuthHttp } = await import('../../src/server/auth/http.ts');
   const { readAuthConfig } = await import('../../src/server/auth/config.ts');
   const dbConfig = readDatabaseConfig(process.env, true);
@@ -69,13 +71,14 @@ if (authOption) {
     JWT_ISSUER: 'bench', JWT_AUDIENCE: 'bench-api', AUTH_ALLOWED_ORIGIN: origin, AUTH_COOKIE_SECURE: 'false',
   }, '127.0.0.1');
   auth = await createAuthHttp(database, authConfig, {
+    characterProfile: true,
     onLogout: id => revoke?.(id),
     measurements: {
       hash: ms => authSamples?.hash.add(ms),
       database: ms => authSamples?.database.add(ms),
       response(route, status, ms, code) {
         if (!authSamples) return;
-        const key = `${route.split('/').at(-1)} ${status}`;
+        const key = `${route.startsWith('/api/characters') ? route : route.split('/').at(-1)} ${status}`;
         authSamples.routes[key] ??= new Samples();
         authSamples.routes[key].add(ms);
         if (code) authSamples.errors[code] = (authSamples.errors[code] ?? 0) + 1;
@@ -83,16 +86,30 @@ if (authOption) {
     },
   });
   if (gameplay) {
-    authenticated = { origin, service: auth.authorization };
-    const { createAccountRepository, createAuthSessionRepository } = await import('../../src/server/db/repositories.ts');
+    authenticated = { origin, service: auth.authorization, selectCharacter: auth.selectCharacter,
+      verifyResume: auth.verifyResume, retention: retention ?? false };
+    const { createAccountRepository, createAuthSessionRepository, createCatalogRepository, createCharacterRepository }
+      = await import('../../src/server/db/repositories.ts');
+    const characters = createCharacterRepository(database);
+    if (autosave) {
+      persistence = { ...autosave, canWrite: database.canStartBackground, async write(input) {
+        if (performance.now() < saveFaultUntil) throw new DatabaseError('57P03');
+        return characters.savePosition(input);
+      } };
+    }
     const { createAccessTokens, createRefreshSecret } = await import('../../src/server/auth/tokens.ts');
     const { PasswordService } = await import('../../src/server/auth/password.ts');
     const signer = createAccessTokens(authConfig);
     const fixtures = [];
-    const initialTtlMs = ['simultaneous', 'soak', 'stagger', 'saturation'].includes(scenario) ? 60_000 : 180_000;
+    const initialTtlMs = ['simultaneous', 'soak', 'stagger', 'saturation', 'persist-soak', 'persist-stress', 'resume-mixed', 'resume-soak'].includes(scenario)
+      ? 60_000 : 180_000;
     makeFixtures = async count => {
       if (fixtures.length || !Number.isInteger(count) || count < 1 || count > 64) throw Error('Invalid fixture count');
       const passwordHash = await new PasswordService(authConfig).hash(' phase33 isolated benchmark ');
+      const catalogs = createCatalogRepository(database);
+      const sword = await catalogs.findClassByCode('SWORD_CULTIVATOR');
+      const realm = await catalogs.findRealmByCode('QI_REFINING');
+      const arena = await catalogs.findMapByCode('COMBAT_ARENA');
       await database.transaction(async client => {
         const accounts = createAccountRepository(client);
         const sessions = createAuthSessionRepository(client);
@@ -102,11 +119,19 @@ if (authOption) {
           const secret = createRefreshSecret();
           const expiresAt = new Date(Date.now() + 3_600_000);
           const session = await sessions.create({ accountId: account.id, refreshTokenHash: secret.digest, expiresAt });
-          fixtures.push({ accountId: account.id, sessionId: session.id, username, cookie: `ggd_refresh=${session.id}.${secret.secret}` });
+          const position = /^(persist|resume)-/.test(scenario) ? { x: 320 + (index % 8) * 640 / 7,
+            y: 252 + Math.floor(index / 8) * 28.8 } : { x: 0, y: 0 };
+          const { character } = await characters.create({
+            accountId: account.id, classId: sword.id, realmId: realm.id, mapId: arena.id, name: username.replace('_', '-'),
+            ...position, stats: { base_hp: 100, base_mp: 100, base_attack: 10, base_defense: 5, move_speed: 350 },
+          }, client);
+          fixtures.push({ accountId: account.id, sessionId: session.id, username, characterId: character.id,
+            cookie: `ggd_refresh=${session.id}.${secret.secret}` });
         }
       });
       return Promise.all(fixtures.map(async (item, index) => ({
         index, username: item.username, accountId: item.accountId, sessionId: item.sessionId, cookie: item.cookie,
+        characterId: serverRoot ? undefined : item.characterId,
         token: (await signer.issue(item.accountId, item.sessionId, new Date(Date.now() + initialTtlMs))).accessToken,
       })));
     };
@@ -118,7 +143,7 @@ if (authOption) {
 }
 const server = await startGameServer({
   port: 0, combatMode: mode, compression: compression === 'on', metrics: instrumentation === 'on' ? metrics : undefined, log: () => {},
-  trace, httpListener: auth?.listener, authenticated,
+  trace, httpListener: auth?.listener, authenticated, persistence,
 });
 revoke = server.revokeAuthSession;
 let timer;
@@ -188,6 +213,7 @@ process.on('message', async ({ id, request, sampleIntervalMs, count, indices }) 
     if (request === 'fixture' && makeFixtures) value = await makeFixtures(count);
     else if (request === 'tokens' && makeTokens) value = await makeTokens(indices);
     else if (request === 'cut-db' && cutDatabaseLink) cutDatabaseLink();
+    else if (request === 'save-fault' && persistence) saveFaultUntil = performance.now() + 3500;
     else if (request === 'hold-db' && authenticated && database) {
       const held = Array.from({ length: 12 }, () => database.query('SELECT pg_sleep(1.2)'));
       const peak = database.resources();

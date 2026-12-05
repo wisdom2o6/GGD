@@ -93,6 +93,7 @@ export type ServerMessage = Versioned & (
     type: 'welcome'; playerId: string; world: { width: number; height: number };
     tickRate: number; snapshotRate: number; movementAbilities?: true; meleeCombat?: true; meleeParry?: true; projectileCombat?: true;
     combatMode?: CombatMode;
+    admission?: 'fresh' | 'resumed';
   }
   | {
     type: 'snapshot'; tick: number; serverTime: number; players: PlayerSnapshot[]; dummy?: DummySnapshot;
@@ -262,16 +263,18 @@ export function parseServerObject(data: Record<string, unknown>): ServerMessage 
   if (!isCombatMode(combatMode)) return;
   switch (data.type) {
     case 'welcome': {
-      const { playerId, world, tickRate, snapshotRate, movementAbilities, meleeCombat, meleeParry, projectileCombat } = data;
+      const { playerId, world, tickRate, snapshotRate, movementAbilities, meleeCombat, meleeParry, projectileCombat, admission } = data;
       if (typeof playerId === 'string' && isObject(world) && isInRange(world.width, 1, Number.MAX_SAFE_INTEGER) &&
         isInRange(world.height, 1, Number.MAX_SAFE_INTEGER) && isCounter(tickRate) &&
         isCounter(snapshotRate) && snapshotRate > 0 && tickRate >= snapshotRate &&
         (movementAbilities === undefined || movementAbilities === true) && (meleeCombat === undefined || meleeCombat === true) &&
-        (meleeParry === undefined || meleeParry === true) && (projectileCombat === undefined || projectileCombat === true)) {
+        (meleeParry === undefined || meleeParry === true) && (projectileCombat === undefined || projectileCombat === true) &&
+        (admission === undefined || admission === 'fresh' || admission === 'resumed')) {
         return {
           version, type: 'welcome', playerId, world: { width: world.width, height: world.height },
           tickRate, snapshotRate, movementAbilities, meleeCombat, meleeParry, projectileCombat,
           ...(combatMode === undefined ? {} : { combatMode }),
+          ...(admission === undefined ? {} : { admission }),
         };
       }
       break;

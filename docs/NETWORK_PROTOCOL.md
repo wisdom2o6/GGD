@@ -1,6 +1,14 @@
 # Giao thức WebSocket v1
 
-Phase 3.3 bật cổng WebSocket xác thực ở `/play` khi `AUTH_ENABLED=true`. Upgrade yêu cầu Origin khớp và một trong `ggd-auth-v1-legacy`, `ggd-auth-v1-compact-1`. AUTH thành công mở JOIN. Server gửi `welcome`, full snapshot và `initial_sync`, rồi mở input khi nhận `sync_ack` đúng. Các frame điều khiển auth riêng đi ngoài snapshot legacy/compact v1. Listener Node giữ giới hạn tổng HTTP header 8 KiB và deadline đọc header/request 10 giây cho cổng dùng chung. Khi auth tắt, guest dùng đường admission Phase 2. [Schema control frame và tương thích](design/AUTHENTICATED_WEBSOCKET.md) · [Hợp đồng HTTP](design/AUTHENTICATION_API.md)
+Phase 3.5B dùng cùng `join { characterId }` sau AUTH. `welcome.admission` là `resumed` với cùng Runtime Player UUID hoặc `fresh` với UUID mới. Sau cả hai nhánh, server gửi snapshot đầy đủ và `initial_sync`, rồi mới mở input khi ACK khớp. `CONTROLLER_EXISTS` chặn reserve trùng. `CHARACTER_RETENTION_EXPIRED` và `CHARACTER_SAVE_PENDING` đóng 1013 để client dùng backoff. Khi fresh load đủ quyền sau expiry, server trả X/Y đã commit và UUID mới. Hai layout snapshot giữ nguyên. [Chính sách deadline](design/CHARACTER_RESUME.md)
+
+Phase 3.5A giữ các subprotocol và frame Phase 3.4. Nhân vật xác thực nạp X/Y đã lưu cho Player mới trước WELCOME và snapshot đầu. JOIN lại có thể nhận `CHARACTER_SAVE_PENDING` với close 1013 khi lượt ghi cũ còn giải quyết. Client thử lại theo backoff hiện có. Sau khi JOIN thành công, UUID runtime và sequence bắt đầu mới, còn tọa độ lấy từ PostgreSQL nếu hợp lệ. [Nạp và lưu vị trí](design/CHARACTER_PERSISTENCE.md)
+
+Khi `AUTH_ENABLED=true`, Phase 3.4 xác thực tại `/play`. Upgrade yêu cầu Origin khớp và `ggd-auth-character-v1-legacy` hoặc `ggd-auth-character-v1-compact-1`. Mã Phase 3.3 `ggd-auth-v1-legacy` và `ggd-auth-v1-compact-1` nhận HTTP 426 nếu client chỉ đề nghị phiên bản cũ. Server ưu tiên compact. Hai định dạng snapshot giữ nguyên layout. Listener Node giữ giới hạn tổng HTTP header 8 KiB và deadline đọc header/request 10 giây cho cổng dùng chung. Khi auth tắt, guest dùng đường admission Phase 2.
+
+Sau `auth_result`, gửi đúng ba trường `{"version":1,"type":"join","characterId":"123e4567-e89b-42d3-a456-426614174000"}`. Server kiểm owner, session, hệ phái, cảnh giới, stats và arena. Sau khi claim controller, server gửi `welcome`, full snapshot và `initial_sync`. Input chỉ được nhận sau `sync_ack` khớp tick và challenge. JOIN thiếu ID bị từ chối bằng `CHARACTER_REQUIRED`, sai schema bằng `INVALID_CHARACTER_JOIN`, đang tra cứu bằng `JOIN_PENDING`, và trùng controller bằng `CONTROLLER_EXISTS`. Nhân vật thiếu hoặc khác chủ trả `CHARACTER_NOT_FOUND`. Nhân vật không đủ điều kiện trả `CHARACTER_UNAVAILABLE`. Pool quá tải hoặc lỗi DB trả `DB_BUSY` hoặc `CHARACTER_DB_UNAVAILABLE` và đóng bằng 1013.
+
+`playerId` trong WELCOME, snapshots và sự kiện tiếp tục là UUID runtime. Renewal trên cùng account/session giữ binding và runtime UUID. Reconnect bắt đầu AUTH và JOIN lại với Character ID, rồi lấy UUID runtime mới. [Schema control frame Phase 3.3](design/AUTHENTICATED_WEBSOCKET.md) · [Lifecycle Phase 3.4](design/CHARACTER_MANAGEMENT.md)
 
 Phase 2.5F dùng giao thức v1 hiện hành. Browser đề nghị compact và legacy, server chọn compact khi được đề nghị, còn server Phase 2.5B chọn legacy. Các phép thử tương thích, admission, validation và replay theo socket có liên kết trong [báo cáo nghiệm thu](PHASE_2_ACCEPTANCE.md).
 
@@ -12,7 +20,8 @@ Mỗi WebSocket text message chứa một JSON object. Tin điều khiển và s
 
 | Type | Ví dụ | Hành vi |
 | --- | --- | --- |
-| `join` | `{"version":1,"type":"join"}` | Thêm người chơi vào đấu trường chung |
+| `join` | `{"version":1,"type":"join"}` | Vào đấu trường guest khi auth tắt |
+| `join` xác thực | `{"version":1,"type":"join","characterId":"123e4567-e89b-42d3-a456-426614174000"}` | Vào đấu trường bằng nhân vật thuộc tài khoản |
 | `input` | `{"version":1,"type":"input","seq":0,"move":{"x":1,"y":0},"aim":{"x":0.5,"y":0.5}}` | Gửi hướng di chuyển và điểm chuột đã chuẩn hóa theo đấu trường |
 | `ping` | `{"version":1,"type":"ping","nonce":23}` | Yêu cầu phản hồi `pong` để đối chiếu theo nonce |
 

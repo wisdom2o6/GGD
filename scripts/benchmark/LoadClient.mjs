@@ -89,7 +89,8 @@ export class LoadClient {
     this.inbound = new OrderedDelay(downlink, jitter, random, spike);
     this.outbound = new OrderedDelay(uplink, jitter, random, spike);
     const compact = format === 'compact';
-    const protocol = auth ? (compact ? AUTH_COMPACT_PROTOCOL : AUTH_LEGACY_PROTOCOL)
+    const protocol = auth ? (auth.characterId ? (compact ? AUTH_COMPACT_PROTOCOL : AUTH_LEGACY_PROTOCOL)
+      : (compact ? 'ggd-auth-v1-compact-1' : 'ggd-auth-v1-legacy'))
       : (compact ? [PVP_SUBPROTOCOL, COMPACT_SUBPROTOCOL] : PVP_SUBPROTOCOL);
     this.socket = new WebSocket(`ws://127.0.0.1:${port}${auth ? AUTH_PATH : ''}`, protocol, {
       handshakeTimeout: 5000, perMessageDeflate: compression === 'on', origin: auth?.origin,
@@ -137,7 +138,7 @@ export class LoadClient {
             if (control.type === 'auth_result') {
               measurements.authHandshake.add(performance.now() - authStarted);
               joinStarted = performance.now();
-              this.send({ version: PROTOCOL_VERSION, type: 'join' });
+              this.send({ version: PROTOCOL_VERSION, type: 'join', characterId: auth.characterId });
             } else if (control.type === 'initial_sync' && this.snapshot?.tick === control.tick) {
               measurements.authInitial.add(performance.now() - joinStarted);
               this.send({ version: PROTOCOL_VERSION, type: 'sync_ack', syncId: control.syncId, tick: control.tick });
@@ -160,6 +161,7 @@ export class LoadClient {
               return;
             }
             this.id = message.playerId;
+            this.admission = message.admission;
             if (auth) measurements.authJoin.add(performance.now() - joinStarted);
             else {
               joined = true;

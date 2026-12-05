@@ -11,7 +11,7 @@ import {
   type ParryPhase,
   SKILL_CONFIG,
 } from './combat.ts';
-import { ACTION_BUFFER_SECONDS, PLAYER_RADIUS } from './config.ts';
+import { ACTION_BUFFER_SECONDS, PLAYER_GROUND_MAX_SPEED, PLAYER_RADIUS } from './config.ts';
 import type { Dummy } from './Dummy.ts';
 import { type Vec2, checkArcHit, clamp, normalize } from './math.ts';
 import { Projectile } from './Projectile.ts';
@@ -65,7 +65,7 @@ export class Player {
   maxHp: number = 100;
 
   // Di chuyển
-  maxSpeed: number = 350;
+  maxSpeed: number = PLAYER_GROUND_MAX_SPEED;
   acceleration: number = 3000;
   friction: number = 2400;
 
@@ -449,7 +449,7 @@ export class Player {
 
   updateMovement(
     dt: number, moveInput: Vec2, aimPos: Vec2, arena: ArenaBounds,
-    combat?: { actionAim?: Vec2; onActive: () => void; spawnVolley?: (...shots: Projectile[]) => void;
+    combat?: { actionAim?: Vec2; keepFacing?: boolean; onActive: () => void; spawnVolley?: (...shots: Projectile[]) => void;
       onAction?: (action: OnlineAction) => void },
   ) {
     this.dashCooldownTimer = Math.max(0, this.dashCooldownTimer - dt);
@@ -482,7 +482,7 @@ export class Player {
     } else if (combat && isAttackPhase(this.state)) {
       this.updateAttack(dt, combat.onActive);
     } else {
-      this.updateFreeMovement(dt, moveInput, aimPos);
+      this.updateFreeMovement(dt, moveInput, aimPos, combat?.keepFacing);
     }
     this.integratePosition(dt, arena);
   }
@@ -634,8 +634,8 @@ export class Player {
     }
   }
 
-  private updateFreeMovement(dt: number, moveInput: Vec2, aimPos: Vec2) {
-    this.facingAngle = Math.atan2(aimPos.y - this.pos.y, aimPos.x - this.pos.x);
+  private updateFreeMovement(dt: number, moveInput: Vec2, aimPos: Vec2, keepFacing = false) {
+    if (!keepFacing) this.facingAngle = Math.atan2(aimPos.y - this.pos.y, aimPos.x - this.pos.x);
     const moveDir = normalize(moveInput);
     const currentMaxSpeed = this.z > 0 ? this.maxSpeed * JUMP_CONFIG.airSpeedMult : this.maxSpeed;
     const currentAccel = this.z > 0 ? this.acceleration * 0.75 : this.acceleration;

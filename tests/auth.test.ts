@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { SignJWT, UnsecuredJWT, type JWTPayload } from 'jose';
+import { AuthClient, LoginRequired } from '../src/client/network/AuthClient.ts';
+import { CharacterClient } from '../src/client/network/CharacterClient.ts';
 import { readAuthConfig } from '../src/server/auth/config.ts';
 import { PasswordService } from '../src/server/auth/password.ts';
 import { RateLimiter, loginFields, registrationFields } from '../src/server/auth/policy.ts';
@@ -110,4 +112,46 @@ test('access JWT validates signature, header, time, audience and required claim 
       sign({ ...payload, exp: 'soon' } as unknown as JWTPayload), sign({ ...payload, iat: epoch + 1 }),
     ]).then(all => all.map(value => `Bearer ${value}`)),
   ]) assert.equal(await tokens.verify(credential), null);
+});
+
+test('CharacterClient keeps selection through renewal and discards responses across account changes', async t => {
+  const issuer = createAccessTokens(config);
+  const firstAccount = randomUUID();
+  const secondAccount = randomUUID();
+  const sessions = new Map([[firstAccount, randomUUID()], [secondAccount, randomUUID()]]);
+  const expiresAt = new Date(Date.now() + 60_000);
+  let activeAccount = firstAccount;
+  let startRoster!: () => void;
+  let completeRoster!: (response: Response) => void;
+  const rosterStarted = new Promise<void>(resolve => { startRoster = resolve; });
+  const rosterResponse = new Promise<Response>(resolve => { completeRoster = resolve; });
+  t.mock.method(globalThis, 'fetch', async (url: unknown) => {
+    if (url === '/api/auth/login' || url === '/api/auth/refresh') {
+      return Response.json(await issuer.issue(activeAccount, sessions.get(activeAccount)!, expiresAt));
+    }
+    if (url === '/api/auth/logout') return new Response(null, { status: 204 });
+    assert.equal(url, '/api/characters');
+    startRoster();
+    return rosterResponse;
+  });
+
+  const auth = new AuthClient();
+  const characters = new CharacterClient(auth);
+  await auth.login('first', 'fixture');
+  const characterId = randomUUID();
+  characters.select(characterId);
+  await auth.refresh();
+  assert.equal(characters.selectedId, characterId);
+
+  const pending = characters.list();
+  await rosterStarted;
+  activeAccount = secondAccount;
+  await auth.refresh();
+  assert.equal(characters.selectedId, undefined);
+  completeRoster(Response.json([{ id: characterId }]));
+  await assert.rejects(pending, LoginRequired);
+
+  characters.select(randomUUID());
+  await auth.logout();
+  assert.equal(characters.selectedId, undefined);
 });

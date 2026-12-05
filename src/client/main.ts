@@ -4,6 +4,7 @@ import { Input } from './Input';
 import { Renderer } from './Renderer';
 import { NetworkClient } from './network/NetworkClient';
 import { AuthClient } from './network/AuthClient';
+import { CharacterClient } from './network/CharacterClient';
 import { AUTH_PATH } from '../shared/authProtocol';
 import { startOffline } from './offline';
 
@@ -30,12 +31,20 @@ if (offline) {
   status.hidden = false;
   controls.hidden = false;
   const auth = import.meta.env.VITE_WS_AUTH === 'true' ? new AuthClient() : undefined;
+  const characters = auth && new CharacterClient(auth);
   const sameOrigin = new URL(AUTH_PATH, window.location.href);
   sameOrigin.protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   const url = import.meta.env.VITE_WS_URL || (auth ? sameOrigin.href : `ws://127.0.0.1:${DEFAULT_SERVER_PORT}`);
   const network = new NetworkClient(url, (message) => {
     if (status.textContent !== message) status.textContent = message;
-  }, auth);
+  }, auth, characters);
+  if (import.meta.env.DEV && auth && characters && new URLSearchParams(location.search).has('characterDev')) {
+    // Explicit local harness for browser acceptance. The normal arena provides no account UI.
+    Object.defineProperty(window, 'ggdCharacterDev', { value: {
+      auth, characters,
+      frame: () => ({ playerId: network.playerId, admission: network.admission, ...network.getRenderFrame(performance.now()) }),
+    } });
+  }
   window.addEventListener('pagehide', (event) => {
     if (!event.persisted) network.stop();
   });

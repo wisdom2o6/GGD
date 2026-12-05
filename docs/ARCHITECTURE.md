@@ -1,8 +1,18 @@
 # Kiến trúc GGD
 
-## Biên xác thực WebSocket Phase 3.3
+## Controller và entity Phase 3.5B
 
-`GameServer.ts` gắn registry `src/server/auth/gameplay.ts` vào socket khi `AUTH_ENABLED=true`. AUTH và AUTH_RENEW dùng chung JWT validator và PostgreSQL pool với HTTP. JOIN chỉ spawn sau AUTH, claim một controller cho mỗi account và mở input sau ACK snapshot đầy đủ đầu tiên. Player giữ UUID runtime riêng. Hạn cục bộ được kiểm ở cổng input, trước tick và lúc fan-out. Batch kiểm phiên chạy ở timer riêng. Logout phát callback sau commit và tước quyền trước HTTP 204. [Vòng đời, giới hạn và sơ đồ](design/AUTHENTICATED_WEBSOCKET.md)
+Registry xác thực tách controller theo socket khỏi entity theo account, character và UUID runtime. Mất controller làm rỗng intent, còn entity tiếp tục mô phỏng và giữ persistence owner trong grace. JOIN có thể reserve controller mới trên cùng entity sau khi PostgreSQL xác nhận quyền. Slot connection và slot world được đếm độc lập. [Vòng đời và race](design/CHARACTER_RESUME.md)
+
+## Nạp và lưu vị trí Phase 3.5A
+
+`CharacterService` dùng khóa hàng để đợi giao dịch ghi trước, kiểm catalog và trả X/Y đã xác minh cho `GameWorld`. Scheduler persistence quan sát riêng hai tọa độ authoritative sau bước mô phỏng. Timer ngoài simulation gom thay đổi và dùng CAS PostgreSQL trong pool background. Callback chỉ cập nhật thế hệ save đã dispatch. Release despawn Player và giữ chỗ cho tối đa hai write đang hoàn tất. [Thiết kế persistence](design/CHARACTER_PERSISTENCE.md)
+
+## Nhân vật và xác thực WebSocket Phase 3.4
+
+`CharacterService` dùng chung repository và pool PostgreSQL với HTTP auth. API tra theo account đã xác thực. Tạo nhân vật dùng một giao dịch khóa theo account và ghi cả hai bản ghi. Cổng JOIN truy vấn quyền sở hữu và dữ liệu cần thiết trước khi sinh Player. Mỗi controller được lập chỉ mục theo account và nhân vật, gắn với một kết nối và UUID runtime. Input bắt đầu sau ACK snapshot đầu.
+
+AUTH và AUTH_RENEW dùng chung JWT validator. Hạn cục bộ được kiểm ở cổng input, trước tick và lúc fan-out. Batch kiểm phiên chạy ở timer riêng. Logout phát callback sau commit và tước quyền trước HTTP 204. Simulation và fan-out giữ toàn bộ state trong RAM. [Thiết kế và vòng đời](design/CHARACTER_MANAGEMENT.md)
 
 ## Biên xác thực HTTP Phase 3.2
 

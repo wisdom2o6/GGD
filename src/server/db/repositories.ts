@@ -102,6 +102,8 @@ export function createAccountRepository(database: SqlExecutor) {
       find<AccountRow>(database, 'SELECT * FROM accounts WHERE email = $1', [canonicalIdentity(email)]),
     lockActive: (id: string, passwordHash: string) => find<{ id: string }>(database,
       "SELECT id FROM accounts WHERE id = $1 AND status = 'ACTIVE' AND password_hash = $2 FOR SHARE", [id, passwordHash]),
+    lockCharacterCreation: (id: string) => database.query(
+      'SELECT pg_advisory_xact_lock(hashtextextended($1, 3404))', [id]),
   };
 }
 
@@ -134,6 +136,8 @@ export function createAuthSessionRepository(database: SqlExecutor) {
     lockActiveOwner: (id: string) => find<{ id: string }>(database, `
       SELECT a.id FROM accounts a JOIN auth_sessions s ON s.account_id = a.id
       WHERE s.id = $1 AND a.status = 'ACTIVE' FOR SHARE OF a`, [id]),
+    lockOwnerSession: (id: string, accountId: string) => find<{ id: string }>(database,
+      'SELECT id FROM auth_sessions WHERE id = $1 AND account_id = $2 FOR SHARE', [id, accountId]),
     async rotate(id: string, accountId: string, previousDigest: string, nextDigest: string) {
       // The surrounding transaction locks the account first. Lock the session before testing
       // expiry so waiting for another writer cannot extend an otherwise expired session.
@@ -159,6 +163,9 @@ export function createCatalogRepository(database: SqlExecutor) {
     findRealmByCode: (code: string) => find<RealmRow>(database, 'SELECT * FROM realms WHERE code = $1', [code]),
     findMapById: (id: string) => find<MapRow>(database, 'SELECT * FROM maps WHERE id = $1', [id]),
     findMapByCode: (code: string) => find<MapRow>(database, 'SELECT * FROM maps WHERE code = $1', [code]),
+    lockClassById: (id: number) => find<ClassRow>(database, 'SELECT * FROM character_classes WHERE id = $1 FOR SHARE', [id]),
+    lockRealmByCode: (code: string) => find<RealmRow>(database, 'SELECT * FROM realms WHERE code = $1 FOR SHARE', [code]),
+    lockMapByCode: (code: string) => find<MapRow>(database, 'SELECT * FROM maps WHERE code = $1 FOR SHARE', [code]),
   };
 }
 
@@ -180,6 +187,7 @@ interface PositionUpdate {
   id: string;
   accountId: string;
   expectedVersion: number;
+  mapId?: string;
   x: number;
   y: number;
 }
@@ -196,8 +204,22 @@ export function createCharacterRepository(database: Database) {
   const findByOwner = (id: string, accountId: string) => find<CharacterRow>(database,
     'SELECT * FROM characters WHERE id = $1 AND account_id = $2', [id, accountId]);
 
+  async function updatePosition(input: PositionUpdate, sql: SqlExecutor = database): Promise<
+    { status: 'updated'; version: number } | { status: 'conflict' }
+  > {
+    validatePosition(input.x, input.y);
+    if (!Number.isInteger(input.expectedVersion) || input.expectedVersion < 0 || input.expectedVersion > 2_147_483_647) {
+      throw new DatabaseError('INVALID_VERSION');
+    }
+    const result = await find<{ version: number }>(sql, `
+      UPDATE characters SET saved_x = $1, saved_y = $2, version = version + 1, updated_at = NOW()
+      WHERE id = $3 AND account_id = $4 AND version = $5 AND ($6::uuid IS NULL OR map_id = $6) RETURNING version`,
+    [input.x, input.y, input.id, input.accountId, input.expectedVersion, input.mapId ?? null]);
+    return result ? { status: 'updated', version: result.version } : { status: 'conflict' };
+  }
+
   return {
-    create(input: CreateCharacter) {
+    create(input: CreateCharacter, transaction?: SqlExecutor) {
       validatePosition(input.x, input.y);
       if (!input.stats) throw new DatabaseError('STATS_REQUIRED');
       const stage = input.stage ?? 1;
@@ -205,7 +227,7 @@ export function createCharacterRepository(database: Database) {
       if (typeof experience !== 'string' || !/^\d{1,19}$/.test(experience)) {
         throw new DatabaseError('INVALID_EXPERIENCE');
       }
-      return database.transaction(async client => {
+      const write = async (client: SqlExecutor) => {
         const realm = await find<{ max_stage: number }>(client,
           'SELECT max_stage FROM realms WHERE id = $1 FOR SHARE', [input.realmId]);
         if (!realm) throw new DatabaseError('23503', 'Realm does not exist');
@@ -223,9 +245,48 @@ export function createCharacterRepository(database: Database) {
         [character.id, input.stats.base_hp, input.stats.base_mp, input.stats.base_attack, input.stats.base_defense,
           input.stats.move_speed, input.stats.critical_rate, input.stats.critical_damage]);
         return { character, stats };
-      });
+      };
+      return transaction ? write(transaction) : database.transaction(write);
     },
     findByOwner,
+    async countByAccount(accountId: string, client: SqlExecutor) {
+      const result = await find<{ count: number }>(client,
+        'SELECT count(*)::int AS count FROM characters WHERE account_id = $1', [accountId]);
+      return result!.count;
+    },
+    findAdmission(id: string, accountId: string, sessionId: string) {
+      return database.transaction(async client => {
+        // Resolve any previous writer before taking a fresh authorization and character snapshot.
+        const locked = await find<{ id: string }>(client,
+          'SELECT id FROM characters WHERE id = $1 AND account_id = $2 FOR SHARE', [id, accountId]);
+        if (!locked) return null;
+        return find<Pick<CharacterRow, 'map_id' | 'saved_x' | 'saved_y' | 'version' | 'level' | 'experience' | 'realm_id' | 'realm_stage'> &
+          { class_code: string; map_code: string; map_type: string; is_active: boolean;
+            width: number; height: number; max_stage: number; stats: Omit<CharacterStatsRow, 'character_id'> | null }>(client, `
+        SELECT cl.code AS class_code, m.code AS map_code, m.map_type, m.is_active, m.width, m.height,
+          c.map_id, c.saved_x, c.saved_y, c.version, c.level, c.experience, c.realm_id, c.realm_stage, r.max_stage,
+          CASE WHEN st.character_id IS NOT NULL THEN json_build_object(
+            'base_hp', st.base_hp, 'base_mp', st.base_mp, 'base_attack', st.base_attack, 'base_defense', st.base_defense,
+            'critical_rate', st.critical_rate::text, 'critical_damage', st.critical_damage::text, 'move_speed', st.move_speed
+          ) END AS stats
+        FROM characters c JOIN character_classes cl ON cl.id = c.class_id
+        JOIN realms r ON r.id = c.realm_id JOIN maps m ON m.id = c.map_id
+        LEFT JOIN character_stats st ON st.character_id = c.id
+        JOIN accounts a ON a.id = c.account_id JOIN auth_sessions s ON s.account_id = a.id
+        WHERE c.id = $1 AND c.account_id = $2 AND s.id = $3 AND a.status = 'ACTIVE'
+          AND s.revoked_at IS NULL AND s.expires_at > clock_timestamp()`, [id, accountId, sessionId]);
+      });
+    },
+    findResumeOwner(id: string, accountId: string, sessionId: string, mapId: string) {
+      // A retained entity remains the source of runtime state. MVCC authorization
+      // can run alongside a position write without waiting for its row lock.
+      return find<{ owned: boolean }>(database, `
+        SELECT EXISTS (SELECT 1 FROM characters c WHERE c.id = $1 AND c.account_id = a.id AND c.map_id = $4) AS owned
+        FROM accounts a JOIN auth_sessions s ON s.account_id = a.id
+        WHERE a.id = $2 AND s.id = $3
+          AND a.status = 'ACTIVE' AND s.revoked_at IS NULL AND s.expires_at > clock_timestamp()`,
+      [id, accountId, sessionId, mapId]);
+    },
     async listByAccount(accountId: string) {
       return (await database.query<CharacterRow>(
         'SELECT * FROM characters WHERE account_id = $1 ORDER BY created_at, id', [accountId],
@@ -246,16 +307,19 @@ export function createCharacterRepository(database: Database) {
         return { character, stats };
       });
     },
-    async updatePosition(input: PositionUpdate): Promise<{ status: 'updated'; version: number } | { status: 'conflict' }> {
-      validatePosition(input.x, input.y);
-      if (!Number.isInteger(input.expectedVersion) || input.expectedVersion < 0 || input.expectedVersion > 2_147_483_647) {
-        throw new DatabaseError('INVALID_VERSION');
+    updatePosition,
+    async savePosition(input: PositionUpdate & { mapId: string }) {
+      let wrote = false;
+      try {
+        return await database.transaction(async client => {
+          const result = await updatePosition(input, client);
+          wrote = result.status === 'updated';
+          return result;
+        }, { background: true });
+      } catch (error) {
+        if (wrote) throw new DatabaseError('POSITION_COMMIT_UNKNOWN');
+        throw error;
       }
-      const result = await find<{ version: number }>(database, `
-        UPDATE characters SET saved_x = $1, saved_y = $2, version = version + 1, updated_at = NOW()
-        WHERE id = $3 AND account_id = $4 AND version = $5 RETURNING version`,
-      [input.x, input.y, input.id, input.accountId, input.expectedVersion]);
-      return result ? { status: 'updated', version: result.version } : { status: 'conflict' };
     },
   };
 }

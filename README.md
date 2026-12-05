@@ -1,6 +1,6 @@
 # GGD
 
-Nền PostgreSQL Phase 3.1 chạy độc lập với game. Dùng PostgreSQL 18 local, tạo database dev và test riêng rồi điền `.env.local` theo `.env.example`. Chạy `npm.cmd run db:health`, `npm.cmd run db:migrate` và `npm.cmd run test:db`. [Thiết lập, backup/restore và kết quả](docs/design/POSTGRESQL_FOUNDATION.md)
+Nền PostgreSQL chạy độc lập với game. Giữ `DATABASE_URL` và `TEST_DATABASE_URL` trỏ tới hai database local riêng trong `.env.local`. Với môi trường đã cấu hình, kiểm tra bằng `npm.cmd run db:health` và `npm.cmd run db:migrate:status`. [Thiết lập, backup/restore và kết quả](docs/design/POSTGRESQL_FOUNDATION.md)
 
 Nguyên mẫu game hành động 2D viết bằng TypeScript, Vite và Canvas. Chế độ online dùng một máy chủ WebSocket để mô phỏng di chuyển và đồng bộ đấu trường. Chế độ luyện tập offline giữ nguyên các cơ chế chiến đấu của nguyên mẫu.
 
@@ -22,7 +22,7 @@ Mở địa chỉ Vite in ra trong terminal, mặc định là `http://localhost
 | `npm run dev:server` | Chạy máy chủ WebSocket và Authentication HTTP nếu đã bật |
 | `npm run typecheck` | Kiểm tra TypeScript của client, shared, server và test |
 | `npm test` | Chạy hồi quy gameplay, WebSocket và các ca auth độc lập |
-| `npm run test:db` | Xác minh PostgreSQL foundation và Authentication HTTP |
+| `npm run test:db` | Xác minh PostgreSQL, Authentication, Character API và WebSocket xác thực |
 | `npm run build` | Typecheck toàn dự án và xuất client Vite vào `dist/` |
 | `npm run preview` | Xem bản build Vite. Chạy máy chủ WebSocket riêng để chơi online |
 
@@ -37,18 +37,22 @@ GAME_MODE=pve
 
 ## Xác thực tài khoản Phase 3.2
 
-1. Tạo DB dev theo hướng dẫn PostgreSQL, sao chép `.env.example` thành `.env.local` và cấu hình `DATABASE_URL`.
-2. Chạy `npm run db:migrate`. Tạo giá trị riêng cho `JWT_SECRET` bằng `node -p "require('node:crypto').randomBytes(32).toString('base64url')"`.
+1. Dùng DB dev theo hướng dẫn PostgreSQL và cấu hình `DATABASE_URL` trong `.env.local`.
+2. Chạy `npm run db:migrate:status`. Với môi trường mới còn migration pending, chạy `npm run db:migrate`. Chỉ tạo `JWT_SECRET` khi chưa thiết lập bằng `node -p "require('node:crypto').randomBytes(32).toString('base64url')"`.
 3. Đặt `AUTH_ENABLED=true` và `AUTH_ALLOWED_ORIGIN` khớp URL Vite. Ví dụ local mặc định là `http://localhost:5173`. Khởi động bằng `npm run dev`.
 4. Gọi `POST /api/auth/register`, `POST /api/auth/login` và `GET /api/auth/session`. Refresh và logout cũng có endpoint riêng.
 
-## WebSocket xác thực Phase 3.3
+## Nhân vật và WebSocket xác thực Phase 3.4
 
-Đặt `VITE_WS_AUTH=true` cùng `AUTH_ENABLED=true` và khởi động lại Vite. Vite proxy nhận WSS/WS cùng origin ở `/play` và chuyển tiếp HTTP ở `/api/auth`. Nếu đã đặt `VITE_WS_URL`, dùng URL xác thực kết thúc bằng `/play`. Đăng ký và đăng nhập qua API. Sau khi browser có cookie, tải lại game để `AuthClient` xin JWT và bắt đầu AUTH, JOIN và đồng bộ đầu. Client tự renew trên cùng kết nối. UI login đầy đủ thuộc pha sau.
+Đặt `VITE_WS_AUTH=true` cùng `AUTH_ENABLED=true` và khởi động lại Vite. Proxy Vite chuyển tiếp `/api/auth`, `/api/characters` và `/play` cùng origin. Nếu đã đặt `VITE_WS_URL`, dùng URL xác thực kết thúc bằng `/play`. Sau khi đăng nhập, client lấy danh sách nhân vật và dùng ID đã chọn trong JOIN. Client tự renew trên cùng kết nối.
+
+Khi chủ động thử tạo Kiếm Tu, đặt `CHARACTER_PROFILE=development` cho tiến trình backend. Profile khởi tạo đang chờ duyệt sản phẩm. Để thử qua Chrome headless, chạy `node --env-file=.env.local scripts/benchmark/character-browser.mjs`. Script dùng một tài khoản thử mới trên `ggd_dev`. UI tài khoản và chọn nhân vật đầy đủ thuộc Phase 3.6. [Character API](docs/design/CHARACTER_API.md) · [Thiết kế và profile](docs/design/CHARACTER_MANAGEMENT.md)
 
 `AUTH_ENABLED=false` và `VITE_WS_AUTH=false` dành cho guest dev. Chế độ luyện tập offline mở từ liên kết sẵn có. Test DB và `npm run benchmark:ws-auth` yêu cầu `TEST_DATABASE_URL` local riêng. [Hợp đồng HTTP](docs/design/AUTHENTICATION_API.md) · [Giao thức WebSocket xác thực](docs/design/AUTHENTICATED_WEBSOCKET.md) · [Benchmark](docs/benchmarks/AUTHENTICATED_WEBSOCKET.md)
 
 ## Thử multiplayer
+
+Với WebSocket xác thực, JOIN lại trong grace có thể khôi phục điều khiển cùng entity và UUID sau ACK. Khi entity đã hết hạn hoặc backend khởi động lại, JOIN tạo Player từ X/Y đã commit. Backend tự lưu tọa độ thay đổi theo kỳ 30 giây. Chạy Chrome kiểm autosave, resume và restart bằng `node --env-file=.env.local scripts/benchmark/character-browser.mjs --resume`. [Chính sách resume](docs/design/CHARACTER_RESUME.md) · [Kết quả benchmark](docs/benchmarks/CHARACTER_RESUME.md)
 
 1. Mở URL của Vite trong hai cửa sổ trình duyệt, có thể dùng hai kích thước cửa sổ khác nhau.
 2. Kiểm tra mỗi cửa sổ báo hai người chơi. Tam giác xanh dương là nhân vật của cửa sổ hiện tại. Tam giác xanh lá là người chơi còn lại.

@@ -1,5 +1,7 @@
 # Phase 3.3 · WebSocket xác thực
 
+Phần này ghi vòng đời Phase 3.3. API JOIN theo Character ID được thêm ở Phase 3.4 và Phase 3.5B bổ sung resume cùng entity qua JOIN. AUTH, renewal, logout, batch recheck và lease tiếp tục được dùng. [Giao thức hiện hành](../NETWORK_PROTOCOL.md) · [Entity resume](CHARACTER_RESUME.md)
+
 Khi `AUTH_ENABLED=true`, chỉ kết nối đã xác minh JWT, phiên PostgreSQL, account active và đồng bộ đầu mới được gửi input. `GameServer.ts` điều phối transport, slot và vòng đời Player. `src/server/auth/gameplay.ts` quản lý trạng thái socket, phiên, lease và ánh xạ controller. HTTP và WebSocket dùng chung `AuthService`, bộ xác minh JWT và pool PostgreSQL. Runtime Player giữ UUID độc lập với account và session. Account ID, session ID và JWT không xuất hiện trong welcome, snapshot hoặc thông báo lỗi.
 
 ## Transport và tương thích

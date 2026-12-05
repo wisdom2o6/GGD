@@ -46,6 +46,13 @@ function counters() {
     meleeHits: 0, parries: 0, projectileHits: 0, eventsDelivered: 0, eventOverflows: 0,
     projectileCapRejections: 0, playerDefeats: 0, playerRespawns: 0,
     authQueries: 0, authRevalidations: 0, authBusy: 0, authDbBusy: 0, authRecheckFailures: 0,
+    positionFallbacks: 0, saveScheduled: 0, saveSkipped: 0, saveStarted: 0, saveCompleted: 0,
+    saveCoalesced: 0, saveRetries: 0, saveConflicts: 0, saveFailed: 0, saveUncertain: 0, saveDbBusy: 0,
+    savePoolDeferred: 0,
+    retentionStarts: 0, retentionExpiries: 0, retentionBudgetExhausted: 0,
+    retainedDamageContacts: 0, controllerGenerations: 0,
+    duplicateControllers: 0, entityCapacityRejections: 0, resumeReservations: 0, resumeCompleted: 0,
+    freshAdmissions: 0, preSyncInputsBlocked: 0,
   };
 }
 
@@ -59,7 +66,9 @@ export class ServerMetrics {
     'joinAdmissionMs' | 'slotReleaseMs' | 'sessionCleanupMs' | 'closeToTransportMs' | 'trackedSockets' |
     'reservedSessions' | 'pendingHandshakes' | 'pendingAtFull' | 'queueAtTerminationBytes' |
     'authJobs' | 'authAdmissionMs' | 'authRenewMs' | 'authRevalidationMs' | 'authRecheckIntervalMs' |
-    'authRevocationCleanupMs' | 'authSyncMs', Samples
+    'authRevocationCleanupMs' | 'authSyncMs' | 'characterLookupMs' |
+    'saveQueueWaitMs' | 'saveDurationMs' | 'saveQueueDepth' | 'saveUnsavedAgeMs' | 'saveDirtyCharacters' |
+    'retentionDurationMs' | 'retentionExpiryLagMs' | 'resumeSyncMs', Samples
   >();
   private readonly capacity: number;
   private lag = monitorEventLoopDelay({ resolution: 10 });
