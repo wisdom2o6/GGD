@@ -12,12 +12,32 @@ import { Samples } from '../../src/server/metrics/ServerMetrics.ts';
 const [outputDir, selection = 'matrix', baselineRoot] = process.argv.slice(2);
 assert(['matrix', 'soak', 'compare', 'smoke', 'characters', 'character-compare', 'character-soak', 'character-repeat',
   'persistence-compare', 'persistence-soak', 'persistence-stress', 'persistence-smoke',
-  'resume-compare', 'resume-matrix', 'resume-soak', 'resume-smoke'].includes(selection));
+  'resume-compare', 'resume-matrix', 'resume-soak', 'resume-smoke',
+  'finalization', 'finalization-churn', 'finalization-soak', 'finalization-outage', 'finalization-ordinary',
+  'finalization-profile', 'finalization-matrix', 'finalization-extended', 'finalization-save-stress'].includes(selection));
+const finalization = selection.startsWith('finalization');
+const countsOverride = process.env.GGD_BENCH_COUNTS?.split(',').map(Number);
+const repeatOverride = process.env.GGD_BENCH_REPETITIONS === undefined ? undefined : Number(process.env.GGD_BENCH_REPETITIONS);
+if (countsOverride) assert(countsOverride.every(count => [8, 32, 64].includes(count)));
+if (repeatOverride !== undefined) assert(Number.isInteger(repeatOverride) && repeatOverride >= 1 && repeatOverride <= 3);
+const persistenceTrace = process.env.GGD_BENCH_PERSISTENCE_TRACE === '1';
+const EXTENDED_SOAK_SECONDS = 1800;
+const mixedFixtureTtlMs = Number(process.env.GGD_BENCH_MATRIX_MIXED_TTL_MS ?? 75_000);
+assert([60_000, 75_000].includes(mixedFixtureTtlMs));
 if (selection === 'character-compare') assert(baselineRoot, 'Pass an archived Phase 3.3 source root');
 const output = resolve(outputDir ?? `benchmarks/results/phase33/${selection}`);
 const origin = 'http://127.0.0.1:5173';
 const matrix = ['guest', 'ordinary', 'stagger', 'simultaneous', 'reconnect', 'logout', 'saturation', 'ws-outage', 'slow'];
 const scenarios = selection === 'matrix' ? matrix : selection === 'compare' ? ['guest', 'ordinary'] :
+  selection === 'finalization' ? ['resume-normal', 'finalization-churn'] :
+  selection === 'finalization-ordinary' ? ['resume-normal'] :
+  selection === 'finalization-profile' ? ['resume-control', 'resume-normal'] :
+  selection === 'finalization-matrix' ? ['persist-idle', 'persist-movement', 'resume-capacity', 'resume-mixed', 'resume-slow'] :
+  selection === 'finalization-extended' ? ['resume-extended'] :
+  selection === 'finalization-save-stress' ? ['persist-600', 'persist-2400'] :
+  selection === 'finalization-churn' ? ['finalization-churn'] :
+  selection === 'finalization-soak' ? ['resume-soak'] :
+  selection === 'finalization-outage' ? ['finalization-outage'] :
   selection === 'resume-compare' ? ['resume-control', 'resume-normal'] :
   selection === 'resume-matrix' ? ['resume-capacity', 'resume-mixed', 'resume-slow'] :
   selection === 'resume-soak' ? ['resume-soak'] :
@@ -30,6 +50,8 @@ const scenarios = selection === 'matrix' ? matrix : selection === 'compare' ? ['
   selection === 'characters' ? ['ordinary', 'characters', 'reconnect', 'saturation', 'slow'] :
   selection === 'character-repeat' ? ['characters', 'slow'] :
   selection === 'character-compare' ? ['baseline', 'ordinary'] : ['soak'];
+const requestedScenarios = process.env.GGD_BENCH_SCENARIOS?.split(',') ?? scenarios;
+assert(requestedScenarios.every(scenario => scenarios.includes(scenario)));
 const dbConfig = readDatabaseConfig(process.env, true);
 const schema = `ggd_ws_bench_${randomUUID().replaceAll('-', '')}`;
 const admin = createDatabase(dbConfig);
@@ -269,6 +291,16 @@ function workload(scenario) {
       await characterReads(slots.slice(0, 4), true);
       databaseFault = await holding;
       await retainedGroup(group, 350, true, 2);
+    } else if (scenario === 'finalization-churn') {
+      await delay(1500);
+      const group = slots.slice(0, Math.min(8, slots.length / 2));
+      await Promise.all([renew(slots.slice(group.length), 65), retainedGroup(group, 3500, false)]);
+      await renew(group, 65);
+      await delay(8000);
+      await worker.request('save-fault');
+      const holding = delay(950).then(() => worker.request('hold-db'));
+      await retainedGroup(slots, 8000, false, 4);
+      databaseFault = await holding;
     } else if (scenario === 'resume-soak') {
       for (let round = 0; round < 8; round++) {
         await delay(round === 0 ? 25_000 : 30_000);
@@ -278,6 +310,23 @@ function workload(scenario) {
         if (round === 2) await logout(slots.at(-2), true);
         if (round === 4) await external(slots.at(-1), true);
       }
+    } else if (scenario === 'resume-extended') {
+      const start = performance.now();
+      for (let round = 0; round < 29; round++) {
+        await delay(Math.max(0, start + 12_000 + round * 60_000 - performance.now()));
+        const offset = round * 4 % slots.length;
+        const group = slots.slice(offset, offset + 4);
+        await renew(group, 50);
+        const expires = round % 4 === 3;
+        await Promise.all([
+          renew(slots.filter(slot => !group.includes(slot)), 50), characterReads(slots),
+          retainedGroup(group, expires ? 32_000 : 1100, !expires),
+        ]);
+      }
+      // The last choreographed round renews at 1692s. Use the following
+      // 60-second slot for renewal only so all credentials cover shutdown.
+      await delay(Math.max(0, start + (EXTENDED_SOAK_SECONDS - 48) * 1000 - performance.now()));
+      await renew(slots, 50);
     } else if (scenario === 'persist-stress') {
       await delay(2500);
       await worker.request('save-fault');
@@ -318,7 +367,8 @@ function gates(result) {
   const autosave = result.config.auth?.autosave;
   const normalSaves = autosave && autosave.stagger !== false;
   const retained = result.config.auth?.retention;
-  const exercised = ['resume-capacity', 'resume-mixed', 'resume-soak'].includes(result.config.auth?.scenario);
+  const scenario = result.config.auth?.scenario;
+  const exercised = ['resume-capacity', 'resume-mixed', 'resume-soak', 'resume-extended'].includes(scenario);
   return {
     tick: server.actualTickHz >= 59 && server.actualTickHz <= 61,
     snapshot: result.derived.snapshotHz >= 19 && result.derived.snapshotHz <= 21,
@@ -326,7 +376,14 @@ function gates(result) {
     overruns: server.counters.tickOverruns / server.actualTicks <= 0.001,
     healthyGap: result.cohorts.healthy.snapshotIntervalMs.p99 < 100,
     healthySockets: result.cohorts.healthy.unexpectedCloses === 0,
+    ...(result.checkpointVerification ? { checkpointVerification: result.checkpointVerification.mismatches === 0 &&
+      result.checkpointVerification.checked === result.config.clientCount } : {}),
+    ...(finalization && result.config.traffic === 'pvp' && result.config.scenario === 'pvp' && result.config.clientCount === 64
+      ? { pvp64Payload: result.derived.serverSnapshotBytesPerSecond / 2 ** 20 <= 11.96 * 1.1 } : {}),
     cleanup: result.cleanup.ok,
+    ...(finalization ? { resourceBounds: server.timeline.every(point => point.players <= 64 && point.sessionCount <= 64 &&
+      point.activeConnections <= 72 && point.database.connections <= dbConfig.max &&
+      point.database.admitted <= dbConfig.max + dbConfig.queueMax && point.authJobs <= 4) } : {}),
     ...(retained ? {
       entityBounds: server.timeline.every(point => point.players <= 64 && point.activeConnections <= 72 &&
         point.sessionCount <= 64 && point.authControllers + point.retainedEntities <= point.players),
@@ -338,17 +395,32 @@ function gates(result) {
       sameEntity: result.exerciseResult.resumed > 0 && server.counters.resumeCompleted === result.exerciseResult.resumed,
     } : {}),
     ...(autosave ? {
-      saveCompleted: server.counters.saveCompleted > 0,
+      saveCompleted: scenario === 'persist-idle' ? server.counters.saveCompleted === 0 : server.counters.saveCompleted > 0,
       saveBounds: server.timeline.every(point => point.persistenceActive <= 2 && point.persistenceQueue <= 64 &&
-        point.persistenceFinalizing <= 2) && (server.samples.saveQueueDepth?.max ?? 0) <= 64,
+        point.persistenceFinalizing + point.persistenceOwners <= 64) && (server.samples.saveQueueDepth?.max ?? 0) <= 64,
       saveIntegrity: server.counters.saveConflicts === 0 && server.counters.saveUncertain === 0,
     } : {}),
-    ...(normalSaves ? {
+    ...(normalSaves && !['finalization-churn', 'persist-idle'].includes(scenario) ? {
       saveLatency: server.samples.saveDurationMs?.p95 <= 250,
       saveQueueWait: server.samples.saveQueueWaitMs?.p95 <= 750,
       unsavedAge: server.samples.saveUnsavedAgeMs?.max <= 35_000,
       saveFailures: server.counters.saveFailed === 0,
     } : {}),
+    ...(finalization ? (() => {
+      const end = result.cleanup.afterShutdown;
+      const during = server.samples;
+      const drain = end.finalization.samples;
+      const shutdown = end.shutdownPersistence;
+      const outage = result.config.auth.scenario === 'finalization-outage';
+      return {
+        shutdownDeadline: end.shutdownMs <= (outage ? 10_250 : 10_000),
+        shutdownSaveCompleteness: outage ? shutdown.dirty > 0 && shutdown.unresolved === shutdown.dirty :
+          shutdown.confirmed + shutdown.equivalent === shutdown.dirty && shutdown.unresolved === 0,
+        finalExecution: outage || [during, drain].every(samples => (samples.finalSaveDurationMs?.p95 ?? 0) <= 250),
+        finalDuration: outage || [during, drain].every(samples =>
+          (samples.finalizationMs?.p95 ?? 0) <= 4000 && (samples.finalizationMs?.max ?? 0) < 10_000),
+      };
+    })() : {}),
     ...(result.config.auth ? {
       auth: auth.authHandshakeMs.p95 <= 250, initial: auth.authInitialMs.p95 <= 350,
     } : {}),
@@ -361,21 +433,26 @@ try {
   await admin.query(`CREATE SCHEMA ${schemaIdentifier(schema)}`);
   try {
     await migrate(db);
-    const counts = ['smoke', 'persistence-smoke', 'resume-smoke'].includes(selection) ? [8] :
-      ['soak', 'compare', 'character-soak', 'character-compare', 'character-repeat', 'persistence-soak', 'persistence-stress', 'resume-soak'].includes(selection) ? [64] : [8, 64];
+    const counts = countsOverride ?? (['smoke', 'persistence-smoke', 'resume-smoke'].includes(selection) ? [8] :
+      ['soak', 'compare', 'character-soak', 'character-compare', 'character-repeat', 'persistence-soak', 'persistence-stress',
+        'resume-soak', 'finalization-soak', 'finalization-extended', 'finalization-profile', 'finalization-save-stress']
+        .includes(selection) ? [64] : selection === 'finalization-ordinary' || selection === 'finalization-matrix' ? [8, 32, 64] : [8, 64]);
     for (const count of counts) {
-      const repetitions = ['compare', 'character-compare'].includes(selection) ||
-        (['persistence-compare', 'resume-compare'].includes(selection) && count === 64) ? 3 : 1;
+      const repetitions = repeatOverride ?? (['compare', 'character-compare', 'finalization-ordinary'].includes(selection) ||
+        (['persistence-compare', 'resume-compare'].includes(selection) && count === 64) ? 3 : 1);
       for (let repeat = 1; repeat <= repetitions; repeat++) {
-        for (const scenario of scenarios) {
+        for (const scenario of requestedScenarios) {
           const name = `${scenario}-${count}-${repeat}`;
           console.log(name);
           try {
+            const traffic = scenario === 'persist-movement' ? 'movement' : scenario === 'persist-idle' ? 'idle' : 'pvp';
             const result = await runBenchmark({
-              mode: 'PVP', scenario: ['slow', 'resume-slow'].includes(scenario) ? 'slow' : 'pvp', traffic: 'pvp', instrumentation: 'on',
+              mode: 'PVP', scenario: ['slow', 'resume-slow'].includes(scenario) ? 'slow' : traffic, traffic, instrumentation: 'on',
               clientCount: count, format: 'compact', seed: 33, warmup: 2,
-              duration: ['soak', 'persist-soak', 'resume-soak'].includes(scenario) ? 300 :
-                ['compare', 'character-compare', 'character-repeat', 'persistence-compare', 'resume-compare'].includes(selection) ? 60 :
+              duration: scenario === 'resume-extended' ? EXTENDED_SOAK_SECONDS : ['soak', 'persist-soak', 'resume-soak'].includes(scenario) ? 300 :
+                ['compare', 'character-compare', 'character-repeat', 'persistence-compare', 'resume-compare',
+                  'finalization', 'finalization-churn', 'finalization-ordinary', 'finalization-profile', 'finalization-matrix',
+                  'finalization-save-stress'].includes(selection) ? 60 :
                 ['resume-capacity', 'resume-mixed', 'resume-slow'].includes(scenario) ? 24 :
                 selection === 'persistence-smoke' ? 36 : scenario === 'persist-stress' ? 20 :
                 scenario === 'ws-outage' || scenario === 'characters' ? 12 : 8,
@@ -383,21 +460,45 @@ try {
               slowStart: 1, slowPause: 4, slowReconnect: scenario === 'resume-slow',
               serverRoot: scenario === 'baseline' ? baselineRoot : undefined,
               auth: scenario === 'guest' ? undefined : { gameplay: true, schema, origin, scenario,
-                retention: scenario === 'resume-capacity' ? { graceMs: 5000, hardLimitMs: 9000, quietMs: 1000 } :
+                collectFinalization: finalization,
+                verifyCheckpoints: finalization,
+                persistenceTrace,
+                collectGc: finalization,
+                cpuProfile: selection === 'finalization-profile',
+                initialTtlMs: selection === 'finalization-matrix' && scenario === 'resume-mixed' ? mixedFixtureTtlMs : undefined,
+                retention: scenario === 'finalization-churn' ? { graceMs: 1200, hardLimitMs: 2000, quietMs: 500 } :
+                  scenario === 'resume-capacity' ? { graceMs: 5000, hardLimitMs: 9000, quietMs: 1000 } :
                   scenario.startsWith('resume-') && scenario !== 'resume-control' ? {} : undefined,
-                autosave: scenario === 'persist-stress' ? { intervalMs: 500, stagger: false } :
-                  ['persist-normal', 'persist-soak', 'resume-control', 'resume-normal', 'resume-soak'].includes(scenario)
+                autosave: scenario === 'finalization-outage' ? { intervalMs: 1200 } :
+                  scenario === 'persist-600' ? { intervalMs: 600 } :
+                  scenario === 'persist-2400' ? { intervalMs: 2400 } :
+                  scenario === 'persist-stress' ? { intervalMs: 500, stagger: false } :
+                  (finalization || ['persist-normal', 'persist-soak', 'resume-control', 'resume-normal', 'resume-soak'].includes(scenario))
                     ? { intervalMs: 30_000 } : undefined },
             }, undefined, workload(scenario));
+            const checkpoints = result.cleanup.afterShutdown.checkpoints;
+            if (checkpoints) {
+              delete result.cleanup.afterShutdown.checkpoints;
+              const { rows } = await db.query('SELECT id, saved_x, saved_y, version FROM characters WHERE id = ANY($1::uuid[])',
+                [checkpoints.map(row => row.id)]);
+              const byId = new Map(rows.map(row => [row.id, row]));
+              result.checkpointVerification = {
+                checked: checkpoints.length,
+                mismatches: checkpoints.filter(checkpoint => {
+                  const row = byId.get(checkpoint.id);
+                  return row?.version !== checkpoint.version || row.saved_x !== checkpoint.x || row.saved_y !== checkpoint.y;
+                }).length,
+              };
+            }
             const checks = gates(result);
-            await writeFile(join(output, name + '.json'), JSON.stringify({ ...result, gates: checks }, null, 2));
+            await writeFile(join(output, name + '.json'), JSON.stringify({ ...result, gates: checks }, null, 2), { flag: 'wx' });
             const missed = Object.keys(checks).filter(key => !checks[key]);
             if (missed.length) {
               console.error(`${name} missed gates: ${missed.join(', ')}`);
               process.exitCode = 1;
             }
           } catch (error) {
-            await writeFile(join(output, name + '.failure.json'), JSON.stringify({ error: error.message }, null, 2));
+            await writeFile(join(output, name + '.failure.json'), JSON.stringify({ error: error.message }, null, 2), { flag: 'wx' });
             console.error(name + ' failed: ' + error.message);
             process.exitCode = 1;
           }

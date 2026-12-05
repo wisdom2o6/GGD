@@ -54,7 +54,8 @@ async function startWorker({ mode, instrumentation, compression = 'off', serverR
       request(request, options) {
         return new Promise((resolve, reject) => {
           const id = sequence++;
-          const timeout = setTimeout(() => pending.get(id)?.done(new Error(`Server operation timed out: ${request}`)), 6000);
+          const timeout = setTimeout(() => pending.get(id)?.done(new Error(`Server operation timed out: ${request}`)),
+            request === 'close' ? 11_000 : 6000);
           function done(error, value) {
             if (!pending.delete(id)) return;
             clearTimeout(timeout);
@@ -311,6 +312,12 @@ export async function runBenchmark(config, signal, exercise) {
     clearInterval(churnTimer);
     await delay(config.cooldown * 1000, undefined, { signal });
     const beforeDisconnect = await worker.request('resources');
+    let afterShutdown;
+    if (config.auth?.collectFinalization && !['resume-soak', 'resume-extended'].includes(config.auth?.scenario)) {
+      for (const client of clients) client.intentionalClose = true;
+      if (config.auth.scenario === 'finalization-outage') await worker.request('cut-db');
+      afterShutdown = await worker.request('close');
+    }
     await closeClients();
     let afterDisconnect;
     const deadline = performance.now() + 2500;
@@ -319,7 +326,7 @@ export async function runBenchmark(config, signal, exercise) {
       if (afterDisconnect.activeConnections === 0 && afterDisconnect.queuedEvents === 0) break;
       await delay(20, undefined, { signal });
     } while (performance.now() < deadline);
-    const afterShutdown = await worker.request('close');
+    afterShutdown ??= await worker.request('close');
     const workerExit = await worker.disconnect();
     const cleanupOk = workerExit?.code === 0 && afterShutdown.activeTimers === 0 &&
       ['activeConnections', 'sessionCount', 'players', 'projectiles', 'pendingActions', 'bufferedActions', 'queuedEvents',

@@ -12,11 +12,12 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-function setup(write: PersistenceOptions['write'], stagger = false, canWrite?: () => boolean) {
+function setup(write: PersistenceOptions['write'], stagger = false, canWrite?: () => boolean,
+    options: Partial<PersistenceOptions> = {}) {
   let now = 0;
   const positions = new Map<string, { x: number; y: number }>();
   const metrics = new ServerMetrics();
-  const scheduler = createPositionPersistence({ write, stagger, canWrite, now: () => now }, id => positions.get(id), metrics);
+  const scheduler = createPositionPersistence({ write, stagger, canWrite, now: () => now, ...options }, id => positions.get(id), metrics);
   const data = (id: string): CharacterLoad => ({
     id, accountId: 'owner', mapId: 'arena', position: { x: 320, y: 252 }, version: 0,
     level: 1, experience: '0', realmId: 1, realmStage: 1,
@@ -45,6 +46,172 @@ test('position bounds follow Player radius and reject non-finite data', () => {
   assert(!isArenaPosition(21.999, 200));
   assert(!isArenaPosition(100, Infinity));
   assert(!isArenaPosition(NaN, 100));
+});
+
+test('a completed autosave immediately makes its slot available to the oldest queued owner', async () => {
+  const writes: PositionSave[] = [];
+  const pending = new Map<string, ReturnType<typeof deferred<{ status: 'updated'; version: number }>>>();
+  const f = setup(input => {
+    writes.push(input);
+    const result = deferred<{ status: 'updated'; version: number }>();
+    pending.set(input.id, result);
+    return result.promise;
+  });
+  for (const id of ['a', 'b', 'c', 'd']) {
+    assert(f.attach(id));
+    f.scheduler.activate(id);
+    f.move(id, 400);
+  }
+  f.advance(30_000);
+  assert.deepEqual(writes.map(save => save.id), ['a', 'b']);
+  f.move('c', 450);
+  pending.get('a')!.resolve({ status: 'updated', version: 1 });
+  await flush();
+  assert.deepEqual(writes.map(save => [save.id, save.x]), [['a', 400], ['b', 400], ['c', 450]]);
+  assert.equal(f.scheduler.resources().persistenceActive, 2);
+  pending.get('c')!.resolve({ status: 'updated', version: 1 });
+  await flush();
+  assert.equal(writes.at(-1)!.id, 'd');
+  for (const result of pending.values()) result.resolve({ status: 'updated', version: 1 });
+  await f.scheduler.close();
+});
+
+test('a delayed final retry credits previous foreground wait only for repeated pre-COMMIT unavailability', async () => {
+  for (const code of ['57P03', '57014'] as const) {
+    let allowed = true;
+    const writes: PositionSave[] = [];
+    const f = setup(async input => {
+      writes.push(input);
+      if (writes.length < 3) throw new DatabaseError(code);
+      return { status: 'updated', version: 1 };
+    }, false, () => allowed);
+    assert(f.attach('p'));
+    f.scheduler.activate('p');
+    f.move('p', 410);
+    f.advance(30_000);
+    await flush();
+    f.advance(30_300);
+    f.move('p', 440);
+    f.scheduler.remove('p');
+    allowed = false;
+    f.advance(31_000);
+    assert.equal(writes.length, 1);
+    allowed = true;
+    f.advance(32_400);
+    await flush();
+    const retry = code === '57P03' ? 33_400 : 34_400;
+    f.advance(retry - 1);
+    assert.equal(writes.length, 2);
+    f.advance(retry);
+    await flush();
+    assert.deepEqual(writes.map(save => [save.x, save.expectedVersion]), [[410, 0], [440, 0], [440, 0]]);
+    assert.equal(f.metrics.counts.finalSaveCommitted, 1);
+    assert.equal(f.metrics.counts.saveRetries, 2);
+    await f.scheduler.close();
+  }
+});
+
+test('finalization freezes the latest projection and waits for the older autosave version', async () => {
+  const first = deferred<{ status: 'updated'; version: number }>();
+  const writes: PositionSave[] = [];
+  const f = setup(async input => {
+    writes.push(input);
+    return writes.length === 1 ? first.promise : { status: 'updated', version: 2 };
+  });
+  f.attach('old', 'character');
+  f.scheduler.activate('old');
+  f.move('old', 400);
+  f.advance(30_000);
+  f.move('old', 475);
+  f.scheduler.remove('old');
+  f.scheduler.remove('old');
+  f.move('old', 525);
+  assert.equal(f.metrics.counts.finalSaveRequested, 1);
+  assert(f.scheduler.blocksLoad('character', 'owner'));
+  f.advance(30_100);
+  assert.equal(writes.length, 1);
+  first.resolve({ status: 'updated', version: 1 });
+  await flush();
+  f.advance(30_200);
+  await flush();
+  assert.deepEqual(writes.map(save => [save.x, save.expectedVersion]), [[400, 0], [475, 1]]);
+  assert(writes[1].revision > writes[0].revision);
+  assert.equal(writes[1].generation, writes[0].generation);
+  assert.equal(f.metrics.counts.finalSaveCommitted, 1);
+  assert(f.attach('replacement', 'character'));
+  f.scheduler.remove('old');
+  assert.equal(f.scheduler.resources().persistenceOwners, 1);
+  await f.scheduler.close();
+  assert.equal(f.metrics.counts.finalSaveSkipped, 1);
+});
+
+test('unchanged and never-ACKed projections skip final writes', async () => {
+  const writes: PositionSave[] = [];
+  const f = setup(async input => { writes.push(input); return { status: 'updated', version: 1 }; });
+  f.attach('idle');
+  f.attach('unacknowledged');
+  f.scheduler.activate('idle');
+  f.move('unacknowledged', 450);
+  f.scheduler.remove('idle');
+  f.scheduler.remove('unacknowledged');
+  f.advance(500);
+  assert.deepEqual(writes, []);
+  assert.equal(f.metrics.counts.finalSaveSkipped, 2);
+});
+
+test('shutdown bounds 64 finalizations and releases even when two jobs ignore cancellation', async () => {
+  const release = deferred<{ status: 'updated'; version: number }>();
+  const signals: AbortSignal[] = [];
+  const f = setup(async (_, signal) => { signals.push(signal); return release.promise; });
+  for (let index = 0; index < 64; index++) {
+    const id = String(index);
+    assert(f.attach(id));
+    f.scheduler.activate(id);
+    f.move(id, 500);
+  }
+  f.scheduler.prepareShutdown(100);
+  const close = f.scheduler.close();
+  assert.equal(f.scheduler.close(), close);
+  await flush();
+  assert.equal(f.scheduler.resources().persistenceFinalizing, 64);
+  assert(!f.scheduler.hasCapacity());
+  assert.equal(f.scheduler.resources().persistenceQueue, 62);
+  f.advance(100);
+  await close;
+  assert.deepEqual(f.scheduler.getShutdownSummary(), { dirty: 64, confirmed: 0, equivalent: 0, unresolved: 64 });
+  assert(signals.every(signal => signal.aborted));
+  assert(f.scheduler.blocksLoad('0', 'owner'));
+  release.resolve({ status: 'updated', version: 1 });
+  await flush();
+  assert.equal(f.scheduler.resources().persistenceFinalizing, 0);
+  assert.equal(f.scheduler.getShutdownSummary().unresolved, 64);
+});
+
+test('unknown final COMMIT is never repeated and records only observed equivalent state', async () => {
+  for (const state of ['equivalent', 'different', 'outage'] as const) {
+    const failures: string[][] = [];
+    const captures: PositionSave[] = [];
+    const f = setup(async input => {
+      captures.push(input);
+      throw new DatabaseError('POSITION_COMMIT_UNKNOWN');
+    }, false, undefined, {
+      async recover(input) {
+        assert.deepEqual(input, captures[0]);
+        if (state === 'outage') throw new DatabaseError('ECONNREFUSED');
+        return state;
+      },
+      onFinalFailure: (outcome, evidence) => failures.push([outcome, evidence]),
+    });
+    f.attach('p');
+    f.scheduler.activate('p');
+    f.move('p', 400);
+    await f.scheduler.close();
+    assert.equal(captures.length, 1);
+    assert.equal(f.metrics.counts.finalSaveCommitted, 0);
+    assert.equal(f.metrics.counts.finalSaveEquivalent, +(state === 'equivalent'));
+    assert.deepEqual(failures, state === 'equivalent' ? [] :
+      [[state === 'different' ? 'recovery_different' : 'recovery_unavailable', 'uncertain']]);
+  }
 });
 
 test('ACK and interval gate autosave, idle skips writes and an in-flight revision is immutable', async () => {

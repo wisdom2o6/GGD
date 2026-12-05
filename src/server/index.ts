@@ -5,8 +5,19 @@ import { readDatabaseConfig } from './db/config.ts';
 import { createDatabase, type Database } from './db/database.ts';
 import { readCharacterProfile } from './characters/service.ts';
 import { createCharacterRepository } from './db/repositories.ts';
+import { SHUTDOWN_DRAIN_MS } from './characters/persistence.ts';
+import { ServerMetrics } from './metrics/ServerMetrics.ts';
 
 let database: Database | undefined;
+let requestShutdown: (() => void) | undefined;
+let shutdownRequested = false;
+function onShutdown() {
+  shutdownRequested = true;
+  requestShutdown?.();
+}
+process.on('SIGINT', onShutdown);
+process.on('SIGTERM', onShutdown);
+process.on('disconnect', onShutdown);
 
 try {
   const host = process.env.WQL_SERVER_HOST ?? '127.0.0.1';
@@ -29,7 +40,11 @@ try {
     return Number(value);
   }
   if (config) {
-    database = createDatabase(readDatabaseConfig(process.env));
+    const testSchema = process.argv.slice(2).find(value => value.startsWith('--test-schema='))?.slice('--test-schema='.length);
+    if (testSchema !== undefined && !/^ggd_[a-z]+_[a-f0-9]{32}$/.test(testSchema)) {
+      throw new Error('Expected a disposable test schema name');
+    }
+    database = createDatabase(readDatabaseConfig(process.env, testSchema !== undefined), testSchema);
     await database.query('SELECT id, password_hash, status FROM accounts LIMIT 0');
     await database.query('SELECT id, account_id, expires_at, revoked_at, refresh_token_hash FROM auth_sessions LIMIT 0');
     const { createAuthHttp } = await import('./auth/http.ts');
@@ -46,29 +61,63 @@ try {
         quietMs: retentionMs('CHARACTER_COMBAT_QUIET_MS'),
       } };
   }
-  const persistence = database && {
-    write: createCharacterRepository(database).savePosition,
+  const characters = database && createCharacterRepository(database);
+  const persistence = characters && database && {
+    write: characters.savePosition,
+    recover: characters.recoverPosition,
     canWrite: database.canStartBackground,
+    onFinalFailure: (outcome: string, evidence: string, code?: string) => {
+      console.error(JSON.stringify({ event: 'character_final_save_failed', outcome, evidence, code }));
+    },
   };
-  const server = await startGameServer({ host, port, combatMode, httpListener, authenticated, persistence });
+  const persistenceMetrics = persistence ? new ServerMetrics() : undefined;
+  persistenceMetrics?.reset();
+  const server = await startGameServer({ host, port, combatMode, httpListener, authenticated, persistence, persistenceMetrics });
   revokeSession = server.revokeAuthSession;
   console.log(`Game server listening on ${host}:${server.port} (${combatMode})`);
 
+  let stopping: Promise<void> | undefined;
   async function shutdown() {
+    const started = performance.now();
+    const deadline = started + SHUTDOWN_DRAIN_MS;
     try {
-      try { await server.close(); } finally { await database?.close(); }
+      try { await server.close(deadline); } finally {
+        let timer: NodeJS.Timeout | undefined;
+        try {
+          await Promise.race([
+            database?.close(),
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(() => reject(new Error('Database shutdown deadline')), Math.max(0, deadline - performance.now()));
+            }),
+          ]);
+        } finally {
+          clearTimeout(timer);
+        }
+      }
     } catch (error) {
       console.error('Unable to close game server:', error);
       process.exitCode = 1;
     } finally {
+      const persistence = server.readShutdownPersistence();
+      const db = database?.resources();
+      if (persistence?.unresolved) process.exitCode = 1;
+      const metrics = persistenceMetrics?.report();
+      persistenceMetrics?.stop();
+      const counters = metrics && Object.fromEntries(Object.entries(metrics.counters).filter(([name]) => /^(save|finalSave)/.test(name)));
+      const report = JSON.stringify({ event: 'game_server_shutdown', durationMs: performance.now() - started,
+        persistence, counters, samples: metrics?.samples, database: db, resources: server.readResources() });
       if (process.connected) process.disconnect?.();
+      // A foreground HTTP/DB operation can predate shutdown and still hold a
+      // connection. The process must release it at the absolute deadline.
+      if (db && (db.admitted || db.connections || db.waiting)) {
+        setTimeout(() => process.exit(1), 100);
+        process.stdout.write(report + '\n', () => process.exit(1));
+      } else console.log(report);
     }
   }
 
-  process.once('SIGINT', shutdown);
-  process.once('SIGTERM', shutdown);
-  process.once('disconnect', shutdown);
-  if (process.connected === false) await shutdown();
+  requestShutdown = () => { stopping ??= shutdown(); };
+  if (shutdownRequested || process.connected === false) requestShutdown();
 } catch (error) {
   await database?.close().catch(() => {});
   console.error('Unable to start game server:', error);

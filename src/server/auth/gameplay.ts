@@ -70,6 +70,7 @@ export function createGameplayAuth(options: GameplayAuthOptions, hooks: {
   neutralize: (playerId: string) => void;
   despawn: (playerId: string) => void;
   blocksLoad: (characterId: string, accountId: string) => boolean;
+  hasPersistenceCapacity?: () => boolean;
 }, metrics?: ServerMetrics) {
   const connections = new Map<WebSocket, Connection>();
   const accounts = new Map<string, Entity>();
@@ -105,6 +106,7 @@ export function createGameplayAuth(options: GameplayAuthOptions, hooks: {
     characters.delete(entity.characterId);
     players.delete(entity.playerId);
     retaining.delete(entity);
+    if (entity.controller) hooks.neutralize(entity.playerId);
     entity.controller = undefined;
     hooks.despawn(entity.playerId);
     if (expiredAt !== undefined) {
@@ -151,7 +153,7 @@ export function createGameplayAuth(options: GameplayAuthOptions, hooks: {
     return connections.get(socket) === connection && socket.readyState === socket.OPEN;
   }
   function enforce(socket: WebSocket, connection: Connection, now: number, wall: number) {
-    if (!isCurrent(socket, connection)) return false;
+    if (stopping || !isCurrent(socket, connection)) return false;
     const { context, phase, admissionDeadline, jobDeadline } = connection;
     if (context && (now >= context.tokenDeadline || now >= context.sessionDeadline ||
         wall >= context.accessExpiresAt || wall >= context.sessionExpiresAt)) {
@@ -368,6 +370,10 @@ export function createGameplayAuth(options: GameplayAuthOptions, hooks: {
       if (!candidate && characters.size >= MAX_PLAYERS) {
         if (metrics) metrics.counts.entityCapacityRejections++;
         end(socket, 'SERVER_FULL', undefined, true);
+        return;
+      }
+      if (!candidate && hooks.hasPersistenceCapacity?.() === false) {
+        end(socket, 'CHARACTER_SAVE_PENDING', undefined, true);
         return;
       }
       const entity: Entity = candidate ?? { accountId: context.accountId, characterId, playerId: randomUUID(), mapId: character!.mapId };

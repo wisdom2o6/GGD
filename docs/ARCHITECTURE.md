@@ -1,5 +1,11 @@
 # Kiến trúc GGD
 
+## Finalization và shutdown Phase 3.5C
+
+Phase 3.5D dùng slot job vừa hoàn tất để tiếp tục dispatch từ cùng hàng đợi khi qua cổng foreground. Việc đưa autosave mới đến hạn vào queue vẫn dùng timer. Finalization credit thời gian retry đã đủ hạn nhưng còn xếp hàng khi gặp lại `57P03`. [Bằng chứng scheduler](benchmarks/PERSISTENCE_ACCEPTANCE.md)
+
+Registry thu hồi controller và chụp X/Y trước despawn. Scheduler dùng cùng hai job và trần 64 owner cho autosave, final save và recovery. PostgreSQL CAS bảo vệ version. COMMIT chưa xác nhận có thể được kiểm bằng đọc khóa hàng. Shutdown đóng admission và mô phỏng trước khi chụp entity active/retained, sau đó drain và đóng pool theo một deadline. [Kiến trúc finalization](design/CHARACTER_FINALIZATION.md)
+
 ## Controller và entity Phase 3.5B
 
 Registry xác thực tách controller theo socket khỏi entity theo account, character và UUID runtime. Mất controller làm rỗng intent, còn entity tiếp tục mô phỏng và giữ persistence owner trong grace. JOIN có thể reserve controller mới trên cùng entity sau khi PostgreSQL xác nhận quyền. Slot connection và slot world được đếm độc lập. [Vòng đời và race](design/CHARACTER_RESUME.md)

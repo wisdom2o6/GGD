@@ -16,7 +16,7 @@ import { createGameplayAuth, type GameplayAuthOptions } from './auth/gameplay.ts
 import { isLoopback } from './auth/config.ts';
 import type { ServerMetrics } from './metrics/ServerMetrics.ts';
 import type { LatencyTrace } from './metrics/LatencyTrace.ts';
-import { createPositionPersistence, type CharacterLoad, type PersistenceOptions } from './characters/persistence.ts';
+import { createPositionPersistence, SHUTDOWN_DRAIN_MS, type CharacterLoad, type PersistenceOptions } from './characters/persistence.ts';
 
 interface ClientSession {
   playerId?: string;
@@ -43,6 +43,7 @@ interface ServerOptions {
   httpListener?: RequestListener;
   authenticated?: GameplayAuthOptions;
   persistence?: PersistenceOptions;
+  persistenceMetrics?: ServerMetrics;
 }
 
 const MESSAGES_PER_SECOND = 60;
@@ -71,6 +72,7 @@ export async function startGameServer({
   httpListener,
   authenticated,
   persistence,
+  persistenceMetrics,
 }: ServerOptions = {}) {
   if (!Number.isSafeInteger(tickRate) || !Number.isSafeInteger(snapshotRate) ||
     snapshotRate < 1 || tickRate < snapshotRate || tickRate > 1000) {
@@ -84,8 +86,10 @@ export async function startGameServer({
   let auth: ReturnType<typeof createGameplayAuth> | undefined;
   const world = new GameWorld(combatMode, metrics, trace, authenticated
     ? (attacker, target) => auth?.damaged(attacker, target) : undefined);
-  const saves = authenticated && persistence && createPositionPersistence(persistence, id => world.position(id), metrics);
+  const saves = authenticated && persistence &&
+    createPositionPersistence(persistence, id => world.position(id), persistenceMetrics ?? metrics);
   const sessions = new Map<WebSocket, ClientSession>();
+  let shuttingDown = false;
   let pendingHandshakes = 0;
   const closeObserved = new WeakMap<WebSocket, number>();
   auth = authenticated && createGameplayAuth(authenticated, {
@@ -96,10 +100,17 @@ export async function startGameServer({
       world.despawn(id);
     },
     blocksLoad: (id, accountId) => saves?.blocksLoad(id, accountId) ?? false,
+    hasPersistenceCapacity: () => saves?.hasCapacity() ?? true,
   }, metrics);
   const http = httpListener && createServer({
     maxHeaderSize: 8192, headersTimeout: 10_000, requestTimeout: 10_000, connectionsCheckingInterval: 1000,
-  }, httpListener);
+  }, (request, response) => {
+    if (shuttingDown) {
+      response.writeHead(503).end();
+      return;
+    }
+    httpListener(request, response);
+  });
   const webSocketOptions = {
     ...(http ? { server: http } : { host, port }),
     maxPayload: authenticated ? MAX_AUTH_MESSAGE_BYTES : MAX_CLIENT_MESSAGE_BYTES,
@@ -121,6 +132,7 @@ export async function startGameServer({
     },
     closeTimeout: 2000,
     verifyClient({ req }: { req: IncomingMessage }, done: (accept: boolean, status?: number) => void) {
+      if (shuttingDown) return done(false, 503);
       if (authenticated) {
         if (req.headers.origin !== authenticated.origin) return done(false, 403);
         if (req.url !== AUTH_PATH) return done(false, 404);
@@ -234,7 +246,7 @@ export async function startGameServer({
 
   function joinWorld(socket: WebSocket, playerId: string, character?: CharacterLoad) {
     const session = sessions.get(socket);
-    if (!session || socket.readyState !== WebSocket.OPEN) return;
+    if (shuttingDown || !session || socket.readyState !== WebSocket.OPEN) return;
     const resumed = !!auth && !character;
     if (!(resumed ? world.position(playerId) : world.spawn(playerId, character?.position))) {
       rejectMessage(socket, 'SERVER_FULL');
@@ -269,6 +281,7 @@ export async function startGameServer({
   }
 
   function handleMessage(socket: WebSocket, session: ClientSession, data: RawData, binary: boolean) {
+    if (shuttingDown) return;
     const bytes = (metrics || (auth && binary)) ?
       (Array.isArray(data) ? data.reduce((total, chunk) => total + chunk.byteLength, 0) : data.byteLength) : 0;
     if (metrics) {
@@ -603,22 +616,26 @@ export async function startGameServer({
     port: (server.address() as { port: number }).port,
     readResources,
     revokeAuthSession: (sessionId: string) => auth?.revoke(sessionId),
-    close() {
-      closing ??= Promise.all([saves?.close(), new Promise<void>((resolve, reject) => {
-        clearInterval(simulation);
-        clearInterval(heartbeat);
-        auth?.stop();
-        world.drainCombatEvents();
+    readShutdownPersistence: () => saves ? saves.getShutdownSummary() : undefined,
+    close(deadline = performance.now() + SHUTDOWN_DRAIN_MS) {
+      if (closing) return closing;
+      shuttingDown = true;
+      clearInterval(simulation);
+      clearInterval(heartbeat);
+      saves?.prepareShutdown(deadline);
+      auth?.stop();
+      world.drainCombatEvents();
+      closing = Promise.allSettled([saves?.close(), new Promise<void>((resolve, reject) => {
         const sockets = [...server.clients];
         const socketsClosed = Promise.all(sockets.map((socket) => new Promise<void>((done) => {
           socket.once('close', () => done());
         })));
-        const deadline = setTimeout(() => {
+        const transportTimer = setTimeout(() => {
           for (const socket of server.clients) socket.terminate();
-        }, 1000);
+        }, Math.min(1000, Math.max(0, deadline - performance.now())));
         server.close((error) => {
           void socketsClosed.then(() => {
-            clearTimeout(deadline);
+            clearTimeout(transportTimer);
             if (error) reject(error);
             else resolve();
           });
@@ -627,7 +644,10 @@ export async function startGameServer({
       }), http ? new Promise<void>((resolve, reject) => {
         http.close(error => error ? reject(error) : resolve());
         http.closeAllConnections();
-      }) : undefined]).then(() => undefined);
+      }) : undefined]).then(results => {
+        const failed = results.find(result => result.status === 'rejected');
+        if (failed) throw failed.reason;
+      });
       return closing;
     },
   };

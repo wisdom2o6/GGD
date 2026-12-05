@@ -4,6 +4,8 @@ import { getHeapSpaceStatistics } from 'node:v8';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer, connect as connectTcp } from 'node:net';
+import { Session as InspectorSession } from 'node:inspector/promises';
+import { PerformanceObserver } from 'node:perf_hooks';
 import { LatencyTrace } from '../../src/server/metrics/LatencyTrace.ts';
 import { Samples, ServerMetrics } from '../../src/server/metrics/ServerMetrics.ts';
 
@@ -23,8 +25,41 @@ let cutDatabaseLink;
 let revoke;
 let persistence;
 let saveFaultUntil = 0;
+let collectFinalization = false;
+let persistenceTrace;
+let checkpoints;
+let cpuProfile;
+let gc;
+let gcObserver;
+let traceCount = 0;
+function recordPersistence(generation, event, value) {
+  if (!persistenceTrace) return;
+  persistenceTrace[traceCount++ % 16_384] = { at: performance.now(), generation, event, value };
+}
+function traceReport() {
+  if (!persistenceTrace) return undefined;
+  const offset = traceCount > persistenceTrace.length ? traceCount % persistenceTrace.length : 0;
+  return { count: traceCount, dropped: Math.max(0, traceCount - persistenceTrace.length),
+    events: persistenceTrace.slice(offset).concat(persistenceTrace.slice(0, offset)) };
+}
 if (authOption) {
-  const { schema, scenario, origin, gameplay, autosave, retention } = JSON.parse(authOption);
+  const options = JSON.parse(authOption);
+  const { schema, scenario, origin, gameplay, autosave, retention } = options;
+  collectFinalization = Boolean(options.collectFinalization);
+  if (options.persistenceTrace) persistenceTrace = [];
+  if (options.verifyCheckpoints) checkpoints = new Map();
+  if (options.cpuProfile) {
+    cpuProfile = new InspectorSession();
+    cpuProfile.connect();
+    await cpuProfile.post('Profiler.enable');
+    await cpuProfile.post('Profiler.setSamplingInterval', { interval: 5000 });
+  }
+  if (options.collectGc) {
+    gcObserver = new PerformanceObserver(entries => {
+      for (const item of entries.getEntries()) gc?.add(item.duration);
+    });
+    gcObserver.observe({ entryTypes: ['gc'] });
+  }
   const { readDatabaseConfig } = await import('../../src/server/db/config.ts');
   const { createDatabase, DatabaseError } = await import('../../src/server/db/database.ts');
   const { createAuthHttp } = await import('../../src/server/auth/http.ts');
@@ -35,7 +70,7 @@ if (authOption) {
     unavailable.port = '1';
     dbConfig.connectionString = unavailable.href;
   }
-  if (scenario === 'ws-outage') {
+  if (scenario === 'ws-outage' || scenario === 'finalization-outage') {
     // Isolate the fault to this benchmark's connections, leaving PostgreSQL and other clients running.
     const target = new URL(dbConfig.connectionString);
     const sockets = new Set();
@@ -92,17 +127,28 @@ if (authOption) {
       = await import('../../src/server/db/repositories.ts');
     const characters = createCharacterRepository(database);
     if (autosave) {
-      persistence = { ...autosave, canWrite: database.canStartBackground, async write(input) {
-        if (performance.now() < saveFaultUntil) throw new DatabaseError('57P03');
-        return characters.savePosition(input);
-      } };
+      const observe = generation => persistenceTrace ? (stage, ms) => recordPersistence(generation, stage, ms) : undefined;
+      persistence = {
+        ...autosave, canWrite: database.canStartBackground,
+        trace: persistenceTrace && recordPersistence,
+        recover: (input, signal) => characters.recoverPosition(input, signal, observe(input.generation)),
+        async write(input, signal) {
+          if (performance.now() < saveFaultUntil) throw new DatabaseError('57P03');
+          const result = await characters.savePosition(input, signal, observe(input.generation));
+          if (result.status === 'updated' && checkpoints) {
+            checkpoints.set(input.id, { id: input.id, x: input.x, y: input.y, version: result.version });
+          }
+          return result;
+        },
+      };
     }
     const { createAccessTokens, createRefreshSecret } = await import('../../src/server/auth/tokens.ts');
     const { PasswordService } = await import('../../src/server/auth/password.ts');
     const signer = createAccessTokens(authConfig);
     const fixtures = [];
-    const initialTtlMs = ['simultaneous', 'soak', 'stagger', 'saturation', 'persist-soak', 'persist-stress', 'resume-mixed', 'resume-soak'].includes(scenario)
-      ? 60_000 : 180_000;
+    const initialTtlMs = options.initialTtlMs ?? (
+      ['simultaneous', 'soak', 'stagger', 'saturation', 'persist-soak', 'persist-stress',
+        'resume-mixed', 'resume-soak', 'resume-extended', 'finalization-churn'].includes(scenario) ? 60_000 : 180_000);
     makeFixtures = async count => {
       if (fixtures.length || !Number.isInteger(count) || count < 1 || count > 64) throw Error('Invalid fixture count');
       const passwordHash = await new PasswordService(authConfig).hash(' phase33 isolated benchmark ');
@@ -119,12 +165,14 @@ if (authOption) {
           const secret = createRefreshSecret();
           const expiresAt = new Date(Date.now() + 3_600_000);
           const session = await sessions.create({ accountId: account.id, refreshTokenHash: secret.digest, expiresAt });
-          const position = /^(persist|resume)-/.test(scenario) ? { x: 320 + (index % 8) * 640 / 7,
-            y: 252 + Math.floor(index / 8) * 28.8 } : { x: 0, y: 0 };
+          const position = scenario === 'persist-idle' ? { x: 320, y: 252 } :
+            /^(persist|resume|finalization)-/.test(scenario) ? { x: 320 + (index % 8) * 640 / 7,
+              y: 252 + Math.floor(index / 8) * 28.8 } : { x: 0, y: 0 };
           const { character } = await characters.create({
             accountId: account.id, classId: sword.id, realmId: realm.id, mapId: arena.id, name: username.replace('_', '-'),
             ...position, stats: { base_hp: 100, base_mp: 100, base_attack: 10, base_defense: 5, move_speed: 350 },
           }, client);
+          checkpoints?.set(character.id, { id: character.id, x: position.x, y: position.y, version: character.version });
           fixtures.push({ accountId: account.id, sessionId: session.id, username, characterId: character.id,
             cookie: `ggd_refresh=${session.id}.${secret.secret}` });
         }
@@ -192,7 +240,7 @@ function heapCheckpoint() {
 
 function stop() {
   clearInterval(timer);
-  metrics.stop();
+  gcObserver?.disconnect();
   shutdown ??= server.close().finally(async () => {
     cutDatabaseLink?.();
     await database?.close();
@@ -212,12 +260,19 @@ process.on('message', async ({ id, request, sampleIntervalMs, count, indices }) 
     let value;
     if (request === 'fixture' && makeFixtures) value = await makeFixtures(count);
     else if (request === 'tokens' && makeTokens) value = await makeTokens(indices);
-    else if (request === 'cut-db' && cutDatabaseLink) cutDatabaseLink();
-    else if (request === 'save-fault' && persistence) saveFaultUntil = performance.now() + 3500;
+    else if (request === 'cut-db' && cutDatabaseLink) {
+      recordPersistence(0, 'relay-cut');
+      cutDatabaseLink();
+    } else if (request === 'save-fault' && persistence) {
+      saveFaultUntil = performance.now() + 3500;
+      recordPersistence(0, 'fault-until', saveFaultUntil);
+    }
     else if (request === 'hold-db' && authenticated && database) {
+      recordPersistence(0, 'pool-hold-start');
       const held = Array.from({ length: 12 }, () => database.query('SELECT pg_sleep(1.2)'));
       const peak = database.resources();
       const outcomes = await Promise.allSettled(held);
+      recordPersistence(0, 'pool-hold-end');
       value = { peak, rejected: outcomes.filter(item => item.status === 'rejected').length };
     } else if (request === 'start') {
       clearInterval(timer);
@@ -225,6 +280,13 @@ process.on('message', async ({ id, request, sampleIntervalMs, count, indices }) 
       const heap = heapCheckpoint();
       start = { time: performance.now(), tick: server.readResources().tick, heap };
       metrics.reset();
+      if (persistenceTrace) {
+        persistenceTrace = [];
+        traceCount = 0;
+        recordPersistence(0, 'measurement-start');
+      }
+      if (gcObserver) gc = new Samples();
+      if (cpuProfile) await cpuProfile.post('Profiler.start');
       if (auth) authSamples = { hash: new Samples(), database: new Samples(), routes: {}, errors: {} };
       readSample();
       timer = setInterval(readSample, sampleIntervalMs);
@@ -243,14 +305,34 @@ process.on('message', async ({ id, request, sampleIntervalMs, count, indices }) 
           errors: authSamples.errors, hashUsage: auth.hashUsage(),
         },
         heapDiagnostics: start.heap && { start: start.heap, end: heapCheckpoint() },
+        persistenceTrace: traceReport(),
+        gcPauseMs: gc?.summary(),
       };
+      if (cpuProfile) {
+        value.cpuProfile = (await cpuProfile.post('Profiler.stop')).profile;
+        cpuProfile.disconnect();
+        cpuProfile = undefined;
+      }
+      if (persistenceTrace) {
+        persistenceTrace = [];
+        traceCount = 0;
+      }
+      if (collectFinalization) metrics.reset();
     } else if (request === 'resources') value = server.readResources();
     else if (request === 'close') {
+      const started = performance.now();
       await stop();
+      const finalization = collectFinalization ? metrics.report() : undefined;
+      metrics.stop();
       value = {
         ...server.readResources(),
         database: database?.resources(),
         activeTimers: process.getActiveResourcesInfo().filter(type => type === 'Timeout').length,
+        shutdownMs: performance.now() - started,
+        shutdownPersistence: server.readShutdownPersistence?.(),
+        finalization,
+        persistenceTrace: traceReport(),
+        checkpoints: checkpoints && [...checkpoints.values()],
       };
     }
     if (process.connected) process.send({ id, value });

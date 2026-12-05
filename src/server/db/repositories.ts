@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { DatabaseError } from './database.ts';
-import type { Database, SqlExecutor } from './database.ts';
+import type { Database, SqlExecutor, TransactionOptions } from './database.ts';
 
 export interface AccountRow {
   id: string;
@@ -308,18 +308,28 @@ export function createCharacterRepository(database: Database) {
       });
     },
     updatePosition,
-    async savePosition(input: PositionUpdate & { mapId: string }) {
-      let wrote = false;
-      try {
-        return await database.transaction(async client => {
-          const result = await updatePosition(input, client);
-          wrote = result.status === 'updated';
-          return result;
-        }, { background: true });
-      } catch (error) {
-        if (wrote) throw new DatabaseError('POSITION_COMMIT_UNKNOWN');
-        throw error;
-      }
+    savePosition(input: PositionUpdate & { mapId: string }, signal?: AbortSignal, observe?: TransactionOptions['observe']) {
+      return database.transaction(async client => {
+        const result = await updatePosition(input, client);
+        if (result.status === 'updated') return result;
+        const scoped = await find<{ id: string }>(client,
+          'SELECT id FROM characters WHERE id = $1 AND account_id = $2 AND map_id = $3',
+          [input.id, input.accountId, input.mapId]);
+        return scoped ? result : { status: 'invalid' as const };
+      }, {
+        background: true, uncertainCommitCode: 'POSITION_COMMIT_UNKNOWN', signal, observe,
+      });
+    },
+    async recoverPosition(input: PositionUpdate & { mapId: string }, signal?: AbortSignal, observe?: TransactionOptions['observe']) {
+      return database.transaction(async client => {
+        const row = await find<Pick<CharacterRow, 'version' | 'saved_x' | 'saved_y'>>(client, `
+          SELECT version, saved_x, saved_y FROM characters
+          WHERE id = $1 AND account_id = $2 AND map_id = $3 FOR SHARE`,
+        [input.id, input.accountId, input.mapId]);
+        if (!row) return 'invalid' as const;
+        return row.version >= input.expectedVersion && row.saved_x === input.x && row.saved_y === input.y
+          ? 'equivalent' as const : 'different' as const;
+      }, { background: true, signal, observe });
     },
   };
 }

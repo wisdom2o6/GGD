@@ -49,6 +49,9 @@ function counters() {
     positionFallbacks: 0, saveScheduled: 0, saveSkipped: 0, saveStarted: 0, saveCompleted: 0,
     saveCoalesced: 0, saveRetries: 0, saveConflicts: 0, saveFailed: 0, saveUncertain: 0, saveDbBusy: 0,
     savePoolDeferred: 0,
+    finalSaveRequested: 0, finalSaveSkipped: 0, finalSaveCommitted: 0, finalSaveEquivalent: 0, finalSaveFailed: 0,
+    saveAdmissionBlocked: 0, saveInvalidScope: 0, saveRecoveryAttempts: 0, saveRecoveryRead: 0, saveRecoveryFailed: 0,
+    saveRetryExhausted: 0,
     retentionStarts: 0, retentionExpiries: 0, retentionBudgetExhausted: 0,
     retainedDamageContacts: 0, controllerGenerations: 0,
     duplicateControllers: 0, entityCapacityRejections: 0, resumeReservations: 0, resumeCompleted: 0,
@@ -68,6 +71,7 @@ export class ServerMetrics {
     'authJobs' | 'authAdmissionMs' | 'authRenewMs' | 'authRevalidationMs' | 'authRecheckIntervalMs' |
     'authRevocationCleanupMs' | 'authSyncMs' | 'characterLookupMs' |
     'saveQueueWaitMs' | 'saveDurationMs' | 'saveQueueDepth' | 'saveUnsavedAgeMs' | 'saveDirtyCharacters' |
+    'finalSaveQueueWaitMs' | 'finalSaveDurationMs' | 'finalizationMs' | 'shutdownDrainMs' |
     'retentionDurationMs' | 'retentionExpiryLagMs' | 'resumeSyncMs', Samples
   >();
   private readonly capacity: number;

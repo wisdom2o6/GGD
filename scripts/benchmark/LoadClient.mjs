@@ -50,7 +50,7 @@ export function createMeasurements() {
   return {
     active: false, started: 0, snapshotCount: 0, snapshotBytes: 0, inboundBytes: 0, outboundBytes: 0,
     sentActions: {}, pings: 0, pongs: 0, connects: 0, expectedCloses: 0, unexpectedCloses: 0,
-    capacityRetries: 0, failures: 0, errors: [], pausedTransportErrors: {},
+    capacityRetries: 0, failures: 0, errors: [], pausedTransportErrors: {}, unexpectedCloseCauses: {},
     tcpInboundBytes: 0, decode: new Samples(65536),
     rtt: new Samples(65536), intervals: new Samples(65536), jitter: new Samples(65536),
     authHandshake: new Samples(), authJoin: new Samples(), authInitial: new Samples(),
@@ -65,6 +65,7 @@ export function createMeasurements() {
         connects: this.connects, expectedCloses: this.expectedCloses, unexpectedCloses: this.unexpectedCloses,
         capacityRetries: this.capacityRetries,
         failures: this.failures, errors: this.errors, pausedTransportErrors: this.pausedTransportErrors,
+        unexpectedCloseCauses: this.unexpectedCloseCauses,
         rttMs: this.rtt.summary(),
         tcpInboundBytes: this.tcpInboundBytes, snapshotDecodeMs: this.decode.summary(),
         snapshotIntervalMs: this.intervals.summary(), snapshotJitterMs: this.jitter.summary(),
@@ -189,7 +190,7 @@ export class LoadClient {
           }
         })) this.delayOverflow();
       });
-      this.socket.once('close', (code) => {
+      this.socket.once('close', (code, reason) => {
         if (measurements.active) this.measureTransport();
         clearTimeout(timeout);
         this.inbound.clear();
@@ -200,6 +201,10 @@ export class LoadClient {
           if (this.intentionalClose || this.wasSlow) measurements.expectedCloses++;
           else {
             measurements.unexpectedCloses++;
+            const closeReason = reason?.toString();
+            const cause = ['AUTH_EXPIRED', 'AUTH_REVOKED', 'AUTH_UNAVAILABLE'].includes(closeReason) ? closeReason
+              : [1001, 1006, 1013, 4401].includes(code) ? String(code) : 'other';
+            measurements.unexpectedCloseCauses[cause] = (measurements.unexpectedCloseCauses[cause] ?? 0) + 1;
             if (cohort) cohort.unexpectedCloses++;
           }
         }

@@ -62,7 +62,7 @@ Phase 3.0 rà soát Chương 1–2 của báo cáo WQL. Phase 3.1 triển khai P
 
 - **3.5A · Load & Save Foundation** nạp X/Y, autosave theo version và chờ write cũ giải quyết trước khi cấp quyền ghi mới. [Thiết kế](design/CHARACTER_PERSISTENCE.md)
 - **3.5B · Disconnect Grace & Entity Resume** triển khai giữ entity theo profile phát triển, combat tiếp diễn và cấp controller mới sau JOIN/ACK. Cần duyệt chính sách sản phẩm và giới hạn còn lại của BR58. [Vòng đời](design/CHARACTER_RESUME.md)
-- **3.5C · Final Save, Shutdown & Recovery** chốt chụp state cuối, xử lý deadline khi shutdown và phục hồi sau lỗi.
-- **3.5D · Persistence Stress Test & Acceptance** chạy stress cho cả vòng đời persistence, disconnect, resume và recovery.
+- **3.5C · Final Save, Shutdown & Recovery** triển khai chụp X/Y tại despawn, drain theo deadline và phục hồi checkpoint PostgreSQL. [Thiết kế](design/CHARACTER_FINALIZATION.md) · [Bằng chứng](benchmarks/CHARACTER_FINALIZATION.md)
+- **3.5D · Persistence Stress Test & Acceptance** tái lập cổng lỗi, sửa scheduler và xác minh sức chứa, fault, soak và recovery. [Nghiệm thu Phase 3.5](PHASE_3_5_ACCEPTANCE.md)
 
 Phase 3.6 dành cho UI tài khoản và nhân vật. [Tài liệu bàn giao](PHASE_3_HANDOFF.md)

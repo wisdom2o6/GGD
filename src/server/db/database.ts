@@ -6,6 +6,13 @@ export interface SqlExecutor {
   query<Row extends QueryResultRow>(sql: string, values?: unknown[]): Promise<QueryResult<Row>>;
 }
 
+export interface TransactionOptions {
+  background?: boolean;
+  signal?: AbortSignal;
+  uncertainCommitCode?: string;
+  observe?: (stage: 'acquire' | 'begin' | 'statement' | 'commit', durationMs: number) => void;
+}
+
 export class DatabaseError extends Error {
   readonly code: string;
 
@@ -54,7 +61,16 @@ export function createDatabase(config: DatabaseConfig, schema = 'public') {
     if (admitted >= limit) throw new DatabaseError('DB_BUSY');
     admitted++;
     try {
-      return await operation(await pool.connect());
+      const client = await pool.connect();
+      // Checked-out pg clients can emit a transport error as well as rejecting
+      // the active query. Keep the event handled until the client is released.
+      const onTransportError = () => {};
+      client.on('error', onTransportError);
+      try {
+        return await operation(client);
+      } finally {
+        client.off('error', onTransportError);
+      }
     } catch (error) {
       throw safeError(error);
     } finally {
@@ -81,16 +97,53 @@ export function createDatabase(config: DatabaseConfig, schema = 'public') {
         }
       });
     },
-    transaction<T>(operation: (client: SqlExecutor) => Promise<T>, options?: { background?: boolean }) {
+    transaction<T>(operation: (client: SqlExecutor) => Promise<T>, options?: TransactionOptions) {
+      const observe = options?.observe;
+      const requested = observe ? performance.now() : 0;
       return use(async client => {
+        observe?.('acquire', performance.now() - requested);
         let discard = false;
+        let committing = false;
+        const signal = options?.signal;
+        let cleanup: (() => void) | undefined;
+        // Destroy the checked-out connection on cancellation. The guarded executor
+        // cannot submit another statement even if its caller later resumes.
+        const cancelled = new Promise<never>((_, reject) => {
+          if (signal?.aborted) return;
+          signal?.addEventListener('abort', onAbort, { once: true });
+          function onAbort() { reject(new DatabaseError('POSITION_DEADLINE')); }
+          cleanup = () => signal?.removeEventListener('abort', onAbort);
+        });
+        function query<Row extends QueryResultRow>(sql: string, values?: unknown[]) {
+          if (signal?.aborted) throw new DatabaseError('POSITION_DEADLINE');
+          const result = client.query<Row>(sql, values);
+          return signal ? Promise.race([result, cancelled]) : result;
+        }
+        let commitAcknowledged = false;
         try {
-          await client.query('BEGIN');
-          const result = await operation(client);
-          const commit = await client.query('COMMIT');
+          const begun = observe ? performance.now() : 0;
+          try { await query('BEGIN'); } finally { observe?.('begin', performance.now() - begun); }
+          const started = observe ? performance.now() : 0;
+          let result: T;
+          try { result = await operation(signal ? { query } : client); }
+          finally { observe?.('statement', performance.now() - started); }
+          committing = !signal?.aborted;
+          const submitted = observe ? performance.now() : 0;
+          const commit = await query('COMMIT').finally(() => observe?.('commit', performance.now() - submitted));
+          commitAcknowledged = true;
           if (commit.command !== 'COMMIT') throw new DatabaseError('TRANSACTION_ABORTED');
           return result;
         } catch (error) {
+          if (options?.uncertainCommitCode || signal?.aborted) {
+            discard = true;
+            const failure = safeError(error);
+            if (committing && !commitAcknowledged && options?.uncertainCommitCode) {
+              const unknown = new DatabaseError(options.uncertainCommitCode);
+              unknown.cause = failure;
+              throw unknown;
+            }
+            throw failure;
+          }
           try {
             await client.query('ROLLBACK');
           } catch {
@@ -99,6 +152,7 @@ export function createDatabase(config: DatabaseConfig, schema = 'public') {
           }
           throw error;
         } finally {
+          cleanup?.();
           client.release(discard);
         }
       }, options?.background);

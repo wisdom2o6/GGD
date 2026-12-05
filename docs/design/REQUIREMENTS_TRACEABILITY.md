@@ -14,6 +14,10 @@ ID giữ nguyên từ Chương 2. [Danh mục nguồn](ACADEMIC_SOURCE_REFERENCE
 
 **Cập nhật Phase 3.5B.** FR12, FR17, BR12 và BR55–BR60 có vòng đời entity tách socket, re-auth và kiểm chủ trong JOIN, reserve theo thế hệ và ACK mới. BR58 được kiểm trong cửa sổ grace với combat authoritative. Hết retention hoặc restart vẫn có đường fresh với X/Y đã commit. [Thiết kế](CHARACTER_RESUME.md) · [Bằng chứng](../benchmarks/CHARACTER_RESUME.md)
 
+**Cập nhật Phase 3.5C.** FR10 có final CAS X/Y và recovery qua khóa hàng. FR12/FR17, BR56/BR59/BR60 có bằng chứng fresh JOIN sau finalization và restart qua kiểm chủ, fence và ACK. BR58 vẫn chỉ có kết quả cho combat trong retention. [Thiết kế](CHARACTER_FINALIZATION.md) · [Bằng chứng](../benchmarks/CHARACTER_FINALIZATION.md)
+
+**Cập nhật Phase 3.5D.** FR09 và BR13 được kiểm qua load X/Y và fallback có ACK. FR10 có bằng chứng version quan sát độc lập khi rớt COMMIT request/reply. FR12, FR17, BR12 và BR55–BR60 được kiểm qua sức chứa 64 retained/finalizing, auth/ownership, ACK và resume/fresh. BR57 tiếp tục dùng hồi quy đối chiếu sequence và action cũ. Phạm vi BR58 vẫn nằm trong retention và thiếu continuity combat sau fresh load. [Phân loại nghiệm thu](../PHASE_3_5_ACCEPTANCE.md) · [Bằng chứng](../benchmarks/PERSISTENCE_ACCEPTANCE.md)
+
 ## Tài khoản, nhân vật và kết nối
 
 | ID | Thiết kế học thuật | Hiện trạng | Trạng thái | Khoảng cách | Pha đích | Kiểm thử cần có | Quyết định cần duyệt |
@@ -27,10 +31,10 @@ ID giữ nguyên từ Chương 2. [Danh mục nguồn](ACADEMIC_SOURCE_REFERENCE
 | FR07 | Xem và chọn nhân vật thuộc tài khoản | GET roster/chi tiết và JOIN kiểm lại quyền | Đạt API/WS | UI chọn nhân vật | 3.4, 3.6 | Roster theo account, từ chối chi tiết/JOIN khác chủ | Luồng UI nhiều tab |
 | FR08 | Quản lý HP, MP, tấn công, level, cảnh giới | Stats gốc, level, experience và realm lưu và đọc qua API | Một phần | Ánh xạ thuộc tính runtime, MP, progression | 3.4 và pha sau | Stats cùng transaction, BIGINT chính xác | Công thức, persistence HP/MP |
 | FR09 | Vị trí, hướng và trạng thái trong thế giới | GameWorld authoritative, nạp X/Y hợp lệ khi JOIN và fallback theo slot | Một phần | Khôi phục state runtime khi resume | 3.5A, 3.5B | Snapshot đầu khớp X/Y đã ghi | Điều kiện giữ entity và state |
-| FR10 | Lưu và khôi phục tiến trình | Autosave X/Y có CAS, nạp tọa độ qua restart | Một phần | Final save, recovery và progression | 3.5A, 3.5C | Đọc vị trí sau restart, xung đột version, retry | Chính sách checkpoint và progression |
+| FR10 | Lưu và khôi phục tiến trình | Autosave, final CAS và recovery X/Y đã commit qua restart | Một phần | Progression | 3.5A, 3.5C | Restart sau shutdown/crash, CAS conflict, COMMIT chưa xác nhận | Chính sách progression |
 | FR11 | WebSocket gameplay sau xác thực | Auth subprotocol, JWT/DB guard và JOIN | Đạt auth-enabled WS | Đưa luồng vào UI tài khoản | 3.3 | Guest bypass, sai Origin, JWT sai, legacy/compact | Guest dev dùng mode riêng |
-| FR12 | Ánh xạ mỗi kết nối với nhân vật | Socket bind session/account và thế hệ controller trên entity theo Character ID/UUID | Đạt 3.5B local | Recovery khi restart | 3.5B, 3.5C | Controller trùng và cleanup callback cũ | Chính sách grace |
-| FR17 | Nối lại và đồng bộ trạng thái hiện tại | Re-auth, resume cùng UUID và full snapshot khi còn grace. Fresh nạp X/Y sau expiry | Đạt trong grace local | Recovery sau restart | 3.5B, 3.5C | Fresh ACK, giữ HP/vị trí/cooldown, chờ save | Chính sách grace và recovery |
+| FR12 | Ánh xạ mỗi kết nối với nhân vật | Socket bind session/account và thế hệ controller trên entity theo Character ID/UUID | Đạt local | Phạm vi một tiến trình | 3.5B, 3.5C | Controller trùng, callback cũ và JOIN có ACK sau restart | Chính sách grace |
+| FR17 | Nối lại và đồng bộ trạng thái hiện tại | Resume đầy đủ trong grace, fresh nạp X/Y đã commit sau expiry hoặc restart | Đạt local theo phạm vi lưu | Transient combat không khôi phục qua fresh | 3.5B, 3.5C | Fresh ACK, giữ HP trong grace, chờ save và kiểm checkpoint | Chính sách grace và recovery |
 | BR01 | Username/email duy nhất | UNIQUE tại PostgreSQL và canonical hóa ASCII | Đạt HTTP | Theo dõi enumeration do 409 | 3.2 | Trùng username và trùng email đồng thời | Cùng mã lỗi duplicate |
 | BR02 | Trường bắt buộc và hợp định dạng | Schema JSON, email, username và Unicode password | Đạt HTTP | Email ownership ở pha sau | 3.2 | Kiểu sai, quá dài, email sai và confirmation | HTTP body UTF-8 tối đa 8 KiB |
 | BR03 | Băm an toàn, UC01 nêu Argon2id | Async Argon2id và PHC trong PostgreSQL | Đạt HTTP | Danh sách mật khẩu đã lộ và chính sách rehash | 3.2 | Verify đúng/sai, salt, queue và hash trong DB | Chi phí, ngân sách đã cấu hình |
@@ -46,11 +50,11 @@ ID giữ nguyên từ Chương 2. [Danh mục nguồn](ACADEMIC_SOURCE_REFERENCE
 | BR13 | Vị trí/trạng thái ban đầu do server | Server nạp X/Y theo bán kính, fallback theo slot khi tọa độ lỗi | Đạt ở JOIN 3.5A | Spawn và resume theo chính sách grace | 3.5A, 3.5B | Tọa độ ngoài biên, map sai, stats thiếu | Quy tắc resume |
 | BR14 | Input sau join và đồng bộ ban đầu | Tick và challenge ACK sau snapshot đầu | Đạt auth-enabled | Kiểm lại khi tích hợp resume | 3.3 | Input trước AUTH, JOIN, ACK và ACK sai | Giữ state authoritative |
 | BR55 | Phát hiện kết nối không hoạt động | Heartbeat, deadline và backpressure thu hồi controller, giữ entity theo grace | Đạt local | Soak dài hạn và mạng ngoài loopback | 3.5B, 3.5D | Socket câm, slow reader, close và 64 slot | Chính sách vận hành |
-| BR56 | Resume phải xác thực và kiểm chủ | AUTH mới, đọc quyền trong PostgreSQL và kiểm lại lease/deadline khi reserve và ACK | Đạt 3.5B local | Recovery sau restart | 3.5B, 3.5C | Sai chủ, revoke, logout lookup, JWT/lease hết hạn | Chính sách resume sau restart |
+| BR56 | Resume phải xác thực và kiểm chủ | AUTH mới, đọc quyền trong PostgreSQL và kiểm lại lease/deadline khi reserve và ACK | Đạt local | Stress theo Phase 3.5D | 3.5B, 3.5C | Sai chủ sau restart, revoke, logout lookup, JWT/lease hết hạn | Chính sách resume sau restart |
 | BR57 | Không replay input chiến đấu hết hạn | Release xóa action/intent. ACK mới mở sequence theo socket mới | Đạt 3.5B local | Hồi quy dài hạn khi churn | 3.5B, 3.5D | Clear queue/buffer, ACK cũ, input trước ACK | Chốt giao thức trước phát hành |
 | BR58 | Mất kết nối không cho miễn nhiễm hay đổi kết quả | Trong grace, melee/phi kiếm/Dummy vẫn gây sát thương và defeat/respawn tiếp tục | Một phần | Hết hạn, fresh load và restart có thể làm mất transient combat | 3.5B–3.5D | Hit và defeat khi detached, resume trong respawn, hard cap | Duyệt grace, hệ quả sau expiry và recovery |
-| BR59 | Khôi phục từ trạng thái server hiện tại | Full snapshot lấy trực tiếp từ entity khi resume. Fresh đọc X/Y đã commit | Đạt trong grace local | Recovery sau restart | 3.5B, 3.5C | Resume sau hit/defeat, giữ version runtime | Trạng thái giữ qua restart |
-| BR60 | Không sinh nhiều entity/controller cho cùng nhân vật khi nối lại | Entity giữ Character ID và account, CAS cũ giữ barrier sau despawn | Đạt một tiến trình local | Recovery sau restart | 3.5B, 3.5C | 64 retained, JOIN cạnh tranh, callback cũ và pending save | Quyền takeover và recovery |
+| BR59 | Khôi phục từ trạng thái server hiện tại | Full snapshot từ entity khi resume. Fresh đọc X/Y đã commit sau restart | Đạt local theo phạm vi lưu | HP và transient combat được tạo lại | 3.5B, 3.5C | Resume sau hit/defeat, khôi phục checkpoint sau crash | Trạng thái giữ qua restart |
+| BR60 | Không sinh nhiều entity/controller cho cùng nhân vật khi nối lại | Registry giữ owner sau despawn, CAS và khóa hàng giới hạn hiệu lực của writer cũ trước fresh JOIN | Đạt một tiến trình local | Đa tiến trình ngoài phạm vi | 3.5B, 3.5C | 64 retained, JOIN cạnh tranh, callback cũ và pending save | Quyền takeover và recovery |
 
 ## Chênh lệch gameplay và mạng cần rà soát
 

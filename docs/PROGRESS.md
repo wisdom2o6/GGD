@@ -133,6 +133,14 @@ JOIN xác thực nạp X/Y hợp lệ trước snapshot đầu. Scheduler gom t�
 
 Tách transport, controller, world entity và persistence owner. Entity mất controller tiếp tục nhận và gây sát thương theo luật combat hiện tại. JOIN cùng account xác minh lại quyền và reserve thế hệ controller mới, giữ UUID và state nếu còn hạn. Benchmark và kiểm thử dùng cả đường resume và fresh load sau expiry/restart. [Thiết kế](design/CHARACTER_RESUME.md) · [Bằng chứng](benchmarks/CHARACTER_RESUME.md)
 
+## Phase 3.5C
+
+Đã triển khai final save X/Y tại despawn, fence theo owner và version, đọc recovery khi COMMIT mất xác nhận, shutdown theo deadline và nạp checkpoint đã commit sau restart. Chrome và các ca lỗi dùng schema riêng trong PostgreSQL test. Giới hạn BR58 sau khi entity rời mô phỏng và kết quả của từng workload được ghi trong báo cáo. [Thiết kế](design/CHARACTER_FINALIZATION.md) · [Bằng chứng](benchmarks/CHARACTER_FINALIZATION.md)
+
+## Phase 3.5D
+
+Tái lập các cổng trượt của 3.5C trong source export cô lập. Trace phân biệt backlog do nhịp poll của autosave và retry finalization cộng lại thời gian đã đợi foreground. Scheduler lấp slot vừa giải phóng và điều chỉnh hẹp khoảng chờ sau lỗi `57P03`. Hai cổng đạt trong ba lượt chạy lại. Kiểm PostgreSQL thật ở cả hai phía COMMIT, cùng 64 owner finalizing và barrier JOIN. Soak chạy lại 64 client đủ 1.800 giây, đạt và xác nhận 64/64 projection khi shutdown. Trạng thái **LOCALLY ACCEPTED** trong phạm vi loopback. [Báo cáo và ledger](benchmarks/PERSISTENCE_ACCEPTANCE.md) · [Nghiệm thu Phase 3.5](PHASE_3_5_ACCEPTANCE.md)
+
 ## Giới hạn
 
 Thế giới online nằm trong RAM, giới hạn 64 phiên và cho phép người chơi đi xuyên qua nhau. Dummy, phi kiếm, HP, hiệu ứng xác nhận và người chơi từ xa hiển thị trễ khoảng 100 ms ở cấu hình mặc định. Kiếm tồn tại giữa hai snapshot có thể chỉ hiện vòng impact và số sát thương. Hai đòn PvP cùng tick chịu quy tắc ưu tiên xoay. Lượt tiếp xúc tại nơi đông người, stagger Parry và khả năng né phi kiếm cần kiểm thử cân bằng dưới độ trễ thật. Baseline hiện đo loopback và delay JSON mô phỏng. Máy chủ chưa dùng prediction, rollback hoặc kiểm thử tải production.

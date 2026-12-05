@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { fork, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { connect, createServer, type Socket } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -57,7 +58,8 @@ function peer(port: number, protocol = AUTH_COMPACT_PROTOCOL, roster: Map<string
       if (index >= 0) return messages.splice(index, 1)[0];
       await delay(5);
     }
-    throw new Error(`Missing WebSocket message ${type} ${code ?? ''}`);
+    const errors = messages.map(readObject).filter(message => message?.type === 'error').map(message => message!.code);
+    throw new Error(`Missing WebSocket message ${type} ${code ?? ''} (errors: ${errors.join(', ')})`);
   }
   let selectedId: string | undefined;
   async function auth(accessToken: string) {
@@ -80,7 +82,8 @@ function peer(port: number, protocol = AUTH_COMPACT_PROTOCOL, roster: Map<string
     }
     throw new Error('No matching snapshot');
   }
-  return { socket, opened: once(socket, 'open'), closed, send, select, next, auth, join, snapshot };
+  return { socket, opened: once(socket, 'open'), closed, send, select, next, auth, join, snapshot,
+    clearMessages: () => { messages.length = 0; } };
 }
 
 function deferred() {
@@ -97,6 +100,18 @@ async function until<T>(read: () => Promise<T | undefined>) {
   throw Error('Timed out observing persistence');
 }
 const movement = (seq: number) => ({ seq, move: { x: 1, y: 0 }, aim: { x: 1, y: 0.5 } });
+
+async function settledPosition(client: ReturnType<typeof peer>, playerId: string, seq: number) {
+  let previous: SnapshotMessage['players'][number] | undefined;
+  for (let i = 0; i < 20; i++) {
+    const frame = await client.snapshot(snapshot => snapshot.players.some(player =>
+      player.id === playerId && player.lastProcessedSeq === seq));
+    const player = frame.players.find(player => player.id === playerId)!;
+    if (previous?.x === player.x && previous.y === player.y) return player;
+    previous = player;
+  }
+  throw new Error('Player continued moving after neutral input');
+}
 
 test('authenticated WebSockets with real PostgreSQL', { timeout: 90_000 }, async t => {
   const dbConfig = readDatabaseConfig(process.env, true);
@@ -289,7 +304,19 @@ test('authenticated WebSockets with real PostgreSQL', { timeout: 90_000 }, async
 
     await t.test('retention releases capacity independently of 64 transports and rejects an unrelated fresh entity', async sub => {
       let clock = 0;
-      const f = await fixture(sub, { retention: { graceMs: 100, hardLimitMs: 200, quietMs: 25, now: () => clock } });
+      const releaseFinalSaves = deferred();
+      sub.after(() => releaseFinalSaves.resolve());
+      const repository = createCharacterRepository(db);
+      const f = await fixture(sub, {
+        retention: { graceMs: 100, hardLimitMs: 200, quietMs: 25, now: () => clock },
+        persistence: {
+          canWrite: db.canStartBackground,
+          async write(input, signal) {
+            await releaseFinalSaves.promise;
+            return repository.savePosition(input, signal);
+          },
+        },
+      });
       const owners: Awaited<ReturnType<typeof identity>>[] = [];
       for (let i = 0; i < 64; i++) owners.push(await identity());
       const outside = await identity();
@@ -332,6 +359,25 @@ test('authenticated WebSockets with real PostgreSQL', { timeout: 90_000 }, async
       clock = 200;
       await accepted.next('error', 'CHARACTER_RETENTION_EXPIRED');
       await until(async () => f.server.readResources().players === 0 ? true : undefined);
+      await until(async () => f.server.readResources().persistenceActive === 2 ? true : undefined);
+      const burst = f.server.readResources();
+      assert.equal(burst.persistenceFinalizing, 64);
+      assert.equal(burst.persistenceQueue, 62);
+      for (const blockedToken of [await outside.token(), token, token]) {
+        const blocked = f.connect();
+        await blocked.opened;
+        await blocked.auth(blockedToken);
+        blocked.select();
+        await blocked.next('error', 'CHARACTER_SAVE_PENDING');
+        assert.equal(await blocked.closed, 1013);
+      }
+      assert.equal(f.server.readResources().players, 0);
+      releaseFinalSaves.resolve();
+      await until(async () => f.server.readResources().persistenceFinalizing === 0 ? true : undefined);
+      const saved = await db.query<{ version: number }>('SELECT version FROM characters WHERE id=ANY($1::uuid[])',
+        [owners.map(owner => owner.characterId)]);
+      assert.equal(saved.rowCount, 64);
+      assert(saved.rows.every(row => row.version === 1));
       const fresh = f.connect();
       await fresh.opened;
       await fresh.auth(await outside.token());
@@ -433,7 +479,7 @@ test('authenticated WebSockets with real PostgreSQL', { timeout: 90_000 }, async
         const a = await identity();
         const lostReply: typeof db = { ...db, async transaction(operation, options) {
           await db.transaction(operation, options);
-          throw new DatabaseError('DATABASE_IO');
+          throw new DatabaseError('POSITION_COMMIT_UNKNOWN');
         } };
         const f = await fixture(sub, { retention: {}, persistence: { intervalMs: 300, write: async input => {
           if (mode === 'uncertain') return createCharacterRepository(lostReply).savePosition(input);
@@ -569,7 +615,10 @@ test('authenticated WebSockets with real PostgreSQL', { timeout: 90_000 }, async
       });
       p.socket.close();
       await p.closed;
-      await until(async () => f.server.readResources().persistenceFinalizing === 0 ? true : undefined);
+      await until(async () => {
+        const state = f.server.readResources();
+        return state.sessionCount === 0 && state.persistenceFinalizing === 0 ? true : undefined;
+      });
       const committed = (await read())!;
       assert(committed.version >= saved.version);
       const checkRejoin = async (server: typeof f) => {
@@ -672,6 +721,10 @@ test('authenticated WebSockets with real PostgreSQL', { timeout: 90_000 }, async
         await delay(240);
         const latest = (await repository.findByOwner(a.characterId, a.accountId))!;
         assert.deepEqual([latest.saved_x, latest.saved_y, latest.version], [700, 350, 2]);
+        const attempted = { id: a.characterId, accountId: a.accountId, mapId: arena.id, expectedVersion: 2, x: 600, y: 350 };
+        assert.deepEqual(await repository.savePosition({ ...attempted, mapId: randomUUID() }), { status: 'invalid' });
+        assert.deepEqual(await repository.savePosition({ ...attempted, accountId: randomUUID() }), { status: 'invalid' });
+        assert.equal((await repository.findByOwner(a.characterId, a.accountId))!.version, 2);
         assert.equal(writes, 2);
       } finally {
         unblock.resolve();
@@ -683,7 +736,7 @@ test('authenticated WebSockets with real PostgreSQL', { timeout: 90_000 }, async
       const a = await identity();
       const committedThenLost: typeof db = { ...db, async transaction(operation, options) {
         await db.transaction(operation, options);
-        throw new DatabaseError('DATABASE_IO');
+        throw new DatabaseError('POSITION_COMMIT_UNKNOWN');
       } };
       const f = await fixture(sub, { persistence: {
         write: createCharacterRepository(committedThenLost).savePosition, intervalMs: 200,
@@ -705,6 +758,423 @@ test('authenticated WebSockets with real PostgreSQL', { timeout: 90_000 }, async
       const snapshot = await fresh.snapshot(frame => frame.players.some(player => player.id === joined.playerId));
       const player = snapshot.players.find(player => player.id === joined.playerId)!;
       assert.deepEqual([player.x, player.y], [persisted.saved_x, persisted.saved_y]);
+    });
+
+    await t.test('final projection freezes at retention expiry behind an older in-flight autosave', async sub => {
+      const a = await identity();
+      const repository = createCharacterRepository(db);
+      await db.query('UPDATE characters SET saved_x=320, saved_y=360 WHERE id=$1', [a.characterId]);
+      const entered = deferred();
+      const release = deferred();
+      const captures: { x: number; expectedVersion: number }[] = [];
+      let clock = 0;
+      const f = await fixture(sub, {
+        retention: { now: () => clock, graceMs: 120, hardLimitMs: 200, quietMs: 50 },
+        persistence: { intervalMs: 300, async write(input, signal) {
+          if (input.id === a.characterId) captures.push(input);
+          if (input.id === a.characterId && captures.length === 1) {
+            entered.resolve();
+            await release.promise;
+          }
+          return repository.savePosition(input, signal);
+        } },
+      });
+      try {
+        const viewer = await identity();
+        const p = f.connect();
+        await p.opened;
+        const token = await a.token();
+        await p.auth(token);
+        const first = await p.join();
+        p.send('input', movement(0));
+        await entered.promise;
+        p.send('input', movement(1));
+        await p.snapshot(frame => frame.players.some(player => player.id === first.playerId && player.x > captures[0].x + 20));
+        p.send('input', { ...movement(2), move: { x: 0, y: 0 } });
+        const observer = f.connect();
+        await observer.opened;
+        await observer.auth(await viewer.token());
+        await observer.join();
+        const final = await settledPosition(p, first.playerId, 2);
+        p.socket.close();
+        await p.closed;
+        await until(async () => f.server.readResources().retainedEntities === 1 ? true : undefined);
+        clock = 120;
+        await observer.snapshot(frame => frame.players.every(player => player.id !== first.playerId));
+        assert.equal(f.server.readResources().persistenceFinalizing, 1);
+        const blocked = f.connect();
+        await blocked.opened;
+        await blocked.auth(token);
+        blocked.select();
+        await blocked.next('error', 'CHARACTER_SAVE_PENDING');
+        assert.equal(await blocked.closed, 1013);
+        release.resolve();
+        await until(async () => f.server.readResources().persistenceFinalizing === 0 ? true : undefined);
+        const committed = (await repository.findByOwner(a.characterId, a.accountId))!;
+        assert.deepEqual([committed.saved_x, committed.saved_y, committed.version], [final.x, final.y, 2]);
+        assert.deepEqual(captures.map(item => item.expectedVersion), [0, 1]);
+        const fresh = f.connect();
+        await fresh.opened;
+        await fresh.auth(token);
+        const joined = await fresh.join();
+        assert.equal(joined.admission, 'fresh');
+        assert.notEqual(joined.playerId, first.playerId);
+        await fresh.snapshot(frame => frame.players.some(player => player.id === joined.playerId && player.x === final.x));
+      } finally { release.resolve(); }
+    });
+
+    await t.test('server-owned final saves remain valid after logout, revoke, deactivation and lease expiry', async sub => {
+      const repository = createCharacterRepository(db);
+      let leaseFault = false;
+      const f = await fixture(sub, {
+        retention: { graceMs: 100, hardLimitMs: 180, quietMs: 50 }, recheckMs: 100, leaseMs: 450,
+        override: service => ({ ...service, batch: (...args) => leaseFault ? Promise.reject(new DatabaseError('ECONNREFUSED')) : service.batch(...args) }),
+        persistence: { write: repository.savePosition, recover: repository.recoverPosition },
+      });
+      for (const reason of ['logout', 'revoke', 'account', 'lease']) {
+        const a = await identity();
+        const token = await a.token();
+        const p = f.connect();
+        await p.opened;
+        await p.auth(token);
+        const joined = await p.join();
+        p.send('input', movement(0));
+        await p.snapshot(frame => frame.players.some(player => player.id === joined.playerId && player.x > 340));
+        if (reason === 'logout') assert.equal((await f.logout(token)).status, 204);
+        if (reason === 'revoke') await sessions.revoke(a.sessionId, a.accountId);
+        if (reason === 'account') await db.query("UPDATE accounts SET status='DISABLED' WHERE id=$1", [a.accountId]);
+        if (reason === 'lease') leaseFault = true;
+        if (reason === 'lease') await p.next('error', 'AUTH_UNAVAILABLE');
+        else await p.next('auth_revoked');
+        assert.equal(await p.closed, reason === 'lease' ? 1013 : 4401);
+        const row = await until(async () => {
+          const saved = await repository.findByOwner(a.characterId, a.accountId);
+          return saved?.version === 1 ? saved : undefined;
+        });
+        assert(row.saved_x > 340, reason);
+      }
+    });
+
+    await t.test('shutdown drains an in-flight PostgreSQL autosave before writing the frozen projection', async sub => {
+      const a = await identity();
+      const repository = createCharacterRepository(db);
+      const executing = deferred();
+      const release = deferred();
+      const f = await fixture(sub, { persistence: {
+        intervalMs: 300, async write(input, signal) {
+          if (input.expectedVersion !== 0) return repository.savePosition(input, signal);
+          return db.transaction(async client => {
+            const result = await repository.updatePosition(input, client);
+            executing.resolve();
+            await release.promise;
+            return result;
+          }, { signal, uncertainCommitCode: 'POSITION_COMMIT_UNKNOWN', background: true });
+        },
+      } });
+      try {
+        const p = f.connect();
+        await p.opened;
+        await p.auth(await a.token());
+        const joined = await p.join();
+        p.send('input', movement(0));
+        await executing.promise;
+        await p.snapshot(frame => frame.players.some(player => player.x > 425));
+        p.send('input', { ...movement(1), move: { x: 0, y: 0 } });
+        const final = await settledPosition(p, joined.playerId, 1);
+        const closing = f.server.close();
+        assert.equal(f.server.close(), closing);
+        await p.closed;
+        assert.equal(f.server.readResources().players, 0);
+        assert.equal(f.server.readResources().persistenceActive, 1);
+        release.resolve();
+        await closing;
+        const saved = (await repository.findByOwner(a.characterId, a.accountId))!;
+        assert.deepEqual([saved.saved_x, saved.saved_y, saved.version], [final.x, final.y, 2]);
+        assert.deepEqual(f.server.readShutdownPersistence(), { dirty: 1, confirmed: 1, equivalent: 0, unresolved: 0 });
+      } finally { release.resolve(); }
+    });
+
+    await t.test('finalization deadline cancels a blocked SQL write and fresh admission reads the committed row', async sub => {
+      const a = await identity();
+      const repository = createCharacterRepository(db);
+      await db.query('UPDATE characters SET saved_x=320, saved_y=360 WHERE id=$1', [a.characterId]);
+      const locked = deferred();
+      const unlock = deferred();
+      const started = deferred();
+      const failures: string[] = [];
+      const f = await fixture(sub, { persistence: {
+        finalizationMs: 180,
+        async write(input, signal) {
+          started.resolve();
+          return repository.savePosition(input, signal);
+        },
+        onFinalFailure: outcome => failures.push(outcome),
+      } });
+      const p = f.connect();
+      await p.opened;
+      const token = await a.token();
+      await p.auth(token);
+      await p.join();
+      p.send('input', movement(0));
+      await p.snapshot(frame => frame.players.some(player => player.x > 340));
+      const holding = db.transaction(async client => {
+        await client.query('SELECT id FROM characters WHERE id=$1 FOR UPDATE', [a.characterId]);
+        locked.resolve();
+        await unlock.promise;
+      });
+      try {
+        await locked.promise;
+        p.socket.close();
+        await p.closed;
+        await started.promise;
+        await until(async () => failures.length && f.server.readResources().persistenceActive === 0 ? true : undefined);
+        assert.deepEqual(failures, ['deadline']);
+      } finally { unlock.resolve(); await holding; }
+      const fresh = f.connect();
+      await fresh.opened;
+      await fresh.auth(token);
+      const joined = await fresh.join();
+      assert.equal(joined.admission, 'fresh');
+      await fresh.snapshot(frame => frame.players.some(player => player.id === joined.playerId && player.x === 320));
+      assert.equal((await repository.findByOwner(a.characterId, a.accountId))!.version, 0);
+    });
+
+    await t.test('real PostgreSQL recovery distinguishes dropped COMMIT request and dropped reply without replay', async sub => {
+      const endpoint = new URL(dbConfig.connectionString);
+      const sockets = new Set<Socket>();
+      let dropped = false;
+      let drop: 'request' | 'reply' = 'reply';
+      const relay = createServer(front => {
+        const back = connect(Number(endpoint.port || 5432), endpoint.hostname.replace(/^\[|\]$/g, ''));
+        for (const socket of [front, back]) {
+          sockets.add(socket);
+          socket.on('error', () => socket.destroy());
+          socket.once('close', () => {
+            sockets.delete(socket);
+            (socket === front ? back : front).destroy();
+          });
+        }
+        function forward(source: Socket, destination: Socket, direction: 'request' | 'reply', type: number) {
+          let startup = direction === 'request';
+          let buffer = Buffer.alloc(0);
+          source.on('data', data => {
+            buffer = Buffer.concat([buffer, data]);
+            while (buffer.length >= (startup ? 4 : 5)) {
+              const size = startup ? buffer.readUInt32BE(0) : buffer.readUInt32BE(1) + 1;
+              if (buffer.length < size) return;
+              const message = buffer.subarray(0, size);
+              buffer = buffer.subarray(size);
+              if (!startup && drop === direction && !dropped && message[0] === type &&
+                  message.subarray(5).equals(Buffer.from('COMMIT\0'))) {
+                dropped = true;
+                front.destroy();
+                return;
+              }
+              startup = false;
+              destination.write(message);
+            }
+          });
+        }
+        forward(front, back, 'request', 81);
+        forward(back, front, 'reply', 67);
+      });
+      relay.listen(0, '127.0.0.1');
+      await once(relay, 'listening');
+      const target = new URL(endpoint);
+      target.hostname = '127.0.0.1';
+      target.port = String((relay.address() as { port: number }).port);
+      const pool = createDatabase({ ...dbConfig, connectionString: target.href }, schema);
+      sub.after(async () => {
+        await pool.close();
+        for (const socket of sockets) socket.destroy();
+        await new Promise<void>(resolve => relay.close(() => resolve()));
+      });
+      const repository = createCharacterRepository(pool);
+      for (const boundary of ['reply', 'request'] as const) {
+        drop = boundary;
+        dropped = false;
+        const a = await identity();
+        const writeErrors: string[] = [];
+        const outcomes: string[] = [];
+        const f = await fixture(sub, { persistence: {
+          async write(input, signal) {
+            try { return await repository.savePosition(input, signal); }
+            catch (error) {
+              writeErrors.push((error as DatabaseError).code);
+              throw error;
+            }
+          },
+          onFinalFailure: outcome => outcomes.push(outcome),
+          recover: repository.recoverPosition,
+        } });
+        const p = f.connect();
+        await p.opened;
+        await p.auth(await a.token());
+        await p.join();
+        p.send('input', movement(0));
+        await p.snapshot(frame => frame.players.some(player => player.x > 340));
+        await f.server.close();
+        assert(dropped);
+        assert.deepEqual(writeErrors, ['POSITION_COMMIT_UNKNOWN']);
+        const committed = boundary === 'reply';
+        assert.deepEqual(outcomes, committed ? [] : ['recovery_different']);
+        assert.deepEqual(f.server.readShutdownPersistence(), {
+          dirty: 1, confirmed: 0, equivalent: +committed, unresolved: +!committed,
+        });
+        const row = (await createCharacterRepository(db).findByOwner(a.characterId, a.accountId))!;
+        assert.equal(row.version, +committed);
+        assert(committed ? row.saved_x > 340 : row.saved_x === 0);
+        assert.equal(f.server.readResources().persistenceFinalizing, 0);
+      }
+    });
+
+    await t.test('backend process drains active and retained dirty positions and restarts from committed rows', async sub => {
+      const repository = createCharacterRepository(db);
+      const a = await identity();
+      const b = await identity();
+      const outsider = await identity();
+      await db.query('UPDATE characters SET saved_x=320, saved_y=360 WHERE id IN ($1,$2)', [a.characterId, b.characterId]);
+      const reservation = createServer();
+      reservation.listen(0, '127.0.0.1');
+      await once(reservation, 'listening');
+      const port = (reservation.address() as { port: number }).port;
+      await new Promise<void>(resolve => reservation.close(() => resolve()));
+      let child: ChildProcess | undefined;
+      let exited: Promise<[number | null, NodeJS.Signals | null]>;
+      let output = '';
+      async function boot() {
+        output = '';
+        child = fork('src/server/index.ts', ['--test-schema=' + schema], {
+          silent: true, windowsHide: true, execArgv: [],
+          env: {
+            ...process.env, AUTH_ENABLED: 'true', AUTH_COOKIE_SECURE: 'false', AUTH_ALLOWED_ORIGIN: origin,
+            JWT_SECRET: cfg.secret.toString('base64url'), JWT_ISSUER: cfg.issuer, JWT_AUDIENCE: cfg.audience,
+            WQL_SERVER_HOST: '127.0.0.1', WQL_SERVER_PORT: String(port), CHARACTER_PROFILE: 'development',
+            DB_STATEMENT_TIMEOUT_MS: '5000',
+            CHARACTER_GRACE_MS: '2000', CHARACTER_COMBAT_LIMIT_MS: '3000', CHARACTER_COMBAT_QUIET_MS: '500',
+          },
+        });
+        child.stdout!.setEncoding('utf8').on('data', data => { output += data; });
+        child.stderr!.resume();
+        exited = once(child, 'exit') as typeof exited;
+        await until(async () => output.includes('Game server listening') ? true : undefined);
+      }
+      async function waitExit() {
+        const timer = new AbortController();
+        try {
+          return await Promise.race([
+            exited,
+            delay(12_000, undefined, { signal: timer.signal }).then(() => { throw new Error('Backend exit deadline exceeded'); }),
+          ]);
+        } finally { timer.abort(); }
+      }
+      async function stop(graceful: boolean, expectedCode = 0) {
+        if (graceful) child?.disconnect();
+        else child?.kill('SIGKILL');
+        const [code, signal] = await waitExit();
+        if (!graceful) {
+          assert(signal === 'SIGKILL' || (code !== null && code !== 0));
+          return;
+        }
+        assert.equal(code, expectedCode);
+        const report = await until(async () => output.split(/\r?\n/).slice(0, -1)
+          .find(line => line.includes('"event":"game_server_shutdown"')));
+        const parsed = JSON.parse(report);
+        assert.deepEqual(parsed.database, { admitted: 0, connections: 0, idle: 0, waiting: 0 });
+        assert.equal(parsed.resources.players, 0);
+        return parsed.persistence;
+      }
+      sub.after(async () => {
+        if (child && child.exitCode === null && child.signalCode === null) {
+          child.kill();
+          await waitExit();
+        }
+      });
+      async function join(who: Awaited<ReturnType<typeof identity>>, ack = true) {
+        const p = peer(port, AUTH_COMPACT_PROTOCOL, roster);
+        await p.opened;
+        await p.auth(await who.token());
+        const result = await p.join(ack);
+        assert.equal(result.admission, 'fresh');
+        return { p, ...result };
+      }
+      async function move(p: ReturnType<typeof peer>, playerId: string, x: number, seq = 0) {
+        p.clearMessages();
+        p.send('input', movement(seq));
+        await p.snapshot(frame => frame.players.some(player => player.id === playerId && player.x > x + 16));
+        p.send('input', { ...movement(seq + 1), move: { x: 0, y: 0 } });
+        return settledPosition(p, playerId, seq + 1);
+      }
+
+      await boot();
+      const first = await join(a);
+      await move(first.p, first.playerId, 320);
+      await stop(false);
+      assert.equal((await repository.findByOwner(a.characterId, a.accountId))!.version, 0);
+
+      await boot();
+      const active = await join(a, false);
+      assert.notEqual(active.playerId, first.playerId);
+      await active.p.snapshot(frame => frame.players.some(player => player.id === active.playerId && player.x === 320));
+      active.p.send('input', movement(0));
+      await active.p.next('error', 'SYNC_REQUIRED');
+      active.p.send('sync_ack', { tick: active.tick, syncId: active.syncId });
+      const retained = await join(b);
+      const aFinal = await move(active.p, active.playerId, 320);
+      const bFinal = await move(retained.p, retained.playerId, 320);
+      retained.p.socket.close();
+      await retained.p.closed;
+      assert.deepEqual(await stop(true), { dirty: 2, confirmed: 2, equivalent: 0, unresolved: 0 });
+      for (const [who, final] of [[a, aFinal], [b, bFinal]] as const) {
+        const row = (await repository.findByOwner(who.characterId, who.accountId))!;
+        assert.deepEqual([row.saved_x, row.saved_y, row.version], [final.x, final.y, 1]);
+      }
+
+      await boot();
+      const foreign = peer(port, AUTH_COMPACT_PROTOCOL, roster);
+      await foreign.opened;
+      await foreign.auth(await outsider.token());
+      foreign.select(a.characterId);
+      await foreign.next('error', 'CHARACTER_NOT_FOUND');
+      const restored = await join(a);
+      await restored.p.snapshot(frame => frame.players.some(player => player.id === restored.playerId && player.x === aFinal.x));
+      assert.notEqual(restored.playerId, active.playerId);
+      const checkpoint = await move(restored.p, restored.playerId, aFinal.x);
+      // Slot zero's first staggered autosave is due at 15 seconds after ACK.
+      const untilAutosave = performance.now() + 18_000;
+      while ((await repository.findByOwner(a.characterId, a.accountId))!.version === 1) {
+        assert(performance.now() < untilAutosave, 'Expected confirmed autosave before abrupt exit');
+        await delay(100);
+      }
+      await move(restored.p, restored.playerId, checkpoint.x, 2);
+      await stop(false);
+      await boot();
+      const recovered = await join(a);
+      assert.notEqual(recovered.playerId, restored.playerId);
+      await recovered.p.snapshot(frame => frame.players.some(player => player.id === recovered.playerId && player.x === checkpoint.x));
+      const row = (await repository.findByOwner(a.characterId, a.accountId))!;
+      assert.deepEqual([row.saved_x, row.saved_y, row.version], [checkpoint.x, checkpoint.y, 2]);
+      await move(recovered.p, recovered.playerId, checkpoint.x);
+      const lockPool = createDatabase({ ...dbConfig, statementTimeoutMillis: 10_000 }, schema);
+      const locked = deferred();
+      const unlock = deferred();
+      const holding = lockPool.transaction(async client => {
+        await client.query('SELECT id FROM characters WHERE id=$1 FOR UPDATE', [a.characterId]);
+        locked.resolve();
+        await unlock.promise;
+      });
+      try {
+        await Promise.race([locked.promise, holding]);
+        const started = performance.now();
+        assert.deepEqual(await stop(true, 1), { dirty: 1, confirmed: 0, equivalent: 0, unresolved: 1 });
+        const elapsed = performance.now() - started;
+        assert(elapsed >= 9500 && elapsed <= 10_250, `Shutdown deadline: ${elapsed}ms`);
+      } finally {
+        unlock.resolve();
+        await holding;
+        await lockPool.close();
+      }
+      assert.equal((await repository.findByOwner(a.characterId, a.accountId))!.version, 2);
     });
 
     await t.test('JOIN waits for a PostgreSQL row writer before reading its committed snapshot', async sub => {

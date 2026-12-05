@@ -117,3 +117,9 @@ npm.cmd run benchmark:acceptance -- --suite soak --case a,b
 Mỗi lần chạy ghi manifest và giữ kết quả riêng trong `benchmarks/results/phase25f/`. Thời lượng mặc định của ma trận là 105 lượt × 75 giây trước overhead. Các suite đo tải tách khỏi `npm test`. [Phạm vi và lệnh tái lập](docs/benchmarks/FINAL_STRESS_TEST.md) · [Trạng thái nghiệm thu](docs/PHASE_2_ACCEPTANCE.md)
 
 [Kiến trúc](docs/ARCHITECTURE.md) · [Giao thức](docs/NETWORK_PROTOCOL.md) · [Tiến độ](docs/PROGRESS.md) · [Quyết định](docs/DECISIONS.md) · [Lộ trình](docs/ROADMAP.md)
+
+## Phase 3.5C · Lưu vị trí cuối và tắt máy chủ
+
+Khi nhân vật xác thực hết thời gian giữ entity hoặc backend nhận shutdown, server lưu X/Y authoritative nếu cần. Sau khi mở lại, JOIN xác thực nạp X/Y đã commit, cấp UUID mới và yêu cầu ACK. Với `npm run dev`, Ctrl+C yêu cầu backend drain qua IPC. Báo cáo shutdown tách projection đã xác nhận, tương đương qua đọc recovery và chưa xác nhận. [Thiết kế](docs/design/CHARACTER_FINALIZATION.md) · [Kết quả kiểm chứng](docs/benchmarks/CHARACTER_FINALIZATION.md)
+
+Phase 3.5D xác minh vòng đời lưu vị trí dưới tải và fault DB. [Cổng nghiệm thu và lệnh tái lập](docs/benchmarks/PERSISTENCE_ACCEPTANCE.md) · [Phạm vi nghiệm thu Phase 3.5](docs/PHASE_3_5_ACCEPTANCE.md)
