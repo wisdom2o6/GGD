@@ -4,12 +4,14 @@ import type { OnlineAction, QueuedAction } from '../shared/Player';
 const MOVEMENT_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowLeft', 'ArrowDown', 'ArrowRight']);
 
 export class Input {
+  private listeners = new AbortController();
   private keys = new Set<string>();
   mousePos: Vec2 = { x: 0, y: 0 };
   private queuedAction: QueuedAction | null = null;
 
   constructor(canvas: HTMLCanvasElement, onOnlineAction?: (action: OnlineAction, aim?: Vec2) => void,
     onOnlineMovement?: (move: Vec2) => void) {
+    const options = { signal: this.listeners.signal };
     const movementBefore = (code: string) => onOnlineMovement && MOVEMENT_KEYS.has(code) ? this.getMoveVector() : undefined;
     const notifyMovement = (before?: Vec2) => {
       if (!before) return;
@@ -42,13 +44,13 @@ export class Input {
         if (!onOnlineAction) this.queuedAction = 'SKILL_2';
         else if (!e.repeat && !volleyWasDown) onOnlineAction('SKILL_2', this.mousePos);
       }
-    });
+    }, options);
 
     window.addEventListener('keyup', (e) => {
       const before = movementBefore(e.code);
       this.keys.delete(e.code);
       notifyMovement(before);
-    });
+    }, options);
 
     const clear = () => {
       const before = onOnlineMovement && this.getMoveVector();
@@ -56,10 +58,10 @@ export class Input {
       this.queuedAction = null;
       notifyMovement(before);
     };
-    window.addEventListener('blur', clear);
+    window.addEventListener('blur', clear, options);
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) clear();
-    });
+    }, options);
 
     const updatePointer = (e: MouseEvent) => {
       const rect = canvas.getBoundingClientRect();
@@ -68,7 +70,7 @@ export class Input {
         y: e.clientY - rect.top,
       };
     };
-    canvas.addEventListener('mousemove', updatePointer);
+    canvas.addEventListener('mousemove', updatePointer, options);
 
     canvas.addEventListener('mousedown', (e) => {
       if (e.button === 0 || e.button === 2) {
@@ -80,9 +82,15 @@ export class Input {
           this.queuedAction = action;
         }
       }
-    });
+    }, options);
 
-    canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+    canvas.addEventListener('contextmenu', (e) => e.preventDefault(), options);
+  }
+
+  dispose() {
+    this.listeners.abort();
+    this.keys.clear();
+    this.queuedAction = null;
   }
 
   getMoveVector(): Vec2 {

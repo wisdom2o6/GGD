@@ -10,7 +10,9 @@
 | Giữ một refresh digest hiện tại trên mỗi session | Transaction khóa account rồi session và đổi hash có điều kiện. Phiên có hạn tuyệt đối. Logout dùng bearer để giữ định danh phiên khi cookie xoay đồng thời. |
 | Dùng cookie HttpOnly cùng origin và kiểm Origin cho POST | Cookie giữ refresh credential ngoài JavaScript. Vite proxy hỗ trợ loopback. Môi trường HTTPS cần proxy cùng origin, HTTPS/WSS và cookie Secure. |
 | Bật auth HTTP bằng cấu hình riêng | Dùng lại cổng game, với ngân sách HTTP, hashing và DB tách khỏi tick. Tích hợp admission WebSocket theo Phase 3.3. |
-| Online là chế độ mặc định, offline qua `?mode=offline` | Người chơi có thể mở ngay chế độ online hoặc luyện tập độc lập với socket. Vòng lặp offline giữ thứ tự mô phỏng cũ. |
+| Welcome là trang mặc định | Auth bật thì hiện màn tài khoản. Guest dev mở qua `?mode=guest`. Luyện tập qua `?mode=offline` nạp độc lập với backend. |
+| Tách màn DOM khỏi module Canvas | Một controller điều phối AuthClient, thao tác đang chờ và vòng đời màn. Gameplay được tải động theo tuyến. |
+| Bootstrap dùng refresh và API session hiện có | Sảnh hiển thị danh tính do server kiểm tra. Access token ở bộ nhớ. Logout phân biệt thu hồi đã xác nhận và đăng xuất cục bộ khi kết quả server chưa biết. |
 | Dùng chung mô phỏng di chuyển trong `Player` | Online và offline dùng cùng hàm gia tốc, ma sát, trọng lực, nhảy, hướng dash, hồi chiêu và kẹp biên. Offline giữ vòng lặp chiến đấu và hiệu ứng của nguyên mẫu. |
 | Đấu trường cố định 1280 × 720 | Mọi client có cùng biên và tọa độ vật lý dù kích thước cửa sổ khác nhau. |
 | Snapshot đầy đủ với WebSocket JSON | Dễ kiểm tra và đối chiếu theo tick trong Phase 1. Băng thông tăng theo số người chơi và số client nhận. |

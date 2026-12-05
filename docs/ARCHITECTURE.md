@@ -1,5 +1,11 @@
 # Kiến trúc GGD
 
+## Trang ứng dụng và gameplay Phase 3.6A
+
+`main.ts` chọn tuyến. Trang chính dùng `Application` để quản lý trạng thái, tác vụ auth duy nhất đang chờ và thế hệ màn hình. `screens.ts` mount panel DOM, sở hữu listener và dọn chúng khi đổi màn. `AuthClient` xác thực, khôi phục cookie cùng origin và đọc danh tính bằng API phiên. Form dùng các quy tắc định dạng từ `src/shared/authFields.ts`.
+
+Offline, guest và harness nhân vật nạp động `gameplay.ts`. Module khởi tạo Canvas, Input, Renderer và vòng lặp đúng tuyến. Guest và harness quản lý socket bằng `NetworkClient`. Harness giữ `CharacterClient` và giao thức AUTH → JOIN → snapshot ACK hiện có. Thoát gameplay dọn RAF, timer, listener và socket. Sảnh tài khoản dành biên chọn nhân vật cho Phase 3.6B. [Vòng đời UI và bằng chứng](design/AUTHENTICATION_UI.md)
+
 ## Finalization và shutdown Phase 3.5C
 
 Phase 3.5D dùng slot job vừa hoàn tất để tiếp tục dispatch từ cùng hàng đợi khi qua cổng foreground. Việc đưa autosave mới đến hạn vào queue vẫn dùng timer. Finalization credit thời gian retry đã đủ hạn nhưng còn xếp hàng khi gặp lại `57P03`. [Bằng chứng scheduler](benchmarks/PERSISTENCE_ACCEPTANCE.md)
@@ -34,7 +40,7 @@ Phase 2.5F kiểm thử biên vòng đời của socket, slot và Player runtime
 
 ## Bản gốc
 
-Entry point `src/client/main.ts` dùng `requestAnimationFrame` để gom thời gian, chạy mô phỏng từng bước `1/60` giây rồi vẽ Canvas. Nó lấy kích thước window làm biên đấu trường, cập nhật biên khi resize và dừng mô phỏng ngắn để tạo hit-stop. Mỗi bước cập nhật `Player`, `Dummy` rồi các `Projectile`.
+Vòng lặp trong `src/client/offline.ts` dùng `requestAnimationFrame` để gom thời gian, chạy mô phỏng từng bước `1/60` giây rồi vẽ Canvas. Nó lấy kích thước window làm biên đấu trường, cập nhật biên khi resize và dừng mô phỏng ngắn để tạo hit-stop. Mỗi bước cập nhật `Player`, `Dummy` rồi các `Projectile`.
 
 - `Input` dùng sự kiện bàn phím và chuột của DOM để giữ hướng di chuyển, vị trí ngắm và một thao tác đang chờ. `Renderer` dùng Canvas 2D để vẽ lưới, nhân vật, hiệu ứng độ cao và HUD.
 - `Player` chuẩn hóa hướng đi, áp dụng gia tốc, quán tính và giới hạn tốc độ, rồi kẹp theo bán kính nhân vật trong đấu trường. Máy trạng thái xử lý nhảy trục Z, combo cận chiến dưới đất và trên không, dash, parry, launcher và hai kỹ năng.
@@ -45,7 +51,7 @@ Entry point `src/client/main.ts` dùng `requestAnimationFrame` để gom thời 
 
 | Phần | Trách nhiệm |
 | --- | --- |
-| `src/client/main.ts`, `Input`, `Renderer` | Chọn chế độ, đọc thao tác, đổi tọa độ chuột giữa viewport và đấu trường, vẽ Canvas |
+| `src/client/main.ts`, `gameplay.ts`, `Input`, `Renderer` | Chọn tuyến, đọc thao tác, đổi tọa độ chuột giữa viewport và đấu trường, vẽ Canvas |
 | `src/client/offline.ts` | Chạy vòng lặp chiến đấu gốc với biên theo viewport |
 | `src/client/network/NetworkClient.ts` | Kết nối native WebSocket, gửi input và yêu cầu thao tác, nhận snapshot và phản hồi trúng đòn, báo trạng thái và tự kết nối lại |
 | `src/server/GameServer.ts` | Quản lý socket, kiểm tra giao thức, điều phối tick và snapshot, ghi log, đóng kết nối khi dừng |

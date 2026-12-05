@@ -3,22 +3,57 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>WQL</title>
-    <style>
-      * { margin: 0; padding: 0; box-sizing: border-box; }
-      body { background: #090c10; overflow: hidden; font-family: monospace; }
-      canvas { display: block; width: 100vw; height: 100vh; cursor: crosshair; }
-      .mode { position: fixed; bottom: 12px; left: 12px; right: 12px; display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; width: fit-content; max-width: calc(100vw - 24px); padding: 8px 12px; background: #0d1117; color: #c9d1d9; border-radius: 4px; }
-      .mode a { color: #79c0ff; }
-    </style>
+    <meta name="theme-color" content="#080d17" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23080d17'/%3E%3Cpath d='M16 3l9 13-9 13-9-13z' fill='none' stroke='%2322d3ee'/%3E%3Cpath d='M16 10l4 6-4 6-4-6z' fill='%232dd4bf'/%3E%3C/svg%3E" />
+    <title>WQL — Linh Cơ Giới</title>
   </head>
   <body>
-    <canvas id="gameCanvas"></canvas>
-    <aside class="mode" aria-label="Chế độ chơi">
-      <a id="modeLink" href="?mode=offline">Luyện tập offline</a>
-      <span id="connectionStatus" role="status" hidden></span>
-      <span id="onlineControls" hidden>WASD hoặc phím mũi tên · Space: Nhảy · Shift: Dash · Chuột trái: Chém · E hoặc chuột phải: Parry · 2: Tam Kiếm Trận</span>
-    </aside>
+    <main id="app"></main>
+    <noscript>Cần bật JavaScript để mở Linh Cơ Giới.</noscript>
+    <template id="cultivation-seal">
+      <svg class="seal" viewBox="0 0 400 340" fill="none" aria-hidden="true">
+        <defs>
+          <radialGradient id="seal-glow">
+            <stop stop-color="#37e0cf" stop-opacity=".24" />
+            <stop offset="1" stop-color="#37e0cf" stop-opacity="0" />
+          </radialGradient>
+          <linearGradient id="seal-edge" x1="70" y1="45" x2="312" y2="300" gradientUnits="userSpaceOnUse">
+            <stop stop-color="#79f6ec" />
+            <stop offset=".56" stop-color="#28b7dc" />
+            <stop offset="1" stop-color="#a78bfa" />
+          </linearGradient>
+        </defs>
+        <circle cx="200" cy="165" r="152" fill="url(#seal-glow)" />
+        <g stroke="url(#seal-edge)">
+          <path d="M200 18v38m0 218v38M48 165h36m232 0h36M91 56l26 26m166 166 26 26m0-218-26 26M117 248l-26 26"
+            opacity=".55" />
+          <circle cx="200" cy="165" r="134" opacity=".52" />
+          <circle cx="200" cy="165" r="122" stroke-dasharray="2 6" opacity=".7" />
+          <circle cx="200" cy="165" r="108" opacity=".6" />
+          <path d="M200 57l94 54v108l-94 54-94-54V111zM200 57v216M106 111l188 108m0-108-188 108"
+            opacity=".43" />
+          <path d="M200 82l75 83-75 83-75-83zM200 103l56 62-56 62-56-62z" opacity=".68" />
+          <path d="M200 117l34 48-34 48-34-48z" fill="#132f3d" stroke-width="1.6" />
+          <path d="M200 117v96m-34-48 34-14 34 14-34 15z" opacity=".65" />
+          <path d="M200 153l9 12-9 12-9-12z" fill="#91fff0" />
+          <path d="M58 165l6-6 6 6-6 6zM330 165l6-6 6 6-6 6zM194 31l6-6 6 6-6 6zM194 299l6-6 6 6-6 6z"
+            fill="#80e4eb" />
+        </g>
+        <g fill="#79dbed">
+          <circle cx="58" cy="106" r="1.5" /><circle cx="335" cy="94" r="2" />
+          <circle cx="323" cy="239" r="1.5" /><circle cx="95" cy="290" r="1.5" />
+          <circle cx="122" cy="32" r="1.5" /><circle cx="160" cy="301" r="1" /><circle cx="275" cy="292" r="2" />
+        </g>
+      </svg>
+    </template>
+    <template id="game-shell">
+      <canvas id="gameCanvas" aria-label="Đấu trường WQL"></canvas>
+      <aside class="mode" aria-label="Chế độ chơi">
+        <a id="modeLink" href="?mode=offline">Luyện tập offline</a>
+        <span id="connectionStatus" role="status" hidden></span>
+        <span id="onlineControls" hidden>WASD hoặc phím mũi tên · Space: Nhảy · Shift: Dash · Chuột trái: Chém · E hoặc chuột phải: Parry · 2: Tam Kiếm Trận</span>
+      </aside>
+    </template>
     <script type="module" src="/src/client/main.ts"></script>
   </body>
 </html>

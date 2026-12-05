@@ -35,26 +35,26 @@ VITE_WS_URL=ws://127.0.0.1:8081
 GAME_MODE=pve
 ```
 
-## Xác thực tài khoản Phase 3.2
+## Giao diện tài khoản Phase 3.6A
 
 1. Dùng DB dev theo hướng dẫn PostgreSQL và cấu hình `DATABASE_URL` trong `.env.local`.
 2. Chạy `npm run db:migrate:status`. Với môi trường mới còn migration pending, chạy `npm run db:migrate`. Chỉ tạo `JWT_SECRET` khi chưa thiết lập bằng `node -p "require('node:crypto').randomBytes(32).toString('base64url')"`.
-3. Đặt `AUTH_ENABLED=true` và `AUTH_ALLOWED_ORIGIN` khớp URL Vite. Ví dụ local mặc định là `http://localhost:5173`. Khởi động bằng `npm run dev`.
-4. Gọi `POST /api/auth/register`, `POST /api/auth/login` và `GET /api/auth/session`. Refresh và logout cũng có endpoint riêng.
+3. Đặt `AUTH_ENABLED=true`, `VITE_WS_AUTH=true` và `AUTH_ALLOWED_ORIGIN` khớp URL Vite. Ví dụ local mặc định là `http://localhost:5173`. Khởi động bằng `npm run dev`.
+4. Mở trang Vite để đăng ký, đăng nhập hoặc luyện tập. Tải lại trang khôi phục phiên còn hợp lệ. Sảnh hiển thị tên tài khoản và cho phép đăng xuất. [Giao diện xác thực và kiểm thử](docs/design/AUTHENTICATION_UI.md) · [Hệ thống giao diện](docs/design/UI_DESIGN_SYSTEM.md)
 
 ## Nhân vật và WebSocket xác thực Phase 3.4
 
-Đặt `VITE_WS_AUTH=true` cùng `AUTH_ENABLED=true` và khởi động lại Vite. Proxy Vite chuyển tiếp `/api/auth`, `/api/characters` và `/play` cùng origin. Nếu đã đặt `VITE_WS_URL`, dùng URL xác thực kết thúc bằng `/play`. Sau khi đăng nhập, client lấy danh sách nhân vật và dùng ID đã chọn trong JOIN. Client tự renew trên cùng kết nối.
+Đặt `VITE_WS_AUTH=true` cùng `AUTH_ENABLED=true` và khởi động lại Vite. Proxy Vite chuyển tiếp `/api/auth`, `/api/characters` và `/play` cùng origin. Nếu đã đặt `VITE_WS_URL`, dùng URL xác thực kết thúc bằng `/play`. Tuyến kiểm thử Vite dev `/?characterDev=1` dùng Character ID đã chọn trong JOIN và tự renew trên cùng kết nối. UI người chơi ở Phase 3.6A dừng tại sảnh tài khoản.
 
-Khi chủ động thử tạo Kiếm Tu, đặt `CHARACTER_PROFILE=development` cho tiến trình backend. Profile khởi tạo đang chờ duyệt sản phẩm. Để thử qua Chrome headless, chạy `node --env-file=.env.local scripts/benchmark/character-browser.mjs`. Script dùng một tài khoản thử mới trên `ggd_dev`. UI tài khoản và chọn nhân vật đầy đủ thuộc Phase 3.6. [Character API](docs/design/CHARACTER_API.md) · [Thiết kế và profile](docs/design/CHARACTER_MANAGEMENT.md)
+Khi chủ động thử tạo Kiếm Tu, đặt `CHARACTER_PROFILE=development` cho tiến trình backend. Profile khởi tạo đang chờ duyệt sản phẩm. Để xác minh nhánh nhân vật trong schema cô lập, chạy `node --env-file=.env.local scripts/benchmark/character-browser.mjs --finalization --launcher`. UI chọn và tạo nhân vật thuộc Phase 3.6B. [Character API](docs/design/CHARACTER_API.md) · [Thiết kế và profile](docs/design/CHARACTER_MANAGEMENT.md)
 
-`AUTH_ENABLED=false` và `VITE_WS_AUTH=false` dành cho guest dev. Chế độ luyện tập offline mở từ liên kết sẵn có. Test DB và `npm run benchmark:ws-auth` yêu cầu `TEST_DATABASE_URL` local riêng. [Hợp đồng HTTP](docs/design/AUTHENTICATION_API.md) · [Giao thức WebSocket xác thực](docs/design/AUTHENTICATED_WEBSOCKET.md) · [Benchmark](docs/benchmarks/AUTHENTICATED_WEBSOCKET.md)
+`AUTH_ENABLED=false` và `VITE_WS_AUTH=false` mở nút chơi khách trên Welcome và tuyến `/?mode=guest`. Luyện tập offline mở từ Welcome hoặc `/?mode=offline`. Chạy `npm run dev:client` nếu chỉ cần luyện tập. Test DB và `npm run benchmark:ws-auth` yêu cầu `TEST_DATABASE_URL` local riêng. [Hợp đồng HTTP](docs/design/AUTHENTICATION_API.md) · [Giao thức WebSocket xác thực](docs/design/AUTHENTICATED_WEBSOCKET.md) · [Benchmark](docs/benchmarks/AUTHENTICATED_WEBSOCKET.md)
 
 ## Thử multiplayer
 
 Với WebSocket xác thực, JOIN lại trong grace có thể khôi phục điều khiển cùng entity và UUID sau ACK. Khi entity đã hết hạn hoặc backend khởi động lại, JOIN tạo Player từ X/Y đã commit. Backend tự lưu tọa độ thay đổi theo kỳ 30 giây. Chạy Chrome kiểm autosave, resume và restart bằng `node --env-file=.env.local scripts/benchmark/character-browser.mjs --resume`. [Chính sách resume](docs/design/CHARACTER_RESUME.md) · [Kết quả benchmark](docs/benchmarks/CHARACTER_RESUME.md)
 
-1. Mở URL của Vite trong hai cửa sổ trình duyệt, có thể dùng hai kích thước cửa sổ khác nhau.
+1. Bật guest dev và mở tuyến Vite `/?mode=guest` trong hai cửa sổ trình duyệt, có thể dùng hai kích thước khác nhau.
 2. Kiểm tra mỗi cửa sổ báo hai người chơi. Tam giác xanh dương là nhân vật của cửa sổ hiện tại. Tam giác xanh lá là người chơi còn lại.
 3. Dùng WASD hoặc phím mũi tên để di chuyển, Space để nhảy và Shift để dash. Dash theo hướng đang di chuyển hoặc hướng nhân vật đang nhìn khi đứng yên.
 4. Đến gần dummy màu đỏ và bấm chuột trái để chém. Bấm lại gần cuối pha thu đòn hoặc ngay sau khi thu đòn để nối ba nhịp. Thử nhảy rồi chém để dùng chuỗi trên không. Khi dummy sắp chạm đòn, bấm **E** hoặc **chuột phải** để parry. Cả hai cửa sổ thấy hiệu ứng xác nhận khi máy chủ xử lý thành công.

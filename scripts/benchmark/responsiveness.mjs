@@ -150,7 +150,7 @@ try {
       await send('Input.dispatchMouseEvent', { type, x: x * scale + (width - 1280 * scale) / 2,
         y: y * scale + (height - 720 * scale) / 2, ...(button ? { button, clickCount: 1 } : {}) });
     };
-    const go = (suffix = '') => send('Page.navigate', { url: app + suffix });
+    const go = (suffix = '/?mode=guest') => send('Page.navigate', { url: app + suffix });
     const snapshot = () => evaluate('ggdProbe.snapshots.findLast(s => s.type==="snapshot")');
     const welcome = () => until(() => evaluate('window.ggdProbe?.snapshots.findLast(s => s.type==="welcome")'), 'welcome');
     const clock = () => evaluate('performance.now()');
@@ -393,7 +393,7 @@ try {
   await actor.evaluate('ggdProbe.sockets.at(-1).close()');
   await until(async () => (await actor.welcome()).playerId !== own, 'reconnect');
   await actor.go('/?mode=offline');
-  await until(() => actor.evaluate('document.querySelector("#modeLink")?.textContent === "Chơi online"'), 'offline');
+  await until(() => actor.evaluate('location.search === "?mode=offline" && document.querySelector("canvas")?.width === innerWidth'), 'offline');
   await actor.tap('Space');
   assert.equal(await actor.evaluate('ggdProbe.sockets.length'), 0);
   result.trace = trace.read();

@@ -141,6 +141,10 @@ Tách transport, controller, world entity và persistence owner. Entity mất co
 
 Tái lập các cổng trượt của 3.5C trong source export cô lập. Trace phân biệt backlog do nhịp poll của autosave và retry finalization cộng lại thời gian đã đợi foreground. Scheduler lấp slot vừa giải phóng và điều chỉnh hẹp khoảng chờ sau lỗi `57P03`. Hai cổng đạt trong ba lượt chạy lại. Kiểm PostgreSQL thật ở cả hai phía COMMIT, cùng 64 owner finalizing và barrier JOIN. Soak chạy lại 64 client đủ 1.800 giây, đạt và xác nhận 64/64 projection khi shutdown. Trạng thái **LOCALLY ACCEPTED** trong phạm vi loopback. [Báo cáo và ledger](benchmarks/PERSISTENCE_ACCEPTANCE.md) · [Nghiệm thu Phase 3.5](PHASE_3_5_ACCEPTANCE.md)
 
+## Phase 3.6A
+
+Đã triển khai Welcome, Login, Register và sảnh tài khoản bằng TypeScript, DOM và CSS. Chrome với PostgreSQL cô lập xác minh login, reload, đăng xuất và thu hồi, rate limit, lỗi backend, offline và guest. Typecheck, Vite build, 148 test thường, 52 mục PostgreSQL/WebSocket và compact PvP 8 client trong 60 giây đạt. Trạng thái **LOCALLY ACCEPTED** cho Phase 3.6A. [Hệ thống UI](design/UI_DESIGN_SYSTEM.md) · [Bằng chứng và lệnh tái lập](design/AUTHENTICATION_UI.md)
+
 ## Giới hạn
 
 Thế giới online nằm trong RAM, giới hạn 64 phiên và cho phép người chơi đi xuyên qua nhau. Dummy, phi kiếm, HP, hiệu ứng xác nhận và người chơi từ xa hiển thị trễ khoảng 100 ms ở cấu hình mặc định. Kiếm tồn tại giữa hai snapshot có thể chỉ hiện vòng impact và số sát thương. Hai đòn PvP cùng tick chịu quy tắc ưu tiên xoay. Lượt tiếp xúc tại nơi đông người, stagger Parry và khả năng né phi kiếm cần kiểm thử cân bằng dưới độ trễ thật. Baseline hiện đo loopback và delay JSON mô phỏng. Máy chủ chưa dùng prediction, rollback hoặc kiểm thử tải production.

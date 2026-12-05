@@ -1,3 +1,4 @@
+import { isEmail, isPassword, isUsername } from '../../shared/authFields.ts';
 import { canonicalIdentity } from '../db/repositories.ts';
 
 export class AuthError extends Error {
@@ -31,24 +32,17 @@ function fields(value: unknown, names: string[]): Record<string, string> {
 }
 
 function username(value: string) {
-  if (!/^[A-Za-z0-9_]{4,32}$/.test(value)) throw invalid();
+  if (!isUsername(value)) throw invalid();
   return canonicalIdentity(value);
 }
 
 function email(value: string) {
-  const [local, domain, extra] = value.split('@');
-  if (value.length > 254 || !local || local.length > 64 || !domain || extra !== undefined ||
-      !/^[A-Za-z0-9!#$%&'*+\/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+\/=?^_`{|}~-]+)*$/.test(local) ||
-      !domain.includes('.') || !domain.split('.').every(label => /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(label))) {
-    throw invalid();
-  }
+  if (!isEmail(value)) throw invalid();
   return canonicalIdentity(value);
 }
 
 function password(value: string) {
-  if (value.length < 15 || value.length > 256 || /[\uD800-\uDFFF]/u.test(value)) throw invalid();
-  const length = [...value].length;
-  if (length < 15 || length > 128) throw invalid();
+  if (!isPassword(value)) throw invalid();
   return value;
 }
 

@@ -142,7 +142,7 @@ try {
       const {data} = await call('Page.captureScreenshot',{format:'png'});
       await writeFile(join(paths,name+'.png'),Buffer.from(data,'base64'));
     };
-    const navigate = mode => call('Page.navigate',{url:app+(mode==='offline'?'/?mode=offline':'/')});
+    const navigate = mode => call('Page.navigate',{url:app+(mode==='offline'?'/?mode=offline':'/?mode=guest')});
     return {call,evaluate,frames,recent,matching,welcome,key,tap,pointer,hit,screenshot,navigate};
   }
   const [a,b,c] = await Promise.all([
@@ -258,7 +258,7 @@ try {
   await until(()=>pve.evaluate('gg.text.includes("Dummy đã gục")'),'Canvas Dummy defeat');
   pass('PvE melee event, Dummy defeat, exact HP and respawn');
   await pve.navigate('offline');
-  await until(()=>pve.evaluate('window.gg && document.querySelector("#modeLink")?.textContent === "Chơi online"'),'offline initial');
+  await until(()=>pve.evaluate('window.gg && location.search === "?mode=offline" && document.querySelector("canvas")?.width === innerWidth'),'offline initial');
   await pve.tap('Space');
   await pve.hit({x:850,y:350});
   await delay(800);

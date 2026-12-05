@@ -65,4 +65,9 @@ Phase 3.0 rà soát Chương 1–2 của báo cáo WQL. Phase 3.1 triển khai P
 - **3.5C · Final Save, Shutdown & Recovery** triển khai chụp X/Y tại despawn, drain theo deadline và phục hồi checkpoint PostgreSQL. [Thiết kế](design/CHARACTER_FINALIZATION.md) · [Bằng chứng](benchmarks/CHARACTER_FINALIZATION.md)
 - **3.5D · Persistence Stress Test & Acceptance** tái lập cổng lỗi, sửa scheduler và xác minh sức chứa, fault, soak và recovery. [Nghiệm thu Phase 3.5](PHASE_3_5_ACCEPTANCE.md)
 
-Phase 3.6 dành cho UI tài khoản và nhân vật. [Tài liệu bàn giao](PHASE_3_HANDOFF.md)
+- **3.6A · UI Foundation & Authentication Screens** đã nghiệm thu local. Trang chính, form tài khoản, khôi phục phiên, sảnh, logout, offline và guest. [Thiết kế và bằng chứng](design/AUTHENTICATION_UI.md)
+- **3.6B · Character Selection & Creation UI** tích hợp roster theo tài khoản, danh mục, tạo với profile phát triển và chọn nhân vật chủ động.
+- **3.6C · World Admission & Connection UX** nối nhân vật đã chọn với JOIN và ACK, hiển thị tiến trình kết nối và nối lại.
+- **3.6D · UI Polish, Accessibility & Acceptance** nghiệm thu tương tác và khả năng tiếp cận của toàn bộ luồng UI.
+
+[Tài liệu bàn giao](PHASE_3_HANDOFF.md)

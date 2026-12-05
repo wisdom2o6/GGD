@@ -64,8 +64,12 @@ export function startOffline(canvas: HTMLCanvasElement, input: Input, renderer: 
     }
 
     renderer.render(player, dummy, projectiles, arena);
-    requestAnimationFrame(loop);
+    frame = requestAnimationFrame(loop);
   }
 
-  requestAnimationFrame(loop);
+  let frame = requestAnimationFrame(loop);
+  return () => {
+    cancelAnimationFrame(frame);
+    window.removeEventListener('resize', resizeCanvas);
+  };
 }
