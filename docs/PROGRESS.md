@@ -145,6 +145,10 @@ Tái lập các cổng trượt của 3.5C trong source export cô lập. Trace 
 
 Đã triển khai Welcome, Login, Register và sảnh tài khoản bằng TypeScript, DOM và CSS. Chrome với PostgreSQL cô lập xác minh login, reload, đăng xuất và thu hồi, rate limit, lỗi backend, offline và guest. Typecheck, Vite build, 148 test thường, 52 mục PostgreSQL/WebSocket và compact PvP 8 client trong 60 giây đạt. Trạng thái **LOCALLY ACCEPTED** cho Phase 3.6A. [Hệ thống UI](design/UI_DESIGN_SYSTEM.md) · [Bằng chứng và lệnh tái lập](design/AUTHENTICATION_UI.md)
 
+## Phase 3.6B
+
+Đã bổ sung roster theo tài khoản, chi tiết thuộc tính gốc, preview SVG, danh mục hệ phái và cảnh giới, và form tạo nhân vật dùng chung chính sách Unicode. Chrome kiểm đối soát kết quả tạo, tranh quota giữa hai phiên và chuyển tài khoản với fixture PostgreSQL cô lập. Typecheck, build, 162 test thường, 52 mục PostgreSQL/WebSocket và compact PvP 25/25 cổng đều đạt. Trạng thái **LOCALLY ACCEPTED**. Handoff ID nhân vật đã xác minh phục vụ Phase 3.6C. [Giao diện nhân vật, bằng chứng và lệnh tái lập](design/CHARACTER_UI.md)
+
 ## Giới hạn
 
 Thế giới online nằm trong RAM, giới hạn 64 phiên và cho phép người chơi đi xuyên qua nhau. Dummy, phi kiếm, HP, hiệu ứng xác nhận và người chơi từ xa hiển thị trễ khoảng 100 ms ở cấu hình mặc định. Kiếm tồn tại giữa hai snapshot có thể chỉ hiện vòng impact và số sát thương. Hai đòn PvP cùng tick chịu quy tắc ưu tiên xoay. Lượt tiếp xúc tại nơi đông người, stagger Parry và khả năng né phi kiếm cần kiểm thử cân bằng dưới độ trễ thật. Baseline hiện đo loopback và delay JSON mô phỏng. Máy chủ chưa dùng prediction, rollback hoặc kiểm thử tải production.

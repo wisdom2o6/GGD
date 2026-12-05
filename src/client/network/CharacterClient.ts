@@ -1,15 +1,13 @@
-import { CHARACTER_PATH, isCharacterId } from '../../shared/characters.ts';
-import type { CharacterClass, CharacterDetails, CharacterRealm, CharacterSummary } from '../../shared/characters.ts';
-import { LoginRequired, type AuthClient } from './AuthClient.ts';
+﻿import { CHARACTER_PATH, CHARACTER_QUOTA_HEADER, isCharacterId } from '../../shared/characters.ts';
+import type { CharacterClass, CharacterDetails, CharacterRealm, CharacterRoster, CharacterSummary } from '../../shared/characters.ts';
+import { AuthRequestError, LoginRequired, type AuthClient } from './AuthClient.ts';
 
-export class CharacterRequestError extends Error {
+export class CharacterRequestError extends AuthRequestError {
   readonly status: number;
-  readonly code: string;
 
-  constructor(status: number, code: string) {
-    super(code);
+  constructor(status: number, code: string, retryAt?: number) {
+    super(code, retryAt);
     this.status = status;
-    this.code = code;
   }
 }
 
@@ -38,39 +36,71 @@ export class CharacterClient {
     return () => { this.listeners.delete(listener); };
   }
 
-  classes() { return this.request<CharacterClass[]>('/classes'); }
-  realms() { return this.request<CharacterRealm[]>('/realms'); }
-  list() { return this.request<CharacterSummary[]>(''); }
-  details(id: string) {
-    if (!isCharacterId(id)) throw new TypeError('Invalid Character ID');
-    return this.request<CharacterDetails>('/' + id);
+  classes(signal?: AbortSignal) { return this.data<CharacterClass[]>('/classes', signal); }
+  realms(signal?: AbortSignal) { return this.data<CharacterRealm[]>('/realms', signal); }
+  list() { return this.data<CharacterSummary[]>(''); }
+  async roster(signal?: AbortSignal): Promise<CharacterRoster> {
+    const { result, headers } = await this.request<CharacterSummary[]>('', signal);
+    const quota = Number(headers.get(CHARACTER_QUOTA_HEADER));
+    return { characters: result, quota: Number.isSafeInteger(quota) && quota > 0 ? quota : undefined };
   }
-  create(name: string, classId: number) {
-    return this.request<CharacterDetails>('', JSON.stringify({ name, classId }));
+  details(id: string, signal?: AbortSignal) {
+    if (!isCharacterId(id)) throw new TypeError('Invalid Character ID');
+    return this.data<CharacterDetails>('/' + id, signal);
+  }
+  create(name: string, classId: number, signal?: AbortSignal) {
+    return this.data<CharacterDetails>('', signal, JSON.stringify({ name, classId }));
   }
 
-  private async request<T>(path: string, body?: string): Promise<T> {
+  private async data<T>(path: string, signal?: AbortSignal, body?: string) {
+    return (await this.request<T>(path, signal, body)).result;
+  }
+
+  private async request<T>(path: string, lifecycle?: AbortSignal, body?: string) {
+    lifecycle?.throwIfAborted();
     const { token, generation } = await this.auth.getTokenContext();
-    const send = (access: string) => {
+    const ensureCurrent = () => {
+      lifecycle?.throwIfAborted();
       if (generation !== this.auth.identityGeneration) throw new LoginRequired();
-      return fetch(CHARACTER_PATH + path, {
-        method: body === undefined ? 'GET' : 'POST',
-        credentials: 'same-origin',
-        headers: { Authorization: `Bearer ${access}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
-        body, signal: AbortSignal.timeout(5000),
-      });
     };
-    let response = await send(token);
-    if (response.status === 401) {
-      response = await send(await this.auth.refresh());
+    const send = async (access: string) => {
+      ensureCurrent();
+      const timeout = AbortSignal.timeout(5000);
+      const signal = lifecycle ? AbortSignal.any([lifecycle, timeout]) : timeout;
+      try {
+        const response = await fetch(CHARACTER_PATH + path, {
+          method: body === undefined ? 'GET' : 'POST',
+          credentials: 'same-origin',
+          headers: { Authorization: `Bearer ${access}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+          body, signal,
+        });
+        const result: unknown = await response.json().catch(error => {
+          if (error instanceof SyntaxError) {
+            if (!response.ok) return undefined;
+            throw new CharacterRequestError(response.status, 'CHARACTER_REQUEST_FAILED');
+          }
+          throw error;
+        });
+        ensureCurrent();
+        return { response, result };
+      } catch (error) {
+        if (error instanceof AuthRequestError || lifecycle?.aborted) throw error;
+        throw new CharacterRequestError(0, timeout.aborted ? 'REQUEST_TIMEOUT' : 'NETWORK_FAILURE');
+      }
+    };
+
+    let { response, result } = await send(token);
+    if (response.status === 401 && body === undefined) {
+      ({ response, result } = await send(await this.auth.refresh()));
     }
-    const result = await response.json();
-    if (generation !== this.auth.identityGeneration) throw new LoginRequired();
+    if (response.status === 401) throw new LoginRequired();
     if (!response.ok) {
       const code = result && typeof result === 'object' && 'error' in result && typeof result.error === 'string'
-        ? result.error : 'CHARACTER_REQUEST_FAILED';
-      throw new CharacterRequestError(response.status, code);
+        ? result.error : response.status === 408 ? 'REQUEST_TIMEOUT' : 'CHARACTER_REQUEST_FAILED';
+      const retry = response.headers.get('Retry-After');
+      const deadline = retry && /^\d+$/.test(retry) ? Date.now() + Number(retry) * 1000 : Date.parse(retry ?? '');
+      throw new CharacterRequestError(response.status, code, Number.isSafeInteger(deadline) ? deadline : undefined);
     }
-    return result as T;
+    return { result: result as T, headers: response.headers };
   }
 }

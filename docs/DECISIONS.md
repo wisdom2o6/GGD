@@ -13,6 +13,9 @@
 | Welcome là trang mặc định | Auth bật thì hiện màn tài khoản. Guest dev mở qua `?mode=guest`. Luyện tập qua `?mode=offline` nạp độc lập với backend. |
 | Tách màn DOM khỏi module Canvas | Một controller điều phối AuthClient, thao tác đang chờ và vòng đời màn. Gameplay được tải động theo tuyến. |
 | Bootstrap dùng refresh và API session hiện có | Sảnh hiển thị danh tính do server kiểm tra. Access token ở bộ nhớ. Logout phân biệt thu hồi đã xác nhận và đăng xuất cục bộ khi kết quả server chưa biết. |
+| Roster công bố quota bằng header `Character-Quota` | UI đọc giới hạn từ profile backend, mảng JSON giữ tương thích. Transaction tạo nhân vật kiểm lại quota và ownership. |
+| Chọn nhân vật là một nhánh giao diện HTTP | Một detail đang chạy và một ID chờ mới nhất. Handoff dựa trên chi tiết đúng ID thuộc phiên; tích hợp gameplay ở Phase 3.6C. |
+| Đối soát roster sau kết quả tạo chưa rõ | Lỗi truyền tải hoặc timeout khóa gửi tiếp cho tới lượt tải roster do người dùng yêu cầu. |
 | Dùng chung mô phỏng di chuyển trong `Player` | Online và offline dùng cùng hàm gia tốc, ma sát, trọng lực, nhảy, hướng dash, hồi chiêu và kẹp biên. Offline giữ vòng lặp chiến đấu và hiệu ứng của nguyên mẫu. |
 | Đấu trường cố định 1280 × 720 | Mọi client có cùng biên và tọa độ vật lý dù kích thước cửa sổ khác nhau. |
 | Snapshot đầy đủ với WebSocket JSON | Dễ kiểm tra và đối chiếu theo tick trong Phase 1. Băng thông tăng theo số người chơi và số client nhận. |

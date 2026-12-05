@@ -1,6 +1,7 @@
 ﻿import type { RegistrationFields } from '../../shared/authFields.ts';
 import { AuthRequestError, LoginRequired, type AccountSession, type AuthClient } from '../network/AuthClient.ts';
 import { authFeedback, validateLogin, validateRegistration } from './authFeedback.ts';
+import { CharacterFlow, type CharacterScreen, type CharacterView } from './CharacterFlow.ts';
 
 const transitions = {
   BOOTSTRAP: ['WELCOME', 'AUTHENTICATED_LOBBY'],
@@ -11,11 +12,12 @@ const transitions = {
   SESSION_EXPIRED: ['WELCOME', 'LOGIN'],
 } as const;
 
-export type Screen = keyof typeof transitions;
+type AccountScreen = keyof typeof transitions;
+export type Screen = AccountScreen | CharacterScreen;
 type Operation = 'restore' | 'login' | 'register' | 'logout';
 
-export function canTransition(from: Screen, to: Screen) {
-  const allowed: readonly Screen[] = transitions[from];
+export function canTransition(from: AccountScreen, to: AccountScreen) {
+  const allowed: readonly AccountScreen[] = transitions[from];
   return allowed.includes(to);
 }
 
@@ -27,16 +29,18 @@ export interface ScreenModel {
   error?: string;
   account?: AccountSession;
   retrySession: boolean;
+  characters?: CharacterView;
 }
 
-const operations: Partial<Record<Screen, Operation>> = {
+const operations: Partial<Record<AccountScreen, Operation>> = {
   WELCOME: 'restore', LOGIN: 'login', REGISTER: 'register', AUTHENTICATED_LOBBY: 'logout',
 };
 
-type ApplicationAuth = Pick<AuthClient, 'register' | 'login' | 'session' | 'logout' | 'clearAccess'>;
+type ApplicationAuth = Pick<AuthClient, 'register' | 'login' | 'session' | 'logout' | 'clearAccess'> &
+  Partial<Pick<AuthClient, 'onIdentityChange'>>;
 export class Application {
   private auth?: ApplicationAuth;
-  private screen: Screen = 'BOOTSTRAP';
+  private screen: AccountScreen = 'BOOTSTRAP';
   private operation?: Operation;
   private revision = 0;
   private disposed = false;
@@ -47,8 +51,18 @@ export class Application {
   private cooldown: Partial<Record<Operation, number>> = {};
   private timer?: ReturnType<typeof setTimeout>;
   private listeners = new Set<(model: ScreenModel) => void>();
+  private unsubscribeIdentity?: () => void;
+  readonly characters?: CharacterFlow;
 
-  constructor(auth?: ApplicationAuth) { this.auth = auth; }
+  constructor(auth?: ApplicationAuth, characters?: ConstructorParameters<typeof CharacterFlow>[0]) {
+    this.auth = auth;
+    if (auth && characters) {
+      this.characters = new CharacterFlow(characters, () => this.publish(), () => this.endSession());
+      this.unsubscribeIdentity = auth.onIdentityChange?.(() => {
+        if (this.operation !== 'logout') this.endSession();
+      });
+    }
+  }
   get authenticatedMode() { return !!this.auth; }
 
   subscribe(listener: (model: ScreenModel) => void) {
@@ -132,7 +146,11 @@ export class Application {
 
   logout() {
     if (this.screen !== 'AUTHENTICATED_LOBBY' || !this.available('logout')) return;
-    return this.run('logout', auth => auth.logout(),
+    return this.run('logout', auth => {
+      this.characters?.reset();
+      this.publish();
+      return auth.logout();
+    },
       () => this.transition('WELCOME', 'Đã đăng xuất.'),
       error => {
         this.auth?.clearAccess();
@@ -144,8 +162,7 @@ export class Application {
   expireSession() {
     if (this.disposed || this.screen !== 'AUTHENTICATED_LOBBY' || this.operation === 'logout' ||
         !this.account || Date.parse(this.account.expiresAt) > Date.now()) return;
-    this.auth?.clearAccess();
-    this.transition('SESSION_EXPIRED');
+    this.endSession();
   }
 
   dispose() {
@@ -153,6 +170,8 @@ export class Application {
     this.disposed = true;
     this.revision++;
     clearTimeout(this.timer);
+    this.unsubscribeIdentity?.();
+    this.characters?.reset();
     this.listeners.clear();
     if (this.operation !== 'login' && this.operation !== 'logout') this.auth?.clearAccess();
   }
@@ -161,6 +180,14 @@ export class Application {
     this.account = account;
     this.retrySession = false;
     this.transition('AUTHENTICATED_LOBBY');
+    void this.characters?.start(account.accountId);
+  }
+
+  private endSession() {
+    if (this.screen !== 'AUTHENTICATED_LOBBY' || this.operation === 'logout' || this.disposed) return;
+    this.characters?.reset();
+    this.transition('SESSION_EXPIRED');
+    this.auth?.clearAccess();
   }
 
   private available(operation: Operation) {
@@ -202,7 +229,7 @@ export class Application {
     }
   }
 
-  private transition(next: Screen, notice?: string, error?: string) {
+  private transition(next: AccountScreen, notice?: string, error?: string) {
     if (!canTransition(this.screen, next)) return false;
     this.revision++;
     this.screen = next;
@@ -216,19 +243,24 @@ export class Application {
   private model(): ScreenModel {
     const action = operations[this.screen];
     const retryAt = action ? this.cooldown[action] : undefined;
+    const characters = this.screen === 'AUTHENTICATED_LOBBY' ? this.characters?.model : undefined;
     return {
-      screen: this.screen, pending: this.operation !== undefined, notice: this.notice, error: this.error,
+      screen: characters?.screen ?? this.screen, pending: this.operation !== undefined,
+      notice: this.notice, error: this.error, characters,
       retryAt: retryAt && retryAt > Date.now() ? retryAt : undefined,
       retrySession: this.retrySession, account: this.account,
     };
   }
 
   private publish() {
+    if (this.disposed) return;
     clearTimeout(this.timer);
     const model = this.model();
     for (const listener of this.listeners) listener(model);
     const expiry = model.account ? Date.parse(model.account.expiresAt) : Infinity;
-    const deadline = Math.min(model.retryAt ?? Infinity, this.operation === 'logout' ? Infinity : expiry);
+    const characterRetry = model.characters?.retryAt ?? 0;
+    const deadline = Math.min(model.retryAt ?? Infinity, this.operation === 'logout' ? Infinity : expiry,
+      characterRetry > Date.now() ? characterRetry : Infinity);
     if (Number.isFinite(deadline)) {
       this.timer = setTimeout(() => {
         this.expireSession();

@@ -69,8 +69,12 @@ test('protected Character API with real PostgreSQL', { timeout: 30_000 }, async 
       await code(await request(undefined, '/classes'), 401, 'UNAUTHORIZED');
       assert.deepEqual(disabled.map(item => item.name), ['Kiếm Tu', 'Pháp Tu', 'Trận Sư']);
       assert(disabled.every(item => !item.creationAvailable));
+      assert.equal((await request(a.accessToken)).headers.get('Character-Quota'), null);
       await code(await request(a.accessToken, '', { name: 'Vô Danh', classId }), 503, 'CHARACTER_PROFILE_DISABLED');
       await start(true);
+      const roster = await request(a.accessToken);
+      assert.equal(roster.headers.get('Character-Quota'), '3');
+      assert.deepEqual(await roster.json(), []);
       const classes = await json<CharacterClass[]>(await request(a.accessToken, '/classes'));
       assert.deepEqual(classes.filter(item => item.creationAvailable).map(item => item.code), ['SWORD_CULTIVATOR']);
       const realms = await json<CharacterRealm[]>(await request(a.accessToken, '/realms'));

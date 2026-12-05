@@ -1,4 +1,13 @@
 export const CHARACTER_PATH = '/api/characters';
+export const CHARACTER_QUOTA_HEADER = 'Character-Quota';
+
+export function checkCharacterName(value: string) {
+  const name = value.normalize('NFC').trim().replace(/ +/g, ' ');
+  const length = [...name].length;
+  const valid = length >= 3 && length <= 32 &&
+    /^\p{L}[\p{L}\p{M}\p{Nd}]*(?:[ '-][\p{L}\p{Nd}][\p{L}\p{M}\p{Nd}]*)*$/u.test(name);
+  return { name, length, valid };
+}
 
 export function isCharacterId(value: unknown): value is string {
   return typeof value === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value);
@@ -40,4 +49,9 @@ export interface CharacterDetails extends CharacterSummary {
     criticalDamage: string;
     moveSpeed: number;
   };
+}
+
+export interface CharacterRoster {
+  characters: CharacterSummary[];
+  quota?: number;
 }

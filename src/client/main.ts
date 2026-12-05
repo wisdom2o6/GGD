@@ -1,5 +1,6 @@
 ﻿import './ui/styles.css';
 import { AuthClient } from './network/AuthClient.ts';
+import { CharacterClient } from './network/CharacterClient.ts';
 import { Application } from './ui/Application.ts';
 import { mountApplication } from './ui/screens.ts';
 import { gameplayRoute } from './ui/routes.ts';
@@ -32,7 +33,8 @@ if (route) {
     root.append(' ', back);
   });
 } else {
-  const application = new Application(authenticated ? new AuthClient() : undefined);
+  const auth = authenticated ? new AuthClient() : undefined;
+  const application = new Application(auth, auth && new CharacterClient(auth));
   unmount = mountApplication(root, application, import.meta.env.DEV);
   void application.start();
 }

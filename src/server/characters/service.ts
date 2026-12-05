@@ -1,4 +1,4 @@
-import { isCharacterId } from '../../shared/characters.ts';
+import { checkCharacterName, isCharacterId } from '../../shared/characters.ts';
 import type { CharacterDetails, CharacterSummary } from '../../shared/characters.ts';
 import { PLAYER_GROUND_MAX_SPEED, WORLD_SIZE } from '../../shared/config.ts';
 import { AuthError, unauthorized } from '../auth/policy.ts';
@@ -33,12 +33,9 @@ function creationFields(body: unknown) {
       !Number.isInteger(classId) || classId < 1 || classId > 2_147_483_647) {
     throw new AuthError(400, 'INVALID_CHARACTER');
   }
-  const canonical = name.normalize('NFC').trim().replace(/ +/g, ' ');
-  const length = [...canonical].length;
-  if (length < 3 || length > 32 || !/^\p{L}[\p{L}\p{M}\p{Nd}]*(?:[ '-][\p{L}\p{Nd}][\p{L}\p{M}\p{Nd}]*)*$/u.test(canonical)) {
-    throw new AuthError(400, 'INVALID_CHARACTER_NAME');
-  }
-  return { name: canonical, classId };
+  const canonical = checkCharacterName(name);
+  if (!canonical.valid) throw new AuthError(400, 'INVALID_CHARACTER_NAME');
+  return { name: canonical.name, classId };
 }
 
 function summary(row: CharacterRow): CharacterSummary {
@@ -81,6 +78,7 @@ export function createCharacterService(database: Database, authorization: Sessio
   }
 
   return {
+    creationQuota: profileEnabled ? developmentProfile.quota : undefined,
     http<T>(bearer: string | undefined, signal: AbortSignal, operation: (identity: AccessIdentity) => Promise<T>) {
       return run(async () => {
         const identity = await authorization.identify(bearer);

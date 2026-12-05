@@ -222,3 +222,83 @@ fieldset > .button { margin-top: var(--space-1); }
 @media (prefers-reduced-motion: reduce) {
   .app-shell *, .app-shell *::before, .app-shell *::after { animation: none !important; transition: none !important; }
 }
+/* The character panel reuses the account screens' shell, tokens and controls. */
+[data-screen^="CHARACTER_"] .app-layout {
+  grid-template-columns: minmax(11rem, .65fr) minmax(0, 1.75fr);
+  gap: clamp(1.25rem, 4vw, 4rem);
+}
+[data-screen^="CHARACTER_"] .game-title { font-size: clamp(2rem, 3.3vw, 3.75rem); }
+[data-screen^="CHARACTER_"] .panel { padding: clamp(1rem, 2.5vw, 2rem); }
+[data-screen^="CHARACTER_"] .screen-footer { border-top: 1px solid var(--line); padding-top: var(--space-3); }
+[data-screen^="CHARACTER_"] .screen-footer > :first-child { margin-right: auto; }
+.character-account, .world-admission-note { color: var(--muted); font-size: .9rem; }
+.character-roster-grid { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 5fr); gap: var(--space-3); margin-top: var(--space-4); }
+.character-list { list-style: none; padding: 0; margin: var(--space-2) 0; display: grid; gap: var(--space-2); }
+.character-subheading { margin: 0; font-size: 1rem; color: var(--text); }
+.character-name { overflow-wrap: anywhere; font-family: var(--display); }
+.character-choice, .class-choice {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  width: 100%;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border: 1px solid var(--line-strong);
+  border-radius: .4rem;
+  color: var(--text);
+  background: var(--field);
+  cursor: pointer;
+  text-align: start;
+}
+.character-choice[aria-pressed="true"], .class-choice[aria-pressed="true"] {
+  border-color: var(--jade);
+  background: #163442;
+  box-shadow: inset 3px 0 var(--jade);
+}
+.character-choice:hover, .class-choice:hover { border-color: var(--cyan); }
+.character-choice span { display: block; min-width: 0; overflow-wrap: anywhere; }
+.selection-label { color: var(--jade); font-size: .8rem; font-weight: 600; }
+.character-details, .class-description {
+  border: 1px solid var(--line);
+  border-radius: .5rem;
+  background: var(--field);
+  padding: var(--space-3);
+  min-width: 0;
+}
+.class-preview {
+  color: var(--cyan);
+  width: 3.2rem;
+  height: auto;
+  flex: 0 0 auto;
+  padding: .2rem;
+  border-radius: .4rem;
+  background: radial-gradient(#22d3ee29, #22d3ee03);
+}
+.class-preview path { stroke: currentColor; stroke-width: 2.3; fill: none; stroke-linejoin: round; }
+.spell-preview { color: var(--violet); }
+.formation-preview { color: var(--gold); }
+.character-detail-title, .class-description { display: flex; align-items: center; gap: var(--space-2); }
+.character-detail-title { margin-bottom: var(--space-3); }
+.character-detail-title .class-preview, .class-description .class-preview { width: clamp(3rem, 6vw, 5rem); }
+.character-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
+.character-stats div { border-top: 1px solid var(--line); padding-top: var(--space-1); }
+.character-stats dt { font-size: .8rem; color: var(--muted); }
+.character-stats dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.character-quota { color: var(--gold); font-size: .875rem; }
+.character-creation { margin-top: var(--space-3); }
+.character-creation legend { padding: 0 0 var(--space-1); }
+.class-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-2); }
+.class-choice { display: grid; text-align: center; justify-items: center; gap: var(--space-1); }
+.class-choice .class-preview { width: 2.65rem; }
+.class-description { min-height: 5rem; }
+.class-description h3 { margin-bottom: .2rem; }
+@media (max-width: 68rem) {
+  [data-screen^="CHARACTER_"] .app-layout { grid-template-columns: minmax(0, 1fr); max-width: 47rem; }
+  [data-screen^="CHARACTER_"] .seal { display: none; }
+  [data-screen^="CHARACTER_"] .identity-title { margin: 0; }
+}
+@media (max-width: 39rem) {
+  .character-roster-grid { grid-template-columns: minmax(0, 1fr); }
+  .class-options { gap: var(--space-1); }
+  .class-choice { padding-inline: .25rem; }
+}

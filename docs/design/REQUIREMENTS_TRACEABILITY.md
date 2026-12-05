@@ -20,6 +20,8 @@ ID giữ nguyên từ Chương 2. [Danh mục nguồn](ACADEMIC_SOURCE_REFERENCE
 
 **Cập nhật Phase 3.6A.** UC01/UC02 và FR01–FR04 có bằng chứng Chrome qua form thật, khôi phục phiên và logout xác nhận trong PostgreSQL. FR05/BR05 chặn mở sảnh khi phiên chưa được xác minh. FR11/BR11 và BR14 giữ các cổng admission hiện có. Sảnh Phase 3.6A chỉ dùng HTTP. BR01/BR02 có kiểm tra lỗi 409 và validation trên form. BR03/BR04 tiếp tục do backend bảo đảm. BR06 có kiểm thử 429 và Retry-After ngay trên form. [Bằng chứng Phase 3.6A](AUTHENTICATION_UI.md)
 
+**Cập nhật Phase 3.6B.** FR06 và FR07 có bằng chứng Chrome với form thật, roster theo account, chọn bằng UUID, tạo và đối soát khi quota cũ. FR08 có hiển thị giá trị gốc và chuỗi kinh nghiệm BIGINT. BR07–BR10 tiếp tục được server áp dụng và có xác minh UI với hai tài khoản. Biên admission và reconnect UI nằm ở Phase 3.6C. [Bằng chứng Phase 3.6B](CHARACTER_UI.md)
+
 ## Tài khoản, nhân vật và kết nối
 
 | ID | Thiết kế học thuật | Hiện trạng | Trạng thái | Khoảng cách | Pha đích | Kiểm thử cần có | Quyết định cần duyệt |
@@ -29,9 +31,9 @@ ID giữ nguyên từ Chương 2. [Danh mục nguồn](ACADEMIC_SOURCE_REFERENCE
 | FR03 | Xác thực và cấp phiên truy cập | JWT và PostgreSQL session, UI đọc danh tính đã kiểm tra để mở sảnh | Đạt HTTP, UI và auth-enabled WS | Kiểm luồng admission từ UI | 3.2–3.6A | JWT, expiry, rotation, renewal, reconnect và reload Chrome | Hạn session và lease |
 | FR04 | Logout và kết thúc phiên hiện tại | UI gọi POST logout, server thu hồi session và socket sau commit | Đạt HTTP, UI và auth-enabled WS | Logout toàn tài khoản ở pha sau nếu cần | 3.2, 3.3, 3.6A | Logout lặp, race, session khác còn quyền, thu hồi và lỗi mạng trên Chrome | Runtime cleanup trước HTTP 204 |
 | FR05 | Chặn chức năng khi chưa xác thực hoặc phiên sai | Guard HTTP và AUTH/JOIN có kiểm chủ/ACK cho gameplay | Đạt auth-enabled | Kiểm lại khi mở resume entity | 3.2–3.5 | Thiếu token, revoked, hết hạn, sai chủ, DB lỗi | Guest dev khi auth tắt |
-| FR06 | Tạo nhân vật theo tên và hệ phái | POST tạo nhân vật và stats nguyên tử với profile dev | Đạt dev | Profile sản phẩm và form tạo | 3.4, 3.6B | Trùng tên và quota đồng thời, class khóa, rollback | Quota, hệ phái mở, bộ chỉ số |
-| FR07 | Xem và chọn nhân vật thuộc tài khoản | GET roster/chi tiết và JOIN kiểm lại quyền | Đạt API/WS | UI chọn nhân vật | 3.4, 3.6B | Roster theo account, từ chối chi tiết/JOIN khác chủ | Luồng UI nhiều tab |
-| FR08 | Quản lý HP, MP, tấn công, level, cảnh giới | Stats gốc, level, experience và realm lưu và đọc qua API | Một phần | Ánh xạ thuộc tính runtime, MP, progression | 3.4 và pha sau | Stats cùng transaction, BIGINT chính xác | Công thức, persistence HP/MP |
+| FR06 | Tạo nhân vật theo tên và hệ phái | Form đọc catalog và POST tạo stats nguyên tử với profile dev | Đạt API và UI dev | Profile sản phẩm | 3.4, 3.6B | Tên tiếng Việt, trùng tên, quota cạnh tranh, class khóa, đối soát | Quota, hệ phái mở, bộ chỉ số |
+| FR07 | Xem và chọn nhân vật thuộc tài khoản | UI đọc roster và xác minh chi tiết bằng ID. JOIN kiểm lại quyền ở backend | Đạt API/WS và UI chọn | Handoff sang admission UI | 3.4, 3.6B, 3.6C | Hai account, chi tiết khác chủ, race logout và phản hồi cũ | Luồng UI nhiều tab |
+| FR08 | Quản lý HP, MP, tấn công, level, cảnh giới | Stats gốc, level, experience và realm có lưu trữ, API và UI chi tiết | Một phần | Ánh xạ thuộc tính runtime, MP, progression | 3.4, 3.6B và pha sau | Đối chiếu PostgreSQL, BIGINT chính xác | Công thức, persistence HP/MP |
 | FR09 | Vị trí, hướng và trạng thái trong thế giới | GameWorld authoritative, nạp X/Y hợp lệ khi JOIN và fallback theo slot | Một phần | Khôi phục state runtime khi resume | 3.5A, 3.5B | Snapshot đầu khớp X/Y đã ghi | Điều kiện giữ entity và state |
 | FR10 | Lưu và khôi phục tiến trình | Autosave, final CAS và recovery X/Y đã commit qua restart | Một phần | Progression | 3.5A, 3.5C | Restart sau shutdown/crash, CAS conflict, COMMIT chưa xác nhận | Chính sách progression |
 | FR11 | WebSocket gameplay sau xác thực | Auth subprotocol, JWT/DB guard và JOIN | Đạt auth-enabled WS | Nối lựa chọn nhân vật vào admission UI | 3.3, 3.6C | Guest bypass, sai Origin, JWT sai, legacy/compact | Guest dev dùng mode riêng |

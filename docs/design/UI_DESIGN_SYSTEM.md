@@ -26,3 +26,10 @@ Linh Cơ Giới dùng giao diện tiếng Việt với chủ đề Aether-Tech C
 - Form dùng label, autocomplete, nút hiện hoặc ẩn riêng cho mỗi ô mật khẩu, Enter để gửi và hỗ trợ paste. Khi có lỗi, trường đầu tiên được focus, gắn `aria-invalid` và mô tả lỗi qua `aria-describedby`. Thông báo trạng thái và lỗi bất đồng bộ dùng live region riêng.
 - Hiệu ứng chỉ dùng lưới, gradient và hình tĩnh. CSS hỗ trợ `prefers-reduced-motion`. Canvas hoạt động ở tuyến gameplay.
 - Chrome headless kiểm tra cuộn, reflow và thao tác ở bốn viewport desktop, 390 × 640, 640 × 360 và zoom trình duyệt 200%. Phạm vi màn nhỏ là form tài khoản. [Bằng chứng Chrome](AUTHENTICATION_UI.md#xác-minh-local)
+
+## Thành phần nhân vật Phase 3.6B
+
+- Giữ masthead, nhận diện, pháp trận, font display và token Phase 3.6A. Khung rộng ở desktop chia roster và chi tiết. Màn nhỏ và zoom xếp dọc.
+- Nút nhân vật dùng tên, cấp, hệ phái và cảnh giới. Chọn hiện nhãn chữ và `aria-pressed`. Khung thuộc tính là danh sách mô tả với số liệu đọc từ DTO.
+- Catalog dùng SVG tĩnh cho ba hệ phái. Trạng thái mở tạo hiện bằng chữ, và nút gửi chỉ bật khi đang xem hệ phái hợp lệ. Form tên dùng số ký tự sau NFC, hỗ trợ IME và thông báo lỗi có liên kết với trường.
+- Chrome kiểm thêm roster và form tạo ở cùng nhóm viewport, gồm zoom 200%. [Bằng chứng](CHARACTER_UI.md#xác-minh)

@@ -40,13 +40,17 @@ GAME_MODE=pve
 1. Dùng DB dev theo hướng dẫn PostgreSQL và cấu hình `DATABASE_URL` trong `.env.local`.
 2. Chạy `npm run db:migrate:status`. Với môi trường mới còn migration pending, chạy `npm run db:migrate`. Chỉ tạo `JWT_SECRET` khi chưa thiết lập bằng `node -p "require('node:crypto').randomBytes(32).toString('base64url')"`.
 3. Đặt `AUTH_ENABLED=true`, `VITE_WS_AUTH=true` và `AUTH_ALLOWED_ORIGIN` khớp URL Vite. Ví dụ local mặc định là `http://localhost:5173`. Khởi động bằng `npm run dev`.
-4. Mở trang Vite để đăng ký, đăng nhập hoặc luyện tập. Tải lại trang khôi phục phiên còn hợp lệ. Sảnh hiển thị tên tài khoản và cho phép đăng xuất. [Giao diện xác thực và kiểm thử](docs/design/AUTHENTICATION_UI.md) · [Hệ thống giao diện](docs/design/UI_DESIGN_SYSTEM.md)
+4. Mở trang Vite để đăng ký, đăng nhập hoặc luyện tập. Tải lại trang khôi phục phiên còn hợp lệ và tải danh sách nhân vật thuộc tài khoản. [Giao diện xác thực và kiểm thử](docs/design/AUTHENTICATION_UI.md) · [Hệ thống giao diện](docs/design/UI_DESIGN_SYSTEM.md)
+
+## Chọn và tạo nhân vật Phase 3.6B
+
+Sau khi đăng nhập, chọn một nhân vật để xem cảnh giới và thuộc tính gốc, hoặc mở form tạo nhân vật. Đặt `CHARACTER_PROFILE=development` cho backend để mở tạo Kiếm Tu. Danh mục hiển thị Pháp Tu và Trận Sư ở trạng thái chưa mở tạo. Sảnh có đường luyện tập offline và đăng xuất. [Giao diện nhân vật và lệnh kiểm thử](docs/design/CHARACTER_UI.md)
 
 ## Nhân vật và WebSocket xác thực Phase 3.4
 
-Đặt `VITE_WS_AUTH=true` cùng `AUTH_ENABLED=true` và khởi động lại Vite. Proxy Vite chuyển tiếp `/api/auth`, `/api/characters` và `/play` cùng origin. Nếu đã đặt `VITE_WS_URL`, dùng URL xác thực kết thúc bằng `/play`. Tuyến kiểm thử Vite dev `/?characterDev=1` dùng Character ID đã chọn trong JOIN và tự renew trên cùng kết nối. UI người chơi ở Phase 3.6A dừng tại sảnh tài khoản.
+Đặt `VITE_WS_AUTH=true` cùng `AUTH_ENABLED=true` và khởi động lại Vite. Proxy Vite chuyển tiếp `/api/auth`, `/api/characters` và `/play` cùng origin. Nếu đã đặt `VITE_WS_URL`, dùng URL xác thực kết thúc bằng `/play`. Tuyến kiểm thử Vite dev `/?characterDev=1` dùng Character ID đã chọn trong JOIN và tự renew trên cùng kết nối. Giao diện admission dành cho Phase 3.6C.
 
-Khi chủ động thử tạo Kiếm Tu, đặt `CHARACTER_PROFILE=development` cho tiến trình backend. Profile khởi tạo đang chờ duyệt sản phẩm. Để xác minh nhánh nhân vật trong schema cô lập, chạy `node --env-file=.env.local scripts/benchmark/character-browser.mjs --finalization --launcher`. UI chọn và tạo nhân vật thuộc Phase 3.6B. [Character API](docs/design/CHARACTER_API.md) · [Thiết kế và profile](docs/design/CHARACTER_MANAGEMENT.md)
+Profile khởi tạo đang chờ duyệt sản phẩm. Để xác minh nhánh gameplay nhân vật trong schema cô lập, chạy `node --env-file=.env.local scripts/benchmark/character-browser.mjs --finalization --launcher`. [Character API](docs/design/CHARACTER_API.md) · [Thiết kế và profile](docs/design/CHARACTER_MANAGEMENT.md)
 
 `AUTH_ENABLED=false` và `VITE_WS_AUTH=false` mở nút chơi khách trên Welcome và tuyến `/?mode=guest`. Luyện tập offline mở từ Welcome hoặc `/?mode=offline`. Chạy `npm run dev:client` nếu chỉ cần luyện tập. Test DB và `npm run benchmark:ws-auth` yêu cầu `TEST_DATABASE_URL` local riêng. [Hợp đồng HTTP](docs/design/AUTHENTICATION_API.md) · [Giao thức WebSocket xác thực](docs/design/AUTHENTICATED_WEBSOCKET.md) · [Benchmark](docs/benchmarks/AUTHENTICATED_WEBSOCKET.md)
 

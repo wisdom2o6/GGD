@@ -12,6 +12,8 @@ Các route dùng `Authorization: Bearer <access-token>` và phiên PostgreSQL đ
 
 Lấy `classId` từ mục có `creationAvailable: true`. Ví dụ dưới đây dùng ID minh họa.
 
+GET roster trả thêm header `Character-Quota` khi profile tạo nhân vật được bật. Header chứa giới hạn thập phân nguyên dương từ profile server. Khi profile tắt, header vắng mặt và các mục class có `creationAvailable: false`. Mảng roster JSON giữ cấu trúc. Backend tiếp tục xét quota trong transaction POST. [Giao diện Phase 3.6B](CHARACTER_UI.md)
+
 ```json
 {"name":"Vô Danh","classId":1}
 ```
@@ -29,4 +31,4 @@ POST chỉ nhận hai trường trên. Tóm tắt gồm `id`, `name`, `classId`,
 | 429 | Vượt hạn mức POST theo account hoặc bảng rate limit bận |
 | 503 | `CHARACTER_PROFILE_DISABLED`, `CHARACTER_PROFILE_INVALID`, `DB_BUSY`, `DATABASE_UNAVAILABLE` hoặc listener đang bận |
 
-`CharacterClient` dùng chung `AuthClient`. Khi nhận 401, client thử refresh một lần và chỉ lặp request trong cùng thế hệ danh tính. Sau khi danh sách tải thành công, gọi `select(id)` để bắt đầu dựng kết nối. Server đọc lại quyền trong JOIN. Với Vite dev, `/?characterDev=1` cung cấp `window.ggdCharacterDev` cho kiểm thử bằng DevTools. [Luồng vận hành](CHARACTER_MANAGEMENT.md)
+`CharacterClient` dùng chung `AuthClient`. GET nhận 401 thử refresh một lần và chỉ lặp trong cùng thế hệ danh tính. POST 401 kết thúc yêu cầu. UI Phase 3.6B xác minh chi tiết và giữ ID lựa chọn trong controller. Server đọc lại quyền trong JOIN. Với Vite dev, `/?characterDev=1` cung cấp `window.ggdCharacterDev` và `CharacterClient.select(id)` để kiểm thử admission. [Luồng vận hành](CHARACTER_MANAGEMENT.md)

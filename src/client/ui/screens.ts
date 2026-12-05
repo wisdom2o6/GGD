@@ -1,29 +1,8 @@
-﻿import type { RegistrationFields } from '../../shared/authFields.ts';
+import type { RegistrationFields } from '../../shared/authFields.ts';
 import type { Application, ScreenModel } from './Application.ts';
 import { passwordHint, usernameHint, validateLogin, validateRegistration } from './authFeedback.ts';
 
-function node<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string) {
-  const element = document.createElement(tag);
-  if (className) element.className = className;
-  if (text !== undefined) element.textContent = text;
-  return element;
-}
-
-function button(text: string, action: () => void, style: string, signal: AbortSignal) {
-  const element = node('button', style, text);
-  element.type = 'button';
-  element.addEventListener('click', action, { signal });
-  return element;
-}
-
-function link(url: string, text: string, style: string, signal: AbortSignal) {
-  const element = node('a', style, text);
-  element.href = url;
-  element.addEventListener('click', event => {
-    if (element.getAttribute('aria-disabled') === 'true') event.preventDefault();
-  }, { signal });
-  return element;
-}
+import { node, button, link } from './dom.ts';
 
 interface FieldDefinition {
   name: keyof RegistrationFields | 'identifier';
@@ -175,8 +154,26 @@ function mountScreen(root: HTMLElement, model: ScreenModel, application: Applica
   stage.append(masthead, layout);
   const offline = () => link('?mode=offline', 'Luyện tập offline', 'button secondary', signal);
   const back = () => button('Về trang chính', () => application.navigate('WELCOME'), 'text-button', signal);
+  let latestModel = model;
   let updateControls: (current: ScreenModel) => void = () => {};
   switch (model.screen) {
+    case 'CHARACTER_LOADING':
+    case 'CHARACTER_SELECT':
+    case 'CHARACTER_CREATE':
+      heading.textContent = model.screen === 'CHARACTER_CREATE' ? 'Tạo nhân vật' : 'Chọn nhân vật';
+      body.append(node('p', 'panel-copy', 'Đang mở màn hình nhân vật…'));
+      void import('./characterScreens.ts').then(({ characterPanel }) => {
+        if (signal.aborted) return;
+        body.replaceChildren();
+        updateControls = characterPanel(latestModel, application, body, actions, footer, signal);
+        updateControls(latestModel);
+        stage.dataset.ready = 'true';
+      }).catch(() => {
+        if (signal.aborted) return;
+        body.textContent = 'Không thể mở màn hình nhân vật. Hãy tải lại trang.';
+        footer.append(offline(), link(location.href, 'Tải lại trang', 'button secondary', signal));
+      });
+      break;
     case 'BOOTSTRAP':
       heading.textContent = 'Đang kiểm tra phiên';
       actions.append(offline());
@@ -237,6 +234,7 @@ function mountScreen(root: HTMLElement, model: ScreenModel, application: Applica
   heading.focus({ preventScroll: true });
   return {
     update(current: ScreenModel) {
+      latestModel = current;
       if (notice.textContent !== (current.notice ?? '')) notice.textContent = current.notice ?? '';
       if (alert.textContent !== (current.error ?? '')) alert.textContent = current.error ?? '';
       const message = current.retryAt

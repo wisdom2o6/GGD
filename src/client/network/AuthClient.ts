@@ -99,14 +99,17 @@ export class AuthClient {
 
   async logout() {
     if (this.changing) throw new AuthTemporarilyUnavailable();
+    const expectedSessionId = this.access?.sessionId;
     this.changing = true;
     try {
       await this.refreshing?.catch(() => {});
       await this.withCookieLock(async () => {
         const generation = this.generation;
         const access = this.access;
+        // A protected read may have been refreshing a cookie changed by a different tab.
+        if (access && expectedSessionId && access.sessionId !== expectedSessionId) throw new LoginRequired();
         const token = access && access.deadline - performance.now() > 2000
-          ? access.value : this.receiveAccess(await this.request('refresh'), generation, access?.sessionId);
+          ? access.value : this.receiveAccess(await this.request('refresh'), generation, expectedSessionId);
         await this.request('logout', undefined, token);
         this.clearAccess();
       });

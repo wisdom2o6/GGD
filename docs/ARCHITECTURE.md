@@ -1,5 +1,11 @@
 # Kiến trúc GGD
 
+## Chọn và tạo nhân vật Phase 3.6B
+
+Sau khi xác minh phiên, `Application` mở nhánh `CharacterFlow` gồm tải danh sách, chọn và tạo nhân vật. Nhánh dùng chung AuthClient qua CharacterClient, giữ roster và danh mục theo vòng đời tài khoản, và xếp chi tiết theo ID mới nhất. Giao diện DOM tải động. Chuyển danh tính, hết phiên hoặc logout hủy request và xóa dữ liệu của nhánh.
+
+GET roster cung cấp giới hạn tạo qua header `Character-Quota`. Server giữ transaction kiểm quota khi POST. Kết quả 201 được đối soát bằng roster rồi đọc chi tiết riêng trước khi xác nhận selection. Handoff cho Phase 3.6C gồm account ID và Character ID đã xác minh. [Thiết kế và bằng chứng](design/CHARACTER_UI.md)
+
 ## Trang ứng dụng và gameplay Phase 3.6A
 
 `main.ts` chọn tuyến. Trang chính dùng `Application` để quản lý trạng thái, tác vụ auth duy nhất đang chờ và thế hệ màn hình. `screens.ts` mount panel DOM, sở hữu listener và dọn chúng khi đổi màn. `AuthClient` xác thực, khôi phục cookie cùng origin và đọc danh tính bằng API phiên. Form dùng các quy tắc định dạng từ `src/shared/authFields.ts`.

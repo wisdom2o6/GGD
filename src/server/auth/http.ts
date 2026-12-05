@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { STATUS_CODES } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { CHARACTER_PATH } from '../../shared/characters.ts';
+import { CHARACTER_PATH, CHARACTER_QUOTA_HEADER } from '../../shared/characters.ts';
 import { createCharacterService } from '../characters/service.ts';
 import { DatabaseError } from '../db/database.ts';
 import type { Database } from '../db/database.ts';
@@ -116,6 +116,9 @@ export async function createAuthHttp(database: Database, config: AuthConfig, opt
         return characters.details(identity.accountId, path.slice(CHARACTER_PATH.length + 1));
       });
       signal.throwIfAborted();
+      if (method === 'GET' && path === CHARACTER_PATH && characters.creationQuota !== undefined) {
+        response.setHeader(CHARACTER_QUOTA_HEADER, String(characters.creationQuota));
+      }
       send(response, method === 'POST' ? 201 : 200, result);
       return;
     }
