@@ -25,7 +25,7 @@ export function validateRegistration(fields: RegistrationFields) {
 const messages: Record<string, string> = {
   INVALID_FIELDS: 'Thông tin chưa hợp lệ. Hãy kiểm tra các trường và thử lại.',
   INVALID_CREDENTIALS: 'Tên đăng nhập, email hoặc mật khẩu không đúng.',
-  ACCOUNT_CONFLICT: 'Tên đăng nhập hoặc email đã được sử dụng.',
+  ACCOUNT_CONFLICT: 'Không thể tạo tài khoản với thông tin đã nhập. Thử đăng nhập nếu bạn đã có tài khoản.',
   INVALID_ORIGIN: 'Không thể xác thực từ địa chỉ trang này.',
   UNAUTHORIZED: 'Phiên không còn hiệu lực. Hãy đăng nhập lại.',
   RATE_LIMITED: 'Bạn đã gửi quá nhiều yêu cầu.',

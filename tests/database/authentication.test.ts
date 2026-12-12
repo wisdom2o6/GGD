@@ -19,8 +19,8 @@ const config = readAuthConfig({
 }, '127.0.0.1')!;
 const password = '  A different mật khẩu 🦊  ';
 
-async function fixture(db: Database, deadlineMs?: number) {
-  const http = await createAuthHttp(db, config, { deadlineMs });
+async function fixture(db: Database, deadlineMs?: number, authConfig = config) {
+  const http = await createAuthHttp(db, authConfig, { deadlineMs });
   const server = await startGameServer({ port: 0, httpListener: http.listener, log() {} });
   const url = `http://127.0.0.1:${server.port}/api/auth/`;
   function api(path: string, {
@@ -77,6 +77,25 @@ test('authentication HTTP API backed by a disposable PostgreSQL schema', async t
   };
   try {
     await migrate(db);
+
+    await t.test('valid refresh quota returns Retry-After without committing the rejected rotation', async sub => {
+      const f = await fixture(db, undefined, { ...config, refreshSessionLimit: 1 });
+      sub.after(() => f.server.close());
+      const username = 'refresh_' + randomUUID().replaceAll('-', '').slice(0, 16);
+      assert.equal((await f.register(username)).status, 201);
+      const first = await credentials(await f.login(username));
+      const rotated = await credentials(await f.api('refresh', { cookie: first.cookie }));
+      const before = await db.query<{ refresh_token_hash: string }>(
+        'SELECT refresh_token_hash FROM auth_sessions WHERE id = $1', [first.sid]);
+      await expectError(await f.api('refresh', { cookie: first.cookie }), 401, 'UNAUTHORIZED');
+      const denied = await f.api('refresh', { cookie: rotated.cookie });
+      assert.match(denied.headers.get('retry-after') ?? '', /^\d+$/);
+      assert.equal(denied.headers.get('set-cookie'), null);
+      await expectError(denied, 429, 'RATE_LIMITED');
+      const after = await db.query<{ refresh_token_hash: string }>(
+        'SELECT refresh_token_hash FROM auth_sessions WHERE id = $1', [first.sid]);
+      assert.deepEqual(after.rows, before.rows);
+    });
 
     await t.test('registration validation, database uniqueness races and bounded HTTP bodies', async sub => {
       const f = await fixture(db);

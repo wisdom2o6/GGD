@@ -31,6 +31,9 @@ let checkpoints;
 let cpuProfile;
 let gc;
 let gcObserver;
+let proxy;
+let security;
+const securityStats = { bytes: 0, events: 0, omitted: 0 };
 let traceCount = 0;
 function recordPersistence(generation, event, value) {
   if (!persistenceTrace) return;
@@ -64,7 +67,7 @@ if (authOption) {
   const { createDatabase, DatabaseError } = await import('../../src/server/db/database.ts');
   const { createAuthHttp } = await import('../../src/server/auth/http.ts');
   const { readAuthConfig } = await import('../../src/server/auth/config.ts');
-  const dbConfig = readDatabaseConfig(process.env, true);
+  const dbConfig = readDatabaseConfig(process.env, !options.restrictedFixture);
   if (scenario === 'outage') {
     const unavailable = new URL(dbConfig.connectionString);
     unavailable.port = '1';
@@ -101,11 +104,34 @@ if (authOption) {
     dbConfig.connectionString = endpoint.href;
   }
   database = createDatabase(dbConfig, schema);
+  if (options.restrictedFixture) {
+    const { requireRestrictedRuntime } = await import('../../src/server/db/runtimePrivileges.ts');
+    const { migrate } = await import('../../src/server/db/migrations.ts');
+    const { createSecurityEvents, createSecurityStderr } = await import('../../src/server/securityEvents.ts');
+    const { Writable } = await import('node:stream');
+    await requireRestrictedRuntime(database);
+    if ((await migrate(database, { statusOnly: true })).pending.length) throw Error('Fixture migrations pending');
+    const output = createSecurityStderr();
+    output.on('error', () => {});
+    security = createSecurityEvents(new Writable({
+      write(chunk, _encoding, done) {
+        securityStats.bytes += chunk.length;
+        for (const line of chunk.toString().trimEnd().split('\n')) {
+          const event = JSON.parse(line);
+          if (event.event === 'security_event') securityStats.events++;
+          else securityStats.omitted += event.count;
+        }
+        output.write(chunk, done);
+      },
+    }));
+  }
   const authConfig = readAuthConfig({
     AUTH_ENABLED: 'true', JWT_SECRET: randomBytes(32).toString('base64url'),
-    JWT_ISSUER: 'bench', JWT_AUDIENCE: 'bench-api', AUTH_ALLOWED_ORIGIN: origin, AUTH_COOKIE_SECURE: 'false',
+    JWT_ISSUER: 'bench', JWT_AUDIENCE: 'bench-api', AUTH_ALLOWED_ORIGIN: origin, AUTH_COOKIE_SECURE: String(!!options.proxy),
+    ...(options.proxy && { AUTH_TRUSTED_PROXY_IP: '127.0.0.1', AUTH_TRUSTED_PROXY_KEY: process.env.GGD_FIXTURE_PROXY_PROOF }),
   }, '127.0.0.1');
   auth = await createAuthHttp(database, authConfig, {
+    securityEvent: security?.report,
     characterProfile: true,
     onLogout: id => revoke?.(id),
     measurements: {
@@ -121,7 +147,7 @@ if (authOption) {
     },
   });
   if (gameplay) {
-    authenticated = { origin, service: auth.authorization, selectCharacter: auth.selectCharacter,
+    authenticated = { origin, trustedProxy: authConfig.trustedProxy, service: auth.authorization, selectCharacter: auth.selectCharacter,
       verifyResume: auth.verifyResume, retention: retention ?? false };
     const { createAccountRepository, createAuthSessionRepository, createCatalogRepository, createCharacterRepository }
       = await import('../../src/server/db/repositories.ts');
@@ -130,6 +156,7 @@ if (authOption) {
       const observe = generation => persistenceTrace ? (stage, ms) => recordPersistence(generation, stage, ms) : undefined;
       persistence = {
         ...autosave, canWrite: database.canStartBackground,
+        securityEvent: security?.report,
         trace: persistenceTrace && recordPersistence,
         recover: (input, signal) => characters.recoverPosition(input, signal, observe(input.generation)),
         async write(input, signal) {
@@ -151,7 +178,8 @@ if (authOption) {
         'resume-mixed', 'resume-soak', 'resume-extended', 'finalization-churn'].includes(scenario) ? 60_000 : 180_000);
     makeFixtures = async count => {
       if (fixtures.length || !Number.isInteger(count) || count < 1 || count > 64) throw Error('Invalid fixture count');
-      const passwordHash = await new PasswordService(authConfig).hash(' phase33 isolated benchmark ');
+      const fixturePassword = options.restrictedFixture ? randomBytes(24).toString('base64url') : ' phase33 isolated benchmark ';
+      const passwordHash = await new PasswordService(authConfig).hash(fixturePassword);
       const catalogs = createCatalogRepository(database);
       const sword = await catalogs.findClassByCode('SWORD_CULTIVATOR');
       const realm = await catalogs.findRealmByCode('QI_REFINING');
@@ -179,6 +207,7 @@ if (authOption) {
       });
       return Promise.all(fixtures.map(async (item, index) => ({
         index, username: item.username, accountId: item.accountId, sessionId: item.sessionId, cookie: item.cookie,
+        fixturePassword: scenario === 'saturation' && options.restrictedFixture ? fixturePassword : undefined,
         characterId: serverRoot ? undefined : item.characterId,
         token: (await signer.issue(item.accountId, item.sessionId, new Date(Date.now() + initialTtlMs))).accessToken,
       })));
@@ -191,8 +220,12 @@ if (authOption) {
 }
 const server = await startGameServer({
   port: 0, combatMode: mode, compression: compression === 'on', metrics: instrumentation === 'on' ? metrics : undefined, log: () => {},
-  trace, httpListener: auth?.listener, authenticated, persistence,
+  trace, httpListener: auth?.listener, authenticated, persistence, securityEvent: security?.report,
 });
+if (authenticated?.trustedProxy) {
+  const { startSecurityProxy } = await import('./security-proxy.mjs');
+  proxy = await startSecurityProxy(authenticated.origin, server.port, process.env.GGD_FIXTURE_PROXY_PROOF);
+}
 revoke = server.revokeAuthSession;
 let timer;
 let timeline = [];
@@ -244,6 +277,8 @@ function stop() {
   shutdown ??= server.close().finally(async () => {
     cutDatabaseLink?.();
     await database?.close();
+    await proxy?.close();
+    await security?.drain(performance.now() + 100);
   });
   return shutdown;
 }
@@ -306,7 +341,7 @@ process.on('message', async ({ id, request, sampleIntervalMs, count, indices }) 
         },
         heapDiagnostics: start.heap && { start: start.heap, end: heapCheckpoint() },
         persistenceTrace: traceReport(),
-        gcPauseMs: gc?.summary(),
+        gcPauseMs: gc?.summary(), securityEvents: security && { ...securityStats },
       };
       if (cpuProfile) {
         value.cpuProfile = (await cpuProfile.post('Profiler.stop')).profile;
@@ -330,7 +365,7 @@ process.on('message', async ({ id, request, sampleIntervalMs, count, indices }) 
         activeTimers: process.getActiveResourcesInfo().filter(type => type === 'Timeout').length,
         shutdownMs: performance.now() - started,
         shutdownPersistence: server.readShutdownPersistence?.(),
-        finalization,
+        finalization, securityEvents: security && { ...securityStats },
         persistenceTrace: traceReport(),
         checkpoints: checkpoints && [...checkpoints.values()],
       };

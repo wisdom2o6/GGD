@@ -25,7 +25,9 @@ export class Renderer {
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
-    this.ctx = canvas.getContext('2d')!;
+    const context = canvas.getContext('2d');
+    if (!context) throw new Error('Canvas 2D context unavailable');
+    this.ctx = context;
   }
 
   private feedbackDuration(event: CombatEvent) {
@@ -65,6 +67,11 @@ export class Renderer {
       x: (this.canvas.width - arena.width * scale) / 2,
       y: (this.canvas.height - arena.height * scale) / 2,
     };
+  }
+
+  resetOnline() {
+    this.onlineEffects.clear();
+    this.onlineEvents = [];
   }
 
   renderOnline({ players, projectiles, dummy, events }: RenderFrame, localId: string | undefined, arena: ArenaBounds, now: number) {

@@ -34,7 +34,16 @@ if (route) {
   });
 } else {
   const auth = authenticated ? new AuthClient() : undefined;
-  const application = new Application(auth, auth && new CharacterClient(auth));
-  unmount = mountApplication(root, application, import.meta.env.DEV);
+  const characters = auth && new CharacterClient(auth);
+  const worldHost = document.createElement('div');
+  worldHost.id = 'world-runtime';
+  root.before(worldHost);
+  const application = new Application(auth, characters, auth && characters ? async (entry, signal, observe) => {
+    const { mountAuthenticatedWorld } = await import('./gameplay.ts');
+    signal.throwIfAborted();
+    return mountAuthenticatedWorld(worldHost, auth, characters, entry, signal, observe);
+  } : undefined);
+  const stop = mountApplication(root, application, import.meta.env.DEV);
+  unmount = () => { stop(); worldHost.remove(); };
   void application.start();
 }

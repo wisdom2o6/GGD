@@ -2,6 +2,7 @@
 import { AuthRequestError, LoginRequired, type AccountSession, type AuthClient } from '../network/AuthClient.ts';
 import { authFeedback, validateLogin, validateRegistration } from './authFeedback.ts';
 import { CharacterFlow, type CharacterScreen, type CharacterView } from './CharacterFlow.ts';
+import { WorldFlow, type StartWorld, type WorldScreen, type WorldView } from './WorldFlow.ts';
 
 const transitions = {
   BOOTSTRAP: ['WELCOME', 'AUTHENTICATED_LOBBY'],
@@ -13,7 +14,7 @@ const transitions = {
 } as const;
 
 type AccountScreen = keyof typeof transitions;
-export type Screen = AccountScreen | CharacterScreen;
+export type Screen = AccountScreen | CharacterScreen | WorldScreen;
 type Operation = 'restore' | 'login' | 'register' | 'logout';
 
 export function canTransition(from: AccountScreen, to: AccountScreen) {
@@ -30,6 +31,7 @@ export interface ScreenModel {
   account?: AccountSession;
   retrySession: boolean;
   characters?: CharacterView;
+  world?: WorldView;
 }
 
 const operations: Partial<Record<AccountScreen, Operation>> = {
@@ -37,7 +39,7 @@ const operations: Partial<Record<AccountScreen, Operation>> = {
 };
 
 type ApplicationAuth = Pick<AuthClient, 'register' | 'login' | 'session' | 'logout' | 'clearAccess'> &
-  Partial<Pick<AuthClient, 'onIdentityChange'>>;
+  Partial<Pick<AuthClient, 'onIdentityChange' | 'identityGeneration'>>;
 export class Application {
   private auth?: ApplicationAuth;
   private screen: AccountScreen = 'BOOTSTRAP';
@@ -53,10 +55,12 @@ export class Application {
   private listeners = new Set<(model: ScreenModel) => void>();
   private unsubscribeIdentity?: () => void;
   readonly characters?: CharacterFlow;
+  readonly world?: WorldFlow;
 
-  constructor(auth?: ApplicationAuth, characters?: ConstructorParameters<typeof CharacterFlow>[0]) {
+  constructor(auth?: ApplicationAuth, characters?: ConstructorParameters<typeof CharacterFlow>[0], launchWorld?: StartWorld) {
     this.auth = auth;
     if (auth && characters) {
+      if (launchWorld) this.world = new WorldFlow(launchWorld, () => this.publish(), reason => this.endSession(reason));
       this.characters = new CharacterFlow(characters, () => this.publish(), () => this.endSession());
       this.unsubscribeIdentity = auth.onIdentityChange?.(() => {
         if (this.operation !== 'logout') this.endSession();
@@ -147,6 +151,7 @@ export class Application {
   logout() {
     if (this.screen !== 'AUTHENTICATED_LOBBY' || !this.available('logout')) return;
     return this.run('logout', auth => {
+      this.world?.stop();
       this.characters?.reset();
       this.publish();
       return auth.logout();
@@ -157,6 +162,23 @@ export class Application {
         this.transition('WELCOME', undefined, 'Đã đăng xuất trên trang này. ' +
           'Chưa xác nhận được việc thu hồi phiên trên máy chủ. ' + authFeedback(error).message);
       });
+  }
+
+  enterWorld() {
+    const selection = this.characters?.selection;
+    const name = this.characters?.model.detail?.name;
+    const accountGeneration = this.auth?.identityGeneration;
+    if (this.screen !== 'AUTHENTICATED_LOBBY' || this.operation || this.disposed || !this.account ||
+        !selection || selection.accountId !== this.account.accountId || name === undefined || accountGeneration === undefined) return;
+    if (Date.parse(this.account.expiresAt) <= Date.now()) return this.expireSession();
+    return this.world?.enter({ ...selection, name, accountGeneration });
+  }
+
+  leaveWorld() {
+    if (this.disposed || this.operation || !this.world?.model) return;
+    this.world.stop();
+    void this.characters?.reload();
+    this.publish();
   }
 
   expireSession() {
@@ -171,6 +193,7 @@ export class Application {
     this.revision++;
     clearTimeout(this.timer);
     this.unsubscribeIdentity?.();
+    this.world?.stop();
     this.characters?.reset();
     this.listeners.clear();
     if (this.operation !== 'login' && this.operation !== 'logout') this.auth?.clearAccess();
@@ -183,10 +206,11 @@ export class Application {
     void this.characters?.start(account.accountId);
   }
 
-  private endSession() {
+  private endSession(reason?: string) {
     if (this.screen !== 'AUTHENTICATED_LOBBY' || this.operation === 'logout' || this.disposed) return;
+    this.world?.stop();
     this.characters?.reset();
-    this.transition('SESSION_EXPIRED');
+    this.transition('SESSION_EXPIRED', undefined, reason);
     this.auth?.clearAccess();
   }
 
@@ -244,9 +268,10 @@ export class Application {
     const action = operations[this.screen];
     const retryAt = action ? this.cooldown[action] : undefined;
     const characters = this.screen === 'AUTHENTICATED_LOBBY' ? this.characters?.model : undefined;
+    const world = this.screen === 'AUTHENTICATED_LOBBY' ? this.world?.model : undefined;
     return {
-      screen: characters?.screen ?? this.screen, pending: this.operation !== undefined,
-      notice: this.notice, error: this.error, characters,
+      screen: world?.screen ?? characters?.screen ?? this.screen, pending: this.operation !== undefined,
+      notice: this.notice, error: this.error, characters: world ? undefined : characters, world,
       retryAt: retryAt && retryAt > Date.now() ? retryAt : undefined,
       retrySession: this.retrySession, account: this.account,
     };

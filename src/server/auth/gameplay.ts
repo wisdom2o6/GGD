@@ -3,6 +3,7 @@ import type { WebSocket } from 'ws';
 import { type AuthClientMessage, type AuthServerMessage, AUTH_TERMINAL_CLOSE } from '../../shared/authProtocol.ts';
 import { PROTOCOL_VERSION } from '../../shared/protocol.ts';
 import { MAX_PLAYERS } from '../../shared/config.ts';
+import type { TrustedProxy } from './proxy.ts';
 import { DatabaseError } from '../db/database.ts';
 import type { ServerMetrics } from '../metrics/ServerMetrics.ts';
 import { AuthError, RateLimiter } from './policy.ts';
@@ -54,6 +55,7 @@ interface Connection {
 
 export interface GameplayAuthOptions {
   origin: string;
+  trustedProxy?: TrustedProxy;
   service: SessionAuthorization;
   selectCharacter: CharacterSelection;
   verifyResume: CharacterResumeAuthorization;
@@ -66,6 +68,7 @@ export function createGameplayAuth(options: GameplayAuthOptions, hooks: {
   reply: (socket: WebSocket, message: AuthServerMessage) => boolean;
   error: (socket: WebSocket, code: string) => void;
   close: (socket: WebSocket, code: number, reason: string) => void;
+  controllerEnded?: (socket: WebSocket, reason: string) => void;
   join: (socket: WebSocket, playerId: string, character?: CharacterLoad) => void;
   neutralize: (playerId: string) => void;
   despawn: (playerId: string) => void;
@@ -143,6 +146,7 @@ export function createGameplayAuth(options: GameplayAuthOptions, hooks: {
   }
   function end(socket: WebSocket, reason: string, notice?: 'auth_expired' | 'auth_revoked', temporary = false) {
     const started = performance.now();
+    if (connections.get(socket)?.controller) hooks.controllerEnded?.(socket, reason);
     remove(socket);
     if (notice) hooks.reply(socket, { version: PROTOCOL_VERSION, type: notice });
     else hooks.error(socket, reason);

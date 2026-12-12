@@ -477,23 +477,31 @@ test('authenticated WebSockets with real PostgreSQL', { timeout: 90_000 }, async
       const repository = createCharacterRepository(db);
       for (const mode of ['conflict', 'uncertain']) {
         const a = await identity();
+        const securityEvents: string[] = [];
         const lostReply: typeof db = { ...db, async transaction(operation, options) {
           await db.transaction(operation, options);
           throw new DatabaseError('POSITION_COMMIT_UNKNOWN');
         } };
-        const f = await fixture(sub, { retention: {}, persistence: { intervalMs: 300, write: async input => {
-          if (mode === 'uncertain') return createCharacterRepository(lostReply).savePosition(input);
-          assert.equal((await repository.updatePosition({
-            id: a.characterId, accountId: a.accountId, expectedVersion: 0, x: 700, y: 350,
-          })).status, 'updated');
-          return repository.savePosition(input);
-        } } });
+        const f = await fixture(sub, { retention: {}, persistence: {
+          intervalMs: 300,
+          securityEvent: (category, code) => { securityEvents.push(category + ':' + code); },
+          write: async input => {
+            if (mode === 'uncertain') return createCharacterRepository(lostReply).savePosition(input);
+            assert.equal((await repository.updatePosition({
+              id: a.characterId, accountId: a.accountId, expectedVersion: 0, x: 700, y: 350,
+            })).status, 'updated');
+            return repository.savePosition(input);
+          },
+        } });
         const token = await a.token();
         const first = f.connect();
         await first.opened;
         await first.auth(token);
         const joined = await first.join();
         await until(async () => f.server.readResources().persistenceQuarantined === 1 ? true : undefined);
+        assert.deepEqual(securityEvents, mode === 'conflict'
+          ? ['persistence_conflict:POSITION_CONFLICT']
+          : ['transaction_uncertain:POSITION_COMMIT_UNKNOWN']);
         first.socket.close();
         await first.closed;
         await until(async () => f.server.readResources().retainedEntities === 1 ? true : undefined);

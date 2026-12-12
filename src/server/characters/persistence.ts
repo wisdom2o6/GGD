@@ -2,6 +2,7 @@ import { MAX_PLAYERS, PLAYER_RADIUS, WORLD_SIZE } from '../../shared/config.ts';
 import type { Vec2 } from '../../shared/math.ts';
 import { DatabaseError } from '../db/database.ts';
 import type { ServerMetrics } from '../metrics/ServerMetrics.ts';
+import type { ReportSecurityEvent } from '../securityEvents.ts';
 
 export function isArenaPosition(x: number, y: number) {
   return Number.isFinite(x) && Number.isFinite(y) &&
@@ -46,6 +47,7 @@ export interface PersistenceOptions {
   now?: () => number;
   finalizationMs?: number;
   onFinalFailure?: (outcome: Failure, evidence: Failure, code?: string) => void;
+  securityEvent?: ReportSecurityEvent;
   trace?: (generation: number, event: string, value?: number | string) => void;
 }
 
@@ -254,6 +256,7 @@ export function createPositionPersistence(options: PersistenceOptions,
       }
       const result = await options.write(projection, abort.signal);
       if (result.status !== 'updated') {
+        if (result.status === 'conflict') options.securityEvent?.('persistence_conflict', 'POSITION_CONFLICT');
         if (metrics) {
           if (result.status === 'conflict') metrics.counts.saveConflicts++;
           else metrics.counts.saveInvalidScope++;
@@ -277,6 +280,7 @@ export function createPositionPersistence(options: PersistenceOptions,
     }
     const job = run().catch(error => {
       const code = error instanceof DatabaseError ? error.code : '';
+      if (code === 'POSITION_COMMIT_UNKNOWN') options.securityEvent?.('transaction_uncertain', code);
       options.trace?.(owner.generation, 'attempt-error', code);
       if (recovering) {
         if (metrics) metrics.counts.saveRecoveryFailed++;

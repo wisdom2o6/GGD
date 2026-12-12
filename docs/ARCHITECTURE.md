@@ -1,5 +1,11 @@
 # Kiến trúc GGD
 
+## Vào thế giới và vòng đời gameplay Phase 3.6C
+
+`Application` chuyển selection đã xác minh cho `WorldFlow`, kèm thế hệ danh tính. Từng lượt có AbortSignal riêng và một runtime tải động. NetworkClient phát mốc kết nối, AUTH, JOIN, đồng bộ và ready sau ACK. Runtime đặt Canvas ở host độc lập. Trình đơn và overlay dùng DOM và giữ nguyên vòng đời socket khi menu mở.
+
+Khi nối lại, NetworkClient dùng chính sách backoff hiện hành. WELCOME phân biệt fresh và resumed. Rời thế giới hoặc logout đóng socket, dọn resource phía trình duyệt và để máy chủ áp dụng retention cùng final save. [Vào thế giới](design/WORLD_ADMISSION_UI.md) · [Kết nối](design/CONNECTION_UX.md)
+
 ## Chọn và tạo nhân vật Phase 3.6B
 
 Sau khi xác minh phiên, `Application` mở nhánh `CharacterFlow` gồm tải danh sách, chọn và tạo nhân vật. Nhánh dùng chung AuthClient qua CharacterClient, giữ roster và danh mục theo vòng đời tài khoản, và xếp chi tiết theo ID mới nhất. Giao diện DOM tải động. Chuyển danh tính, hết phiên hoặc logout hủy request và xóa dữ liệu của nhánh.
@@ -405,3 +411,22 @@ flowchart TD
     E --> G[Tiếp tục tới socket kế tiếp]
     F --> G
 ```
+
+
+## Phase 3.6D
+
+Runtime gameplay xác thực nằm trước lớp UI trong DOM để nối thứ tự focus Canvas → HUD. Vòng đời input theo AbortSignal. Blur, tab ẩn và focus sang điều khiển DOM dùng cùng đường neutralize của client. [Khả năng tiếp cận](design/UI_ACCESSIBILITY.md)
+
+
+## Phase 3.7A
+
+Bổ sung sơ đồ B1–B5 qua trình duyệt/proxy, API và WebSocket, controller, scheduler, DB và cấu hình vận hành. Phạm vi một tiến trình giữ SQL theo ownership, lease, ACK và CAS. Quyền runtime DB và biên triển khai HTTPS/WSS cần chốt trước khi mở môi trường chia sẻ. [Mô hình đe dọa](security/THREAT_MODEL.md)
+
+
+## Phase 3.7B
+
+Server đọc ledger migration theo runtime role khi bật auth. CLI migrate dùng credential riêng. Khi cấu hình proxy, cả HTTP và upgrade WS xác minh hop trước công việc xác thực. Refresh khóa quota theo session trong transaction sau khi xác minh cookie. [Hardening](security/SECURITY_HARDENING.md)
+
+## Sự kiện bảo mật
+
+Backend gửi JSON Lines qua một worker stderr. HTTP gắn request ID, WebSocket gắn ID transport riêng khi có lỗi, còn persistence báo CAS/COMMIT/finalization theo mã nội bộ. Giới hạn batch và cơ chế bỏ bản ghi giúp tick tiếp tục khi sink chậm. [Schema và ranh giới](security/SECURITY_OBSERVABILITY.md)

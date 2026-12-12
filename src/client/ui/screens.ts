@@ -2,7 +2,8 @@ import type { RegistrationFields } from '../../shared/authFields.ts';
 import type { Application, ScreenModel } from './Application.ts';
 import { passwordHint, usernameHint, validateLogin, validateRegistration } from './authFeedback.ts';
 
-import { node, button, link } from './dom.ts';
+import { button, composeSafely, link, node } from './dom.ts';
+import { mountWorldScreen } from './worldScreens.ts';
 
 interface FieldDefinition {
   name: keyof RegistrationFields | 'identifier';
@@ -85,9 +86,11 @@ function authForm(application: Application, register: boolean, signal: AbortSign
   fieldset.append(submit);
   form.noValidate = true;
   form.append(fieldset);
+  const isComposing = composeSafely(form, signal);
+  let pendingFocus: HTMLElement | undefined;
   form.addEventListener('submit', event => {
     event.preventDefault();
-    if (submit.disabled || fieldset.disabled) return;
+    if (isComposing() || submit.disabled || fieldset.disabled) return;
     const read = (name: FieldDefinition['name']) => fields.get(name)?.input.value ?? '';
     const password = read('password');
     const identifier = read('identifier');
@@ -102,6 +105,8 @@ function authForm(application: Application, register: boolean, signal: AbortSign
       if (message) first ??= field.input;
     }
     if (first) { first.focus(); return; }
+    const focused = document.activeElement;
+    pendingFocus = focused instanceof HTMLElement && form.contains(focused) ? focused : undefined;
     if (register) void application.register(registration);
     else void application.login(identifier, password);
   }, { signal });
@@ -113,6 +118,10 @@ function authForm(application: Application, register: boolean, signal: AbortSign
       submit.disabled = !!model.retryAt;
       submit.textContent = model.pending ? register ? 'Đang đăng ký…' : 'Đang đăng nhập…'
         : register ? 'Tạo tài khoản' : 'Đăng nhập';
+      if (!model.pending && pendingFocus) {
+        if (document.activeElement === document.body && !pendingFocus.matches(':disabled')) pendingFocus.focus();
+        pendingFocus = undefined;
+      }
     },
   };
 }
@@ -132,8 +141,9 @@ function mountScreen(root: HTMLElement, model: ScreenModel, application: Applica
   if (art) hero.append(art.content.cloneNode(true));
   const landing = model.screen === 'WELCOME' || model.screen === 'BOOTSTRAP';
   const identity = node('div', 'identity-title');
-  identity.append(node(landing ? 'h1' : 'p', 'game-title', 'Linh Cơ Giới'),
-    node('p', 'game-subtitle', 'Aether-Tech Cultivation'));
+  const subtitle = node('p', 'game-subtitle', 'Aether-Tech Cultivation');
+  subtitle.lang = 'en';
+  identity.append(node(landing ? 'h1' : 'p', 'game-title', 'Linh Cơ Giới'), subtitle);
   hero.append(identity);
   const panel = node('section', 'panel');
   const heading = node(landing ? 'h2' : 'h1', 'panel-title');
@@ -231,7 +241,7 @@ function mountScreen(root: HTMLElement, model: ScreenModel, application: Applica
       break;
   }
   root.replaceChildren(stage);
-  heading.focus({ preventScroll: true });
+  heading.focus();
   return {
     update(current: ScreenModel) {
       latestModel = current;
@@ -253,7 +263,7 @@ export function mountApplication(root: HTMLElement, application: Application, de
   const unsubscribe = application.subscribe(model => {
     if (screen !== model.screen) {
       active?.unmount();
-      active = mountScreen(root, model, application, development);
+      active = model.world ? mountWorldScreen(root, model, application) : mountScreen(root, model, application, development);
       screen = model.screen;
     }
     active?.update(model);

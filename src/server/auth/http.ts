@@ -10,6 +10,8 @@ import { AuthError, loginFields, RateLimiter, unauthorized } from './policy.ts';
 import { createAuthService } from './service.ts';
 import type { AuthMeasurements } from './service.ts';
 import { parseRefreshCookie, refreshCookie } from './tokens.ts';
+import { requestClientAddress } from './proxy.ts';
+import type { ReportSecurityEvent } from '../securityEvents.ts';
 
 const maxBodyBytes = 8192;
 const defaultDeadlineMs = 10_000;
@@ -78,6 +80,7 @@ function send(response: ServerResponse, status: number, body?: object) {
 
 export async function createAuthHttp(database: Database, config: AuthConfig, options: {
   log?: (event: { requestId: string; code: string }) => void;
+  securityEvent?: ReportSecurityEvent;
   measurements?: AuthMeasurements;
   deadlineMs?: number;
   onLogout?: (sessionId: string) => void;
@@ -91,7 +94,7 @@ export async function createAuthHttp(database: Database, config: AuthConfig, opt
   const refreshLimits = new RateLimiter(4096);
   let active = 0;
 
-  async function dispatch(request: IncomingMessage, response: ServerResponse, path: string, signal: AbortSignal) {
+  async function dispatch(request: IncomingMessage, response: ServerResponse, path: string, signal: AbortSignal, requestId: string) {
     const characterRoute = path === CHARACTER_PATH || path.startsWith(CHARACTER_PATH + '/');
     const method = path === CHARACTER_PATH && request.method === 'POST' ? 'POST' :
       characterRoute ? 'GET' : routes.get(path);
@@ -101,7 +104,8 @@ export async function createAuthHttp(database: Database, config: AuthConfig, opt
       throw new AuthError(405, 'METHOD_NOT_ALLOWED');
     }
     if (method === 'POST' && request.headers.origin !== config.origin) throw new AuthError(403, 'INVALID_ORIGIN');
-    const ip = (request.socket.remoteAddress ?? 'unknown').replace(/^::ffff:(?=\d+\.)/i, '');
+    const ip = requestClientAddress(request, config.trustedProxy);
+    if (!ip) throw new AuthError(403, 'INVALID_PROXY');
     const bearer = request.headers.authorization;
     if (characterRoute) {
       const body = method === 'POST' ? await readJson(request, signal) : await readBody(request, 0, signal);
@@ -153,8 +157,9 @@ export async function createAuthHttp(database: Database, config: AuthConfig, opt
         await readBody(request, 0, signal);
         const credential = parseRefreshCookie(request.headers.cookie);
         if (!credential) throw unauthorized();
-        refreshLimits.hit(credential.id, config.refreshSessionLimit, minute);
-        const result = await auth.refresh(credential, signal);
+        const result = await auth.refresh(credential, signal, () => {
+          refreshLimits.hit(credential.id, config.refreshSessionLimit, minute);
+        });
         signal.throwIfAborted();
         response.setHeader('Set-Cookie', refreshCookie(config, result.cookie, result.expiresAt));
         send(response, 200, result.body);
@@ -164,6 +169,7 @@ export async function createAuthHttp(database: Database, config: AuthConfig, opt
         await readBody(request, 0, signal);
         const { sessionId } = await auth.logout(bearer, signal);
         options.onLogout?.(sessionId);
+        options.securityEvent?.('session_revoked', 'LOGOUT', requestId);
         signal.throwIfAborted();
         response.setHeader('Set-Cookie', refreshCookie(config, ''));
         send(response, 204);
@@ -200,8 +206,11 @@ export async function createAuthHttp(database: Database, config: AuthConfig, opt
     response.once('close', abortOnClose);
     response.setHeader('Cache-Control', 'no-store');
     response.setHeader('X-Content-Type-Options', 'nosniff');
+    response.setHeader('X-Frame-Options', 'DENY');
+    response.setHeader('Referrer-Policy', 'no-referrer');
     response.setHeader('X-Request-Id', requestId);
     let code: string | undefined;
+    const report = options.securityEvent;
     function fail(error: AuthError) {
       code = error.code;
       if (response.writableEnded || response.destroyed) return;
@@ -209,6 +218,12 @@ export async function createAuthHttp(database: Database, config: AuthConfig, opt
       if (error.retryAfter) response.setHeader('Retry-After', String(error.retryAfter));
       if (error.status === 401 && (characterRoute || path === '/api/auth/session')) response.setHeader('WWW-Authenticate', 'Bearer');
       send(response, error.status, { error: error.code, requestId });
+      if (error.status === 429) report?.('rate_limited', code, requestId);
+      else if (path === '/api/auth/refresh') report?.('refresh_rejected', code, requestId);
+      else if (code === 'CHARACTER_NOT_FOUND') report?.('character_unavailable', code, requestId);
+      else if (error.status === 401 || error.status === 403 || error.status >= 500) {
+        report?.('auth_rejected', code, requestId);
+      }
       if (error.status >= 500) options.log?.({ requestId, code });
     }
 
@@ -223,7 +238,7 @@ export async function createAuthHttp(database: Database, config: AuthConfig, opt
       controller.abort();
     }, options.deadlineMs ?? defaultDeadlineMs);
     try {
-      await dispatch(request, response, path, signal);
+      await dispatch(request, response, path, signal, requestId);
     } catch (error) {
       if (!signal.aborted) {
         if (error instanceof AuthError) fail(error);

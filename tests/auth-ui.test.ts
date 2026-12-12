@@ -130,7 +130,7 @@ test('registration success returns to login without fetching a session, conflict
   await app.start();
   assert(app.navigate('REGISTER'));
   await app.register(fields);
-  assert.match(model().error!, /tên đăng nhập hoặc email đã được sử dụng/i);
+  assert.match(model().error!, /không thể tạo tài khoản với thông tin đã nhập/i);
   await app.register(fields);
   assert.equal(model().screen, 'LOGIN');
   assert.match(model().notice!, /đã tạo tài khoản/i);

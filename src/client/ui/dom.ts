@@ -20,3 +20,13 @@ export function link(url: string, text: string, style: string, signal: AbortSign
   }, { signal });
   return element;
 }
+
+export function composeSafely(form: HTMLFormElement, signal: AbortSignal) {
+  let composing = false;
+  form.addEventListener('compositionstart', () => { composing = true; }, { signal });
+  form.addEventListener('compositionend', () => { composing = false; }, { signal });
+  form.addEventListener('keydown', event => {
+    if (event.key === 'Enter' && (composing || event.isComposing || event.keyCode === 229)) event.preventDefault();
+  }, { signal });
+  return () => composing;
+}

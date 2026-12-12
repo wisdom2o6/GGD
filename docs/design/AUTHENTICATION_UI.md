@@ -69,3 +69,8 @@ Phase 3.6B tiếp nối sảnh bằng roster thuộc tài khoản, danh mục h�
 ## Tệp triển khai
 
 Thêm `src/client/ui/`, `src/client/gameplay.ts`, `src/shared/authFields.ts`, `tests/auth-ui.test.ts` và `scripts/benchmark/auth-ui-browser.mjs`. Cập nhật entry HTML/TypeScript, vòng đời Input và offline, AuthClient, phần dùng chung của auth policy và hai harness Canvas để vào đúng tuyến. Tài liệu bổ sung hoặc cập nhật gồm hệ thống UI, README, kiến trúc, quyết định, giao thức mạng, tiến độ, lộ trình và ma trận FR/BR.
+
+
+## Phase 3.6D
+
+Form tài khoản dùng chung kiểm tra composition với form tạo nhân vật. Enter và submit khi IME đang ghép chữ không phát yêu cầu. Khi kết thúc yêu cầu trên cùng màn hình, focus về phần tử form nếu trước đó bị mất và điều khiển đã khả dụng. [Khả năng tiếp cận](UI_ACCESSIBILITY.md)

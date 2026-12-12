@@ -1,3 +1,5 @@
+import { normalizeAddress, type TrustedProxy } from './proxy.ts';
+
 export function isLoopback(host: string) {
   return ['127.0.0.1', '::1', '[::1]'].includes(host);
 }
@@ -25,6 +27,17 @@ export function readAuthConfig(env: NodeJS.ProcessEnv, bindHost: string) {
   if (!/^[A-Za-z0-9_-]{43,86}$/.test(encoded) || secret.toString('base64url') !== encoded || secret.length < 32) {
     throw new Error('JWT_SECRET must be at least 32 random bytes encoded as base64url');
   }
+  const proxyAddress = env.AUTH_TRUSTED_PROXY_IP;
+  const proxyKey = env.AUTH_TRUSTED_PROXY_KEY;
+  let trustedProxy: TrustedProxy | undefined;
+  if (proxyAddress !== undefined || proxyKey !== undefined) {
+    const peer = normalizeAddress(proxyAddress ?? '');
+    if (!peer || !isLoopback(peer) || !proxyKey || !/^[A-Za-z0-9_-]{43}$/.test(proxyKey) ||
+        Buffer.from(proxyKey, 'base64url').toString('base64url') !== proxyKey || proxyKey === encoded) {
+      throw Error('Trusted proxy requires an exact loopback IP and a distinct 32-byte base64url key');
+    }
+    trustedProxy = { peer, key: proxyKey, protocol: secure ? 'https' : 'http' };
+  }
 
   function label(key: string) {
     const value = env[key];
@@ -41,7 +54,7 @@ export function readAuthConfig(env: NodeJS.ProcessEnv, bindHost: string) {
   }
   const accessTtl = integer('ACCESS_TOKEN_TTL_SECONDS', 900, 30, 900);
   return {
-    secret, origin, secure, accessTtl, issuer: label('JWT_ISSUER'), audience: label('JWT_AUDIENCE'),
+    secret, origin, secure, trustedProxy, accessTtl, issuer: label('JWT_ISSUER'), audience: label('JWT_AUDIENCE'),
     refreshTtl: integer('REFRESH_TOKEN_TTL_SECONDS', 604800, accessTtl, 604800),
     memoryCost: integer('ARGON2_MEMORY_KIB', 19456, 19456, 65536),
     timeCost: integer('ARGON2_TIME_COST', 2, 2, 4),

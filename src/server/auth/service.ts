@@ -78,15 +78,25 @@ export async function createAuthService(database: Database, config: AuthConfig, 
       if (!session) throw new AuthError(401, 'INVALID_CREDENTIALS');
       return credentials(account.id, session.id, refresh.secret, session.expires_at);
     },
-    async refresh(input: { id: string; digest: string }, signal: AbortSignal) {
+    async refresh(input: { id: string; digest: string }, signal: AbortSignal, admit?: () => void) {
       const refresh = createRefreshSecret();
+      let admissionError: AuthError | undefined;
       const result = await query(() => database.transaction(async client => {
         const repository = createAuthSessionRepository(client);
         const owner = await repository.lockActiveOwner(input.id);
         if (!owner || signal.aborted) return null;
         const session = await repository.rotate(input.id, owner.id, input.digest, refresh.digest);
+        signal.throwIfAborted();
+        // Keep the digest unchanged if the correct credential exceeds its session quota.
+        if (session) {
+          try { admit?.(); }
+          catch (error) {
+            if (error instanceof AuthError) admissionError = error;
+            throw error;
+          }
+        }
         return session && { owner, session };
-      }));
+      })).catch(error => { throw admissionError ?? error; });
       if (!result) throw unauthorized();
       return credentials(result.owner.id, input.id, refresh.secret, result.session.expires_at);
     },

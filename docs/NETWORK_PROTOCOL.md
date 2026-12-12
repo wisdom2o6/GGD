@@ -1,5 +1,7 @@
 # Giao thức WebSocket v1
 
+Khi bật trusted proxy, upgrade xác thực cần đi qua peer loopback đã cấu hình, có proof hợp lệ cùng forwarded-for đơn và scheme đúng. Các cổng Origin, path, subprotocol, AUTH, JOIN và ACK tiếp tục áp dụng. [Profile proxy](security/DEPLOYMENT_SECURITY_PROFILE.md)
+
 Phase 3.5B dùng cùng `join { characterId }` sau AUTH. `welcome.admission` là `resumed` với cùng Runtime Player UUID hoặc `fresh` với UUID mới. Sau cả hai nhánh, server gửi snapshot đầy đủ và `initial_sync`, rồi mới mở input khi ACK khớp. `CONTROLLER_EXISTS` chặn reserve trùng. `CHARACTER_RETENTION_EXPIRED` và `CHARACTER_SAVE_PENDING` đóng 1013 để client dùng backoff. Khi fresh load đủ quyền sau expiry, server trả X/Y đã commit và UUID mới. Hai layout snapshot giữ nguyên. [Chính sách deadline](design/CHARACTER_RESUME.md)
 
 Phase 3.5C dùng `CHARACTER_SAVE_PENDING` cho JOIN khi owner cũ đang finalization hoặc khi hết sức chứa owner lưu. Fresh JOIN thử lại theo backoff, đọc row dưới khóa và đồng bộ theo ACK hiện có. Shutdown đóng socket bằng mã 1001, dừng HTTP mới và từ chối upgrade mới trong khi listener còn nhận request. Sau restart, client thực hiện AUTH/JOIN và ACK với UUID mới. [Finalization và recovery](design/CHARACTER_FINALIZATION.md)
@@ -10,7 +12,7 @@ Phase 3.5A giữ các subprotocol và frame Phase 3.4. Nhân vật xác thực n
 
 Khi `AUTH_ENABLED=true`, Phase 3.4 xác thực tại `/play`. Upgrade yêu cầu Origin khớp và `ggd-auth-character-v1-legacy` hoặc `ggd-auth-character-v1-compact-1`. Mã Phase 3.3 `ggd-auth-v1-legacy` và `ggd-auth-v1-compact-1` nhận HTTP 426 nếu client chỉ đề nghị phiên bản cũ. Server ưu tiên compact. Hai định dạng snapshot giữ nguyên layout. Listener Node giữ giới hạn tổng HTTP header 8 KiB và deadline đọc header/request 10 giây cho cổng dùng chung. Khi auth tắt, guest dùng đường admission Phase 2.
 
-Từ Phase 3.6A, trang Welcome, form và sảnh tài khoản chỉ dùng HTTP. Client guest mở socket khi người chơi vào `/?mode=guest` với auth tắt. Client xác thực mở socket ở tuyến kiểm thử Vite dev `/?characterDev=1` sau khi đã chọn Character ID. `/?mode=offline` chỉ nạp luyện tập cục bộ. [Vòng đời UI](design/AUTHENTICATION_UI.md)
+Welcome, form và roster chỉ dùng HTTP. Từ Phase 3.6C, nút **Vào thế giới** ở roster mở socket xác thực với Character ID đã xác minh. Các mốc UI theo sự kiện transport, AUTH, JOIN và snapshot. Client chỉ mount input gameplay sau khi gửi ACK khớp full snapshot chứa Player hiện tại. Server tiếp tục quyết định quyền sau khi nhận ACK. `AUTH_TIMEOUT` kết thúc lượt vào và giữ phiên HTTP, còn lỗi xác thực terminal yêu cầu đăng nhập lại. Client guest dùng `/?mode=guest` khi auth tắt. Tuyến kiểm thử ở Vite dev là `/?characterDev=1`. `/?mode=offline` dùng mô phỏng cục bộ. [Vòng đời UI](design/WORLD_ADMISSION_UI.md)
 
 Sau `auth_result`, gửi đúng ba trường `{"version":1,"type":"join","characterId":"123e4567-e89b-42d3-a456-426614174000"}`. Server kiểm owner, session, hệ phái, cảnh giới, stats và arena. Sau khi claim controller, server gửi `welcome`, full snapshot và `initial_sync`. Input chỉ được nhận sau `sync_ack` khớp tick và challenge. JOIN thiếu ID bị từ chối bằng `CHARACTER_REQUIRED`, sai schema bằng `INVALID_CHARACTER_JOIN`, đang tra cứu bằng `JOIN_PENDING`, và trùng controller bằng `CONTROLLER_EXISTS`. Nhân vật thiếu hoặc khác chủ trả `CHARACTER_NOT_FOUND`. Nhân vật không đủ điều kiện trả `CHARACTER_UNAVAILABLE`. Pool quá tải hoặc lỗi DB trả `DB_BUSY` hoặc `CHARACTER_DB_UNAVAILABLE` và đóng bằng 1013.
 
@@ -183,3 +185,12 @@ sequenceDiagram
 Mã enum bắt đầu từ 0. Player state dùng `IDLE, MOVE`. Dummy state dùng `IDLE, AIRBORNE, STAGGER, DEFEATED`. Reaction dùng `STAGGER, DEFEATED`. Attack phase dùng `ATTACK_STARTUP, ATTACK_ACTIVE, ATTACK_RECOVERY`. Parry dùng `PARRY_ACTIVE, PARRY_RECOVERY`. Stage vẫn là 1–3. Boolean giữ dạng JSON boolean. Trường tuple tùy chọn dùng `null` cho dữ liệu vắng mặt. Khóa tùy chọn trong envelope có thể vắng mặt. Ép về trạng thái hiển thị mặc định vẫn do các consumer canonical hiện hành thực hiện. Vị trí, góc, timer, HP, tick và UUID giữ nguyên giá trị JSON v1.
 
 Client đọc snapshot theo định dạng đã chọn trên socket. Codec kiểm tra phiên bản, độ dài tuple, enum và các trần danh sách, rồi dùng chung kiểm tra canonical cho HP, số hữu hạn, owner, timeline và sự kiện. Snapshot sai định dạng được xử lý như lỗi giao thức và browser dừng retry. Mỗi frame tự chứa roster, dummy, phi kiếm và các sự kiện hợp lệ cho phiên. Entity vắng mặt khỏi roster mới được bỏ theo quy tắc hiển thị hiện tại. Byte UTF-8 của từng frame đã mã hóa tiếp tục đi qua ngân sách gửi 64 KiB. Compression tắt trong cấu hình mặc định.
+
+
+## Phase 3.6D
+
+Khi chuyển focus từ gameplay xác thực sang điều khiển DOM, hoặc cửa sổ bị blur/ẩn, client xóa intent/action cục bộ và dùng input hướng 0 hiện có. Server tiếp tục nhận input theo cổng AUTH, JOIN, snapshot và ACK.
+
+## Quan sát lỗi WebSocket
+
+Backend phát JSON Lines process-local khi lỗi admission, thu hồi controller hoặc từ chối message. Event dùng UUID nội bộ của transport khi có, giữ nguyên frame và mã lỗi trên đường truyền. [Schema, tương quan và giới hạn](security/SECURITY_OBSERVABILITY.md)

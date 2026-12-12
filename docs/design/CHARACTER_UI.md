@@ -60,8 +60,15 @@ npm.cmd run benchmark:ws-auth -- benchmarks/results/phase36b/compact-pvp finaliz
 
 ## Phạm vi và tích hợp tiếp theo
 
+Cập nhật Phase 3.6C. Nút **Vào thế giới** bật khi có selection đã xác minh. `Application` chụp Character ID và thế hệ danh tính rồi chuyển sang vòng đời gameplay. Khi rời thế giới, roster đọc lại qua API cùng phiên còn hiệu lực. [Handoff và loading](WORLD_ADMISSION_UI.md)
+
 **LOCALLY ACCEPTED cho Phase 3.6B.** Phạm vi gồm roster, chi tiết và tạo nhân vật trong profile phát triển. Phase 3.6C tiếp nhận ID đã xác minh từ sảnh và giữ AUTH, ownership, JOIN, snapshot ACK cùng vòng đời kết nối ở biên gameplay. Cấu hình chỉ số hiện tại còn mang tính thử nghiệm. Bằng chứng UI giới hạn ở Chrome loopback. Phần kiểm tra trình đọc màn hình, môi trường HTTPS và trình duyệt khác thuộc các lượt xác minh sau.
 
 ## Tệp triển khai
 
 Thêm `CharacterFlow.ts`, `characterScreens.ts`, `characterPresentation.ts` và `dom.ts`. Bổ sung test lifecycle và harness Chrome cho nhân vật. Cập nhật `Application`, `AuthClient`, `CharacterClient`, entry, shell, CSS, quy tắc tên dùng chung và header roster ở handler HTTP. Harness auth dùng lại fixture Chrome cùng schema cô lập. README, kiến trúc, quyết định, tiến độ, lộ trình, hệ thống UI, hợp đồng Character API và truy vết được cập nhật cùng pha.
+
+
+## Phase 3.6D
+
+Roster và mô tả hệ phái hỗ trợ ngắt dòng hẹp. Thông báo tải chi tiết chỉ cập nhật DOM khi văn bản đổi. Form tạo tiếp tục đếm code point theo cùng hàm xác thực đã dùng. [Bằng chứng Phase 3.6D](../benchmarks/UI_ACCEPTANCE.md)

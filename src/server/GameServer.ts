@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { createServer, type IncomingMessage, type RequestListener } from 'node:http';
 import { WebSocket, WebSocketServer, type RawData } from 'ws';
 import { DEFAULT_SERVER_PORT, MAX_PLAYERS, SIMULATION_HZ, SNAPSHOT_HZ, WORLD_SIZE, type CombatMode } from '../shared/config.ts';
+import { requestClientAddress } from './auth/proxy.ts';
 import {
   MAX_CLIENT_MESSAGE_BYTES, parseClientObject, readObject, PROTOCOL_VERSION, PVP_SUBPROTOCOL,
   type CombatHit, type ParrySuccess, type ProjectileHit, type ServerMessage,
@@ -16,6 +17,7 @@ import { createGameplayAuth, type GameplayAuthOptions } from './auth/gameplay.ts
 import { isLoopback } from './auth/config.ts';
 import type { ServerMetrics } from './metrics/ServerMetrics.ts';
 import type { LatencyTrace } from './metrics/LatencyTrace.ts';
+import type { ReportSecurityEvent, SecurityEventCategory } from './securityEvents.ts';
 import { createPositionPersistence, SHUTDOWN_DRAIN_MS, type CharacterLoad, type PersistenceOptions } from './characters/persistence.ts';
 
 interface ClientSession {
@@ -44,6 +46,7 @@ interface ServerOptions {
   authenticated?: GameplayAuthOptions;
   persistence?: PersistenceOptions;
   persistenceMetrics?: ServerMetrics;
+  securityEvent?: ReportSecurityEvent;
 }
 
 const MESSAGES_PER_SECOND = 60;
@@ -73,6 +76,7 @@ export async function startGameServer({
   authenticated,
   persistence,
   persistenceMetrics,
+  securityEvent,
 }: ServerOptions = {}) {
   if (!Number.isSafeInteger(tickRate) || !Number.isSafeInteger(snapshotRate) ||
     snapshotRate < 1 || tickRate < snapshotRate || tickRate > 1000) {
@@ -92,8 +96,19 @@ export async function startGameServer({
   let shuttingDown = false;
   let pendingHandshakes = 0;
   const closeObserved = new WeakMap<WebSocket, number>();
+  const securityConnectionIds = new WeakMap<WebSocket, string>();
+  function reportSocket(socket: WebSocket, category: SecurityEventCategory, code: string) {
+    if (!authenticated || !securityEvent) return;
+    let id = securityConnectionIds.get(socket);
+    if (!id) {
+      id = randomUUID();
+      securityConnectionIds.set(socket, id);
+    }
+    securityEvent(category, code, id);
+  }
   auth = authenticated && createGameplayAuth(authenticated, {
     reply, error: rejectMessage, close: closeSocket, join: joinWorld,
+    controllerEnded: (socket, code) => reportSocket(socket, 'controller_revoked', code),
     neutralize: id => world.revokeController(id),
     despawn: id => {
       saves?.remove(id);
@@ -134,13 +149,19 @@ export async function startGameServer({
     verifyClient({ req }: { req: IncomingMessage }, done: (accept: boolean, status?: number) => void) {
       if (shuttingDown) return done(false, 503);
       if (authenticated) {
-        if (req.headers.origin !== authenticated.origin) return done(false, 403);
-        if (req.url !== AUTH_PATH) return done(false, 404);
+        function reject(status: number, code: string) {
+          securityEvent?.('admission_rejected', code);
+          done(false, status);
+        }
+        if (!requestClientAddress(req, authenticated.trustedProxy)) return reject(403, 'INVALID_PROXY');
+        if (req.headers.origin !== authenticated.origin) return reject(403, 'INVALID_ORIGIN');
+        if (req.url !== AUTH_PATH) return reject(404, 'INVALID_PATH');
         const offered = req.headers['sec-websocket-protocol']?.split(',').map(item => item.trim()) ?? [];
-        if (!offered.includes(AUTH_COMPACT_PROTOCOL) && !offered.includes(AUTH_LEGACY_PROTOCOL)) return done(false, 426);
+        if (!offered.includes(AUTH_COMPACT_PROTOCOL) && !offered.includes(AUTH_LEGACY_PROTOCOL)) return reject(426, 'INVALID_SUBPROTOCOL');
       }
       if (server.clients.size < MAX_TRACKED_SOCKETS) done(true);
       else {
+        if (authenticated) securityEvent?.('admission_rejected', 'UPGRADE_BUSY');
         if (metrics) metrics.counts.upgradeRejections++;
         done(false, 503);
       }
@@ -230,6 +251,10 @@ export async function startGameServer({
   }
 
   function rejectMessage(socket: WebSocket, code: string) {
+    reportSocket(socket, code === 'RATE_LIMITED' || code === 'AUTH_RATE_LIMITED' ? 'rate_limited' :
+      code === 'CHARACTER_NOT_FOUND' ? 'character_unavailable' :
+        code === 'AUTH_INVALID' ? 'auth_rejected' :
+          sessions.get(socket)?.playerId ? 'gameplay_rejected' : 'admission_rejected', code);
     if (metrics) {
       if (code === 'RATE_LIMITED') metrics.counts.rateLimited++;
       else if (code === 'SERVER_FULL' || code === 'JOIN_TIMEOUT' || code === 'PVP_CLIENT_REQUIRED') {
@@ -422,7 +447,7 @@ export async function startGameServer({
     pendingHandshakes++;
     metrics?.observe('reservedSessions', sessions.size);
     metrics?.observe('pendingHandshakes', pendingHandshakes);
-    log(`Client connected: ${request.socket.remoteAddress}`);
+    log(auth ? 'Authenticated WebSocket connected' : `Client connected: ${request.socket.remoteAddress}`);
     socket.on('message', (data, binary) => handleMessage(socket, session, data, binary));
     socket.on('pong', () => { session.alive = true; });
   });

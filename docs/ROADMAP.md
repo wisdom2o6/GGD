@@ -67,7 +67,29 @@ Phase 3.0 rà soát Chương 1–2 của báo cáo WQL. Phase 3.1 triển khai P
 
 - **3.6A · UI Foundation & Authentication Screens** đã nghiệm thu local. Trang chính, form tài khoản, khôi phục phiên, sảnh, logout, offline và guest. [Thiết kế và bằng chứng](design/AUTHENTICATION_UI.md)
 - **3.6B · Character Selection & Creation UI** đã nghiệm thu local. Có roster theo tài khoản, danh mục, tạo với profile phát triển và chọn nhân vật chủ động. [Thiết kế và bằng chứng](design/CHARACTER_UI.md)
-- **3.6C · World Admission & Connection UX** nối nhân vật đã chọn với JOIN và ACK, hiển thị tiến trình kết nối và nối lại.
+- **3.6C · World Admission & Connection UX** đã nghiệm thu local. Nối nhân vật đã chọn với JOIN và ACK, hiển thị tiến trình kết nối và nối lại, thêm trình đơn trong thế giới. [Thiết kế](design/WORLD_ADMISSION_UI.md)
 - **3.6D · UI Polish, Accessibility & Acceptance** nghiệm thu tương tác và khả năng tiếp cận của toàn bộ luồng UI.
 
 [Tài liệu bàn giao](PHASE_3_HANDOFF.md)
+
+
+## Phase 3.6D
+
+Cổng bàn giao vào Phase 3.7 · Security, Testing & Acceptance theo [Nghiệm thu Phase 3.6](PHASE_3_6_ACCEPTANCE.md).
+
+
+## Phase 3.7A
+
+- **3.7A · Security Audit & Threat Modeling** hoàn thành kiểm toán local. [Báo cáo](security/SECURITY_AUDIT.md)
+- **3.7B · Security Hardening & Abuse Resistance** dự kiến xử lý quyền DB, proxy/TLS, phản hồi đăng ký, budget admission và audit trail.
+- **3.7C · Integrated Security & Reliability Testing** dự kiến xác minh cấu hình đích và cổng hồi quy bảo mật/tài nguyên.
+- **3.7D · Final Phase 3 Acceptance** dự kiến chốt theo bằng chứng đã chạy và các quyết định sản phẩm. [Thứ tự ưu tiên và test plan](security/SECURITY_TEST_PLAN.md)
+
+
+## Phase 3.7B
+
+Kết quả hardening local và phạm vi cổng dành cho 3.7C nằm trong [báo cáo](security/SECURITY_HARDENING.md).
+
+## Phase 3.7C
+
+**CONDITIONALLY ACCEPTED** trong phạm vi fixture local. Việc chuyển role persistent, xác minh staging và lưu audit tập trung có đường hoàn tất riêng. Phase 3.7D chờ đánh giá các cổng còn mở. [Báo cáo kiểm thử](security/INTEGRATED_SECURITY_TESTING.md)

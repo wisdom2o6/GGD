@@ -2,7 +2,7 @@ import { checkCharacterName, type CharacterClass, type CharacterDetails, type Ch
   type CharacterSummary } from '../../shared/characters.ts';
 import type { Application, ScreenModel } from './Application.ts';
 import type { CharacterFlow, CharacterView } from './CharacterFlow.ts';
-import { button, link, node } from './dom.ts';
+import { button, composeSafely, link, node } from './dom.ts';
 import { characterAttributes } from './characterPresentation.ts';
 
 const classShape: Record<string, string> = {
@@ -46,11 +46,10 @@ function renderDetails(target: HTMLElement, view: CharacterView, detail: Charact
     entry.append(node('dt', undefined, label), node('dd', undefined, value));
     attributes.append(entry);
   }
-  target.replaceChildren(hero, node('h3', 'character-subheading', 'Thuộc tính gốc'), attributes,
-    node('p', 'world-admission-note', 'Vào thế giới sẽ mở trong Phase 3.6C.'));
+  target.replaceChildren(hero, node('h3', 'character-subheading', 'Thuộc tính gốc'), attributes);
 }
 
-function rosterPanel(body: HTMLElement, actions: HTMLElement, flow: CharacterFlow, signal: AbortSignal) {
+function rosterPanel(body: HTMLElement, actions: HTMLElement, flow: CharacterFlow, application: Application, signal: AbortSignal) {
   const grid = node('div', 'character-roster-grid');
   const roster = node('section', 'character-roster');
   const count = node('h2', 'character-subheading');
@@ -67,13 +66,14 @@ function rosterPanel(body: HTMLElement, actions: HTMLElement, flow: CharacterFlo
   const retryDetail = button('Thử tải chi tiết lại', () => {
     if (flow.model.selectedId) void flow.select(flow.model.selectedId);
   }, 'text-button', signal);
-  const create = button('Tạo nhân vật', () => flow.openCreation(), 'button primary', signal);
+  const enter = button('Vào thế giới', () => void application.enterWorld(), 'button primary', signal);
+  const create = button('Tạo nhân vật', () => flow.openCreation(), 'button secondary', signal);
   const refresh = button('Tải lại danh sách', () => void flow.reload(), 'button secondary', signal);
   roster.append(count, list, empty, quota);
   details.append(detailStatus, detailError, detailContent, retryDetail);
   grid.append(roster, details);
   body.append(grid);
-  actions.append(create, refresh);
+  actions.append(enter, create, refresh);
   let renderedRows: CharacterSummary[] | undefined;
   let renderedDetail: CharacterDetails | undefined;
   let choices = new Map<string, HTMLButtonElement>();
@@ -81,6 +81,7 @@ function rosterPanel(body: HTMLElement, actions: HTMLElement, flow: CharacterFlo
     const rows = view.roster?.characters;
     const limit = view.roster?.quota;
     const full = limit !== undefined && (rows?.length ?? 0) >= limit;
+    enter.disabled = blocked || !flow.selection;
     count.textContent = 'Nhân vật · ' + (rows?.length ?? 0) + (limit === undefined ? '' : '/' + limit);
     empty.hidden = !rows || rows.length > 0;
     quota.hidden = !full;
@@ -111,8 +112,9 @@ function rosterPanel(body: HTMLElement, actions: HTMLElement, flow: CharacterFlo
       choice.setAttribute('aria-pressed', String(id === view.selectedId));
       choice.querySelector<HTMLElement>('.selection-label')!.hidden = id !== view.selectedId;
     }
-    detailStatus.textContent = view.loadingDetail ? 'Đang tải chi tiết…' :
+    const message = view.loadingDetail ? 'Đang tải chi tiết…' :
       view.detail || view.detailError ? '' : rows?.length ? 'Chọn một nhân vật để xem chi tiết.' : '';
+    if (detailStatus.textContent !== message) detailStatus.textContent = message;
     if (detailError.textContent !== (view.detailError ?? '')) detailError.textContent = view.detailError ?? '';
     retryDetail.hidden = !view.detailError || !view.selectedId;
     retryDetail.disabled = blocked;
@@ -158,7 +160,7 @@ function creationPanel(body: HTMLElement, actions: HTMLElement, flow: CharacterF
   body.append(form);
   actions.append(back, reconcile);
 
-  let composing = false;
+  const isComposing = composeSafely(form, signal);
   let inspectedId: number | undefined;
   let currentClasses: CharacterClass[] | undefined;
   let currentRealms: CharacterRealm[] | undefined;
@@ -180,13 +182,8 @@ function creationPanel(body: HTMLElement, actions: HTMLElement, flow: CharacterF
     updateAvailability();
   }
 
-  input.addEventListener('compositionstart', () => { composing = true; }, { signal });
   input.addEventListener('compositionend', () => {
-    composing = false;
     count.textContent = checkCharacterName(input.value).length + ' / 32 ký tự';
-  }, { signal });
-  input.addEventListener('keydown', event => {
-    if (event.key === 'Enter' && (event.isComposing || composing || event.keyCode === 229)) event.preventDefault();
   }, { signal });
   input.addEventListener('input', () => {
     count.textContent = checkCharacterName(input.value).length + ' / 32 ký tự';
@@ -195,7 +192,7 @@ function creationPanel(body: HTMLElement, actions: HTMLElement, flow: CharacterF
   }, { signal });
   form.addEventListener('submit', event => {
     event.preventDefault();
-    if (composing || submit.disabled || fieldset.disabled) return;
+    if (isComposing() || submit.disabled || fieldset.disabled) return;
     const name = checkCharacterName(input.value);
     if (!name.valid) {
       error.textContent = name.length < 3 || name.length > 32
@@ -258,7 +255,7 @@ export function characterPanel(model: ScreenModel, application: Application, bod
   footer.append(offline, logout);
   let update: (view: CharacterView, blocked: boolean) => void;
   if (model.screen === 'CHARACTER_SELECT') {
-    update = rosterPanel(body, actions, flow, signal);
+    update = rosterPanel(body, actions, flow, application, signal);
   } else if (model.screen === 'CHARACTER_CREATE') {
     update = creationPanel(body, actions, flow, signal);
   } else {

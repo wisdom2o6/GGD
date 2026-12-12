@@ -33,3 +33,12 @@ Linh Cơ Giới dùng giao diện tiếng Việt với chủ đề Aether-Tech C
 - Nút nhân vật dùng tên, cấp, hệ phái và cảnh giới. Chọn hiện nhãn chữ và `aria-pressed`. Khung thuộc tính là danh sách mô tả với số liệu đọc từ DTO.
 - Catalog dùng SVG tĩnh cho ba hệ phái. Trạng thái mở tạo hiện bằng chữ, và nút gửi chỉ bật khi đang xem hệ phái hợp lệ. Form tên dùng số ký tự sau NFC, hỗ trợ IME và thông báo lỗi có liên kết với trường.
 - Chrome kiểm thêm roster và form tạo ở cùng nhóm viewport, gồm zoom 200%. [Bằng chứng](CHARACTER_UI.md#xác-minh)
+
+## Trạng thái thế giới Phase 3.6C
+
+Loading và lỗi dùng khung panel, chữ hiển thị và nút có sẵn. HUD ghi trạng thái bằng chữ. Dialog cho trình đơn và reconnect giữ focus trong phần thao tác, hỗ trợ cuộn dọc ở zoom lớn và trả focus về Canvas khi tiếp tục. Các màn dùng thông báo trạng thái sống theo sự kiện NetworkClient. [Vòng đời UI](WORLD_ADMISSION_UI.md)
+
+
+## Phase 3.6D
+
+Giữ hệ màu navy, cyan và jade, SVG và kiểu chữ hiển thị. Tên dài và mô tả hệ phái có thể ngắt dòng. Nút secondary vô hiệu hóa giữ trạng thái khi rê chuột, viền focus Canvas nằm trong viewport. [Khả năng tiếp cận](UI_ACCESSIBILITY.md)

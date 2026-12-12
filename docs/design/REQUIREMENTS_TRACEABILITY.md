@@ -22,6 +22,8 @@ ID giữ nguyên từ Chương 2. [Danh mục nguồn](ACADEMIC_SOURCE_REFERENCE
 
 **Cập nhật Phase 3.6B.** FR06 và FR07 có bằng chứng Chrome với form thật, roster theo account, chọn bằng UUID, tạo và đối soát khi quota cũ. FR08 có hiển thị giá trị gốc và chuỗi kinh nghiệm BIGINT. BR07–BR10 tiếp tục được server áp dụng và có xác minh UI với hai tài khoản. Biên admission và reconnect UI nằm ở Phase 3.6C. [Bằng chứng Phase 3.6B](CHARACTER_UI.md)
 
+**Cập nhật Phase 3.6C.** FR11–FR16 và BR11–BR14 có đường UI vào thế giới từ Character ID đã xác minh, giữ các cổng protocol và input hiện hành. FR17 và BR55–BR60 thêm bằng chứng Chrome cho reconnect, phân biệt fresh/resumed, vô hiệu hóa input và quyền server. FR18 có HUD trạng thái và đồng bộ, phần RTT trong HUD còn mở. BR58 giữ phạm vi retention, fresh hoặc restart vẫn có giới hạn trạng thái combat. [Vào thế giới](WORLD_ADMISSION_UI.md) · [Kết nối](CONNECTION_UX.md)
+
 ## Tài khoản, nhân vật và kết nối
 
 | ID | Thiết kế học thuật | Hiện trạng | Trạng thái | Khoảng cách | Pha đích | Kiểm thử cần có | Quyết định cần duyệt |
@@ -36,7 +38,7 @@ ID giữ nguyên từ Chương 2. [Danh mục nguồn](ACADEMIC_SOURCE_REFERENCE
 | FR08 | Quản lý HP, MP, tấn công, level, cảnh giới | Stats gốc, level, experience và realm có lưu trữ, API và UI chi tiết | Một phần | Ánh xạ thuộc tính runtime, MP, progression | 3.4, 3.6B và pha sau | Đối chiếu PostgreSQL, BIGINT chính xác | Công thức, persistence HP/MP |
 | FR09 | Vị trí, hướng và trạng thái trong thế giới | GameWorld authoritative, nạp X/Y hợp lệ khi JOIN và fallback theo slot | Một phần | Khôi phục state runtime khi resume | 3.5A, 3.5B | Snapshot đầu khớp X/Y đã ghi | Điều kiện giữ entity và state |
 | FR10 | Lưu và khôi phục tiến trình | Autosave, final CAS và recovery X/Y đã commit qua restart | Một phần | Progression | 3.5A, 3.5C | Restart sau shutdown/crash, CAS conflict, COMMIT chưa xác nhận | Chính sách progression |
-| FR11 | WebSocket gameplay sau xác thực | Auth subprotocol, JWT/DB guard và JOIN | Đạt auth-enabled WS | Nối lựa chọn nhân vật vào admission UI | 3.3, 3.6C | Guest bypass, sai Origin, JWT sai, legacy/compact | Guest dev dùng mode riêng |
+| FR11 | WebSocket gameplay sau xác thực | UI dùng Character ID đã xác minh, auth subprotocol, JWT/DB guard, JOIN và ACK | Đạt local | Xác minh đa trình duyệt | 3.3, 3.6C | Guest bypass, sai Origin, JWT sai, legacy/compact và Chrome | Guest dev dùng mode riêng |
 | FR12 | Ánh xạ mỗi kết nối với nhân vật | Socket bind session/account và thế hệ controller trên entity theo Character ID/UUID | Đạt local | Phạm vi một tiến trình | 3.5B, 3.5C | Controller trùng, callback cũ và JOIN có ACK sau restart | Chính sách grace |
 | FR17 | Nối lại và đồng bộ trạng thái hiện tại | Resume đầy đủ trong grace, fresh nạp X/Y đã commit sau expiry hoặc restart | Đạt local theo phạm vi lưu | Transient combat không khôi phục qua fresh | 3.5B, 3.5C | Fresh ACK, giữ HP trong grace, chờ save và kiểm checkpoint | Chính sách grace và recovery |
 | BR01 | Username/email duy nhất | UNIQUE tại PostgreSQL và canonical hóa ASCII | Đạt HTTP | Theo dõi enumeration do 409 | 3.2 | Trùng username và trùng email đồng thời | Cùng mã lỗi duplicate |
@@ -97,3 +99,30 @@ ID giữ nguyên từ Chương 2. [Danh mục nguồn](ACADEMIC_SOURCE_REFERENCE
 | FR78–FR79 | Bang hội và công thành | Chưa có | Hoãn | Thành viên, lãnh thổ, siege | Bang hội/công thành | Quyền hội, một kết quả, cập nhật lãnh thổ | Quy tắc hội và siege |
 
 Dùng [lộ trình DB](DATABASE_IMPLEMENTATION_ROADMAP.md) khi mở các nhóm hoãn. BR58 cần chính sách riêng cho kết nối lại trong chiến đấu để kết quả server vẫn có hiệu lực khi socket đã mất.
+
+
+## Phase 3.6D
+
+FR01–FR05 và BR01–BR06 theo các ca form, refresh, logout và thu hồi. FR06–FR08 và BR07–BR10 theo roster, quota và lựa chọn. FR11–FR18, BR11–BR14 và BR55–BR60 theo cổng admission, lifecycle và hồi quy PostgreSQL. BR58 vẫn giới hạn theo retention, FR18 chưa có RTT trên HUD. Phạm vi từng ca và trạng thái chạy nằm trong [ma trận nghiệm thu](../benchmarks/UI_ACCEPTANCE.md).
+
+
+## Phase 3.7A
+
+FR01–FR05 và BR01–BR06 có hồi quy auth/JWT/refresh/revoke. Phản hồi conflict khi đăng ký còn GGD-SEC-01. FR06–FR10, BR07–BR10 và BR13 có kiểm quyền chủ và toàn vẹn projection. FR11–FR18, BR11–BR14 và BR55–BR60 có hồi quy AUTH/JOIN/ACK, controller, lease, resume và finalization. BR58 tiếp tục giới hạn trong retention, và checkpoint chỉ phản ánh DB đã commit. Các cổng triển khai, Firefox, AT và browser với lỗi admission thật còn mở. [Bằng chứng và trạng thái](../security/SECURITY_AUDIT.md) · [Mô hình đe dọa](../security/THREAT_MODEL.md)
+
+
+## Phase 3.7B
+
+FR01–FR05 và BR01–BR06 có thông báo đăng ký chung, hồi quy refresh session quota và kiểm role tách biệt. FR06–FR18, BR07–BR14 và BR55–BR60 tiếp tục dựa vào quyền account, AUTH/ACK, CAS và retention. BR58 vẫn chỉ có bằng chứng trong thời gian retention. [Bằng chứng Phase 3.7B](../security/SECURITY_HARDENING.md)
+## Bằng chứng Phase 3.7C
+
+| ID | Cổng và phạm vi |
+| --- | --- |
+| FR01–FR05, BR01–BR06 | Regression HTTP/DB cho định danh, Argon2id, rotation, expiry, logout và quota. Giữ giới hạn tiết lộ qua HTTP 201/409 và thiết kế bearer. |
+| FR06–FR07, BR07–BR10 | Profile development, catalog, tạo nhân vật, roster/detail và scope account qua HTTP/JOIN. Profile và đầy đủ bộ chỉ số sản phẩm còn chờ duyệt. |
+| FR09–FR10, BR13 | Tọa độ từ GameWorld và checkpoint X/Y theo CAS. Hai FR còn một phần. FR08 giữ phạm vi thuộc tính gốc vì runtime MP và progression chưa hoàn chỉnh. |
+| FR11–FR16, BR11–BR12, BR14 | Regression AUTH/JOIN/ACK, quyền controller và fencing, input/sequence, legacy/compact, deadline và cleanup trong một tiến trình. |
+| FR17, BR55–BR60 | Retention, resume cùng entity, fresh admission và kiểm checkpoint theo từng topology ở báo cáo. BR58 vẫn một phần, BR59 giới hạn ở runtime còn giữ hoặc trường đã commit, BR60 trong một tiến trình authoritative. |
+| FR18 | HUD có trạng thái kết nối. RTT của benchmark chưa thành chức năng RTT đầy đủ cho người chơi. |
+
+Đối chiếu định nghĩa với [danh mục Chương 2](ACADEMIC_SOURCE_REFERENCE.md). Cột kết quả chạy nằm tại [Phase 3.7C](../security/INTEGRATED_SECURITY_TESTING.md).

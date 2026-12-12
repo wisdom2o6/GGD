@@ -26,7 +26,8 @@ const mixedFixtureTtlMs = Number(process.env.GGD_BENCH_MATRIX_MIXED_TTL_MS ?? 75
 assert([60_000, 75_000].includes(mixedFixtureTtlMs));
 if (selection === 'character-compare') assert(baselineRoot, 'Pass an archived Phase 3.3 source root');
 const output = resolve(outputDir ?? `benchmarks/results/phase33/${selection}`);
-const origin = 'http://127.0.0.1:5173';
+const proxyOrigin = process.env.GGD_FIXTURE_PROXY_ORIGIN;
+const origin = proxyOrigin ?? 'http://127.0.0.1:5173';
 const matrix = ['guest', 'ordinary', 'stagger', 'simultaneous', 'reconnect', 'logout', 'saturation', 'ws-outage', 'slow'];
 const scenarios = selection === 'matrix' ? matrix : selection === 'compare' ? ['guest', 'ordinary'] :
   selection === 'finalization' ? ['resume-normal', 'finalization-churn'] :
@@ -52,8 +53,16 @@ const scenarios = selection === 'matrix' ? matrix : selection === 'compare' ? ['
   selection === 'character-compare' ? ['baseline', 'ordinary'] : ['soak'];
 const requestedScenarios = process.env.GGD_BENCH_SCENARIOS?.split(',') ?? scenarios;
 assert(requestedScenarios.every(scenario => scenarios.includes(scenario)));
-const dbConfig = readDatabaseConfig(process.env, true);
-const schema = `ggd_ws_bench_${randomUUID().replaceAll('-', '')}`;
+const restrictedFixture = process.env.GGD_RESTRICTED_BENCHMARK === '1';
+const staggerLogin = process.env.GGD_FIXTURE_STAGGER_LOGIN === '1';
+const dbConfig = readDatabaseConfig(process.env, !restrictedFixture);
+if (restrictedFixture) {
+  const endpoint = new URL(dbConfig.connectionString);
+  assert(endpoint.hostname === '127.0.0.1' && endpoint.pathname === '/ggd_restricted_test' &&
+    endpoint.username === 'fixture_runtime' && dbConfig.ssl?.rejectUnauthorized);
+  assert.equal(process.env.MIGRATION_DATABASE_URL, undefined);
+}
+const schema = restrictedFixture ? undefined : `ggd_ws_bench_${randomUUID().replaceAll('-', '')}`;
 const admin = createDatabase(dbConfig);
 const db = createDatabase(dbConfig, schema);
 await mkdir(output, { recursive: true });
@@ -81,9 +90,10 @@ function workload(scenario) {
     let peakRetained = 0;
     const characterMs = {};
     const characterStatuses = {};
+    const loginPressure = {};
     let renewed = 0;
     async function post(path, body, headers = {}) {
-      return fetch(`http://127.0.0.1:${port}/api/auth/${path}`, {
+      return fetch(`${proxyOrigin ?? 'http://127.0.0.1:' + port}/api/auth/${path}`, {
         method: 'POST', headers: { Origin: origin, ...headers }, body, signal: AbortSignal.timeout(4500),
       });
     }
@@ -166,7 +176,7 @@ function workload(scenario) {
     }
     async function characterHttp(slot, path, body, label) {
       const started = performance.now();
-      const response = await fetch(`http://127.0.0.1:${port}/api/characters${path}`, {
+      const response = await fetch(`${proxyOrigin ?? 'http://127.0.0.1:' + port}/api/characters${path}`, {
         method: body ? 'POST' : 'GET',
         headers: { Origin: origin, Authorization: `Bearer ${slot.credential.token}`, 'Content-Type': 'application/json' },
         body: body && JSON.stringify(body), signal: AbortSignal.timeout(4500),
@@ -265,8 +275,37 @@ function workload(scenario) {
     } else if (scenario === 'saturation') {
       const holding = worker.request('hold-db');
       await delay(125);
+      if (restrictedFixture) {
+        const denied = await post('refresh', undefined, { Cookie: slots[0].credential.cookie });
+        assert.equal(denied.status, 503);
+        const { error } = await denied.json();
+        assert.equal(error, 'DB_BUSY');
+        errors[error] = (errors[error] ?? 0) + 1;
+      }
       await Promise.all([renew(slots.slice(0, 4)), characterReads(slots.slice(0, 4), true)]);
       databaseFault = await holding;
+      if (restrictedFixture) {
+        await renew(slots.slice(0, 4), 50, true);
+        const cohort = slots.slice(0, 8);
+        const requests = [...cohort, ...cohort];
+        await Promise.all(requests.map(async ({ credential }, index) => {
+          if (staggerLogin) await delay(index * 3);
+          const started = performance.now();
+          const response = await post('login', JSON.stringify({ identifier: credential.username, password: credential.fixturePassword }),
+            { 'Content-Type': 'application/json' });
+          loginLatency.add(performance.now() - started);
+          if (response.ok) {
+            await response.body.cancel();
+            loginPressure.accepted = (loginPressure.accepted ?? 0) + 1;
+          } else {
+            const { error } = await response.json();
+            assert.equal(response.status, 503);
+            assert.equal(error, 'AUTH_HASH_BUSY');
+            assert(Number(response.headers.get('retry-after')) > 0);
+            loginPressure.hashBusy = (loginPressure.hashBusy ?? 0) + 1;
+          }
+        }));
+      }
     } else if (scenario === 'ws-outage') {
       for (const { client } of slots) client.intentionalClose = true;
       await worker.request('cut-db');
@@ -316,17 +355,21 @@ function workload(scenario) {
         await delay(Math.max(0, start + 12_000 + round * 60_000 - performance.now()));
         const offset = round * 4 % slots.length;
         const group = slots.slice(offset, offset + 4);
-        await renew(group, 50);
+        await renew(group, 50, restrictedFixture);
         const expires = round % 4 === 3;
         await Promise.all([
-          renew(slots.filter(slot => !group.includes(slot)), 50), characterReads(slots),
+          renew(slots.filter(slot => !group.includes(slot)), 50, restrictedFixture), characterReads(slots),
           retainedGroup(group, expires ? 32_000 : 1100, !expires),
         ]);
       }
       // The last choreographed round renews at 1692s. Use the following
       // 60-second slot for renewal only so all credentials cover shutdown.
       await delay(Math.max(0, start + (EXTENDED_SOAK_SECONDS - 48) * 1000 - performance.now()));
-      await renew(slots, 50);
+      await renew(slots, 50, restrictedFixture);
+    } else if (scenario === 'resume-normal' && restrictedFixture) {
+      await delay(12_000);
+      await Promise.all([renew(slots, 50, true), characterReads(slots)]);
+      await retainedGroup(slots.slice(0, 4), 1100, true);
     } else if (scenario === 'persist-stress') {
       await delay(2500);
       await worker.request('save-fault');
@@ -355,7 +398,7 @@ function workload(scenario) {
       revocationMs: revocationLatency.summary(), logoutNoticeMs: noticeLatency.summary(), logoutCleanupMs: logoutCleanup.summary(),
       httpLoginMs: loginLatency.summary(),
       characterMs: Object.fromEntries(Object.entries(characterMs).map(([name, samples]) => [name, samples.summary()])),
-      characterStatuses,
+      characterStatuses, loginPressure,
     };
   };
 }
@@ -381,6 +424,11 @@ function gates(result) {
     ...(finalization && result.config.traffic === 'pvp' && result.config.scenario === 'pvp' && result.config.clientCount === 64
       ? { pvp64Payload: result.derived.serverSnapshotBytesPerSecond / 2 ** 20 <= 11.96 * 1.1 } : {}),
     cleanup: result.cleanup.ok,
+    ...(restrictedFixture && scenario === 'saturation' ? {
+      admittedHashBounds: server.authentication.hashUsage.peakActive <= 2 && server.authentication.hashUsage.peakQueue <= 8 &&
+        server.authentication.hashUsage.active === 0 && server.authentication.hashUsage.queued === 0,
+      recoveredRefresh: result.exerciseResult.errors.DB_BUSY === 1 && result.exerciseResult.renewed >= 4,
+    } : {}),
     ...(finalization ? { resourceBounds: server.timeline.every(point => point.players <= 64 && point.sessionCount <= 64 &&
       point.activeConnections <= 72 && point.database.connections <= dbConfig.max &&
       point.database.admitted <= dbConfig.max + dbConfig.queueMax && point.authJobs <= 4) } : {}),
@@ -389,7 +437,7 @@ function gates(result) {
         point.sessionCount <= 64 && point.authControllers + point.retainedEntities <= point.players),
       expiryPrecision: (server.samples.retentionExpiryLagMs?.max ?? 0) <= 100,
     } : {}),
-    ...(exercised ? {
+    ...(exercised || (scenario === 'resume-normal' && restrictedFixture) ? {
       resumeLatency: result.exerciseResult.resumeMs.p95 <= 350,
       resumeSync: server.samples.resumeSyncMs?.p95 <= 350,
       sameEntity: result.exerciseResult.resumed > 0 && server.counters.resumeCompleted === result.exerciseResult.resumed,
@@ -430,9 +478,9 @@ function gates(result) {
 try {
   const { rows: [target] } = await admin.query('SELECT current_database() AS name');
   assert.equal(target.name, new URL(dbConfig.connectionString).pathname.slice(1));
-  await admin.query(`CREATE SCHEMA ${schemaIdentifier(schema)}`);
+  if (schema) await admin.query(`CREATE SCHEMA ${schemaIdentifier(schema)}`);
   try {
-    await migrate(db);
+    if (schema) await migrate(db);
     const counts = countsOverride ?? (['smoke', 'persistence-smoke', 'resume-smoke'].includes(selection) ? [8] :
       ['soak', 'compare', 'character-soak', 'character-compare', 'character-repeat', 'persistence-soak', 'persistence-stress',
         'resume-soak', 'finalization-soak', 'finalization-extended', 'finalization-profile', 'finalization-save-stress']
@@ -460,6 +508,8 @@ try {
               slowStart: 1, slowPause: 4, slowReconnect: scenario === 'resume-slow',
               serverRoot: scenario === 'baseline' ? baselineRoot : undefined,
               auth: scenario === 'guest' ? undefined : { gameplay: true, schema, origin, scenario,
+                restrictedFixture, proxy: !!proxyOrigin,
+                staggeredLogin: scenario === 'saturation' && staggerLogin,
                 collectFinalization: finalization,
                 verifyCheckpoints: finalization,
                 persistenceTrace,
@@ -507,7 +557,7 @@ try {
     }
   } finally {
     await db.close();
-    await admin.query(`DROP SCHEMA ${schemaIdentifier(schema)} CASCADE`);
+    if (schema) await admin.query(`DROP SCHEMA ${schemaIdentifier(schema)} CASCADE`);
   }
 } finally {
   await db.close();

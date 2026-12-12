@@ -149,8 +149,31 @@ Tái lập các cổng trượt của 3.5C trong source export cô lập. Trace 
 
 Đã bổ sung roster theo tài khoản, chi tiết thuộc tính gốc, preview SVG, danh mục hệ phái và cảnh giới, và form tạo nhân vật dùng chung chính sách Unicode. Chrome kiểm đối soát kết quả tạo, tranh quota giữa hai phiên và chuyển tài khoản với fixture PostgreSQL cô lập. Typecheck, build, 162 test thường, 52 mục PostgreSQL/WebSocket và compact PvP 25/25 cổng đều đạt. Trạng thái **LOCALLY ACCEPTED**. Handoff ID nhân vật đã xác minh phục vụ Phase 3.6C. [Giao diện nhân vật, bằng chứng và lệnh tái lập](design/CHARACTER_UI.md)
 
+## Phase 3.6C
+
+Tích hợp nút vào thế giới từ roster thật, loading theo AUTH/JOIN/snapshot ACK, HUD kết nối, trình đơn Escape, reconnect và lối về roster hoặc đăng xuất. Chrome xác nhận cùng UUID khi resume, fresh sau retention và dọn tài nguyên sau khi rời. Typecheck, Vite build, 176 test thường, 52 mục PostgreSQL/WebSocket và compact PvP 8/64 client đều đạt. Trạng thái **LOCALLY ACCEPTED**. [Vào thế giới](design/WORLD_ADMISSION_UI.md) · [Kết nối và bằng chứng](design/CONNECTION_UX.md)
+
 ## Giới hạn
 
 Thế giới online nằm trong RAM, giới hạn 64 phiên và cho phép người chơi đi xuyên qua nhau. Dummy, phi kiếm, HP, hiệu ứng xác nhận và người chơi từ xa hiển thị trễ khoảng 100 ms ở cấu hình mặc định. Kiếm tồn tại giữa hai snapshot có thể chỉ hiện vòng impact và số sát thương. Hai đòn PvP cùng tick chịu quy tắc ưu tiên xoay. Lượt tiếp xúc tại nơi đông người, stagger Parry và khả năng né phi kiếm cần kiểm thử cân bằng dưới độ trễ thật. Baseline hiện đo loopback và delay JSON mô phỏng. Máy chủ chưa dùng prediction, rollback hoặc kiểm thử tải production.
 
 Xem [lộ trình Phase 2.5](ROADMAP.md) cho kiểm thử chiến đấu và tối ưu mạng.
+
+
+## Phase 3.6D
+
+Kết quả xác minh và trạng thái chốt Phase 3.6D được ghi trong [Nghiệm thu Phase 3.6](PHASE_3_6_ACCEPTANCE.md).
+
+
+## Phase 3.7A
+
+Đã hoàn thành audit source/cấu hình local, STRIDE và danh mục phát hiện. Baseline qua 176 test thường, 52 mục PostgreSQL/WebSocket, typecheck và build. npm audit ghi 0 advisory. Chrome kiểm thông báo world admission tổng hợp và expiry/login thật. [Báo cáo Phase 3.7A](security/SECURITY_AUDIT.md)
+
+
+## Phase 3.7B
+
+Xem kết quả quyền runtime, browser, dependency audit và compact PvP tại [báo cáo Phase 3.7B](security/SECURITY_HARDENING.md). Chuyển thông tin xác thực ggd_dev cần quản trị viên thực hiện.
+
+## Phase 3.7C
+
+**CONDITIONALLY ACCEPTED** ngày 12/12/2026. Ma trận 18/18, soak 64 client 1.800,018 giây đạt 29/29, Chrome/Edge qua luồng HTTPS/WSS và hai mã lỗi admission thật. Role `ggd_dev`, policy staging và lưu audit tập trung còn mở. [Báo cáo tích hợp](security/INTEGRATED_SECURITY_TESTING.md)

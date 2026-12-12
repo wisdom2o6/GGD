@@ -121,6 +121,7 @@ export async function runBenchmark(config, signal, exercise) {
       latency: config.latency, uplink: config.uplink, downlink: config.downlink,
       jitter: config.jitter, spike: config.spike, random: slot.networkRandom, cohort: slot.cohort,
       format: config.format, compression: config.compression, trace: slot === slots.at(-1) ? trace : undefined,
+      endpoint: config.auth?.proxy ? config.auth.origin.replace(/^https:/, 'wss:') : undefined,
       auth: slot.credential && { origin: config.auth.origin, token: slot.credential.token, characterId: slot.credential.characterId },
     });
     clients.add(client);

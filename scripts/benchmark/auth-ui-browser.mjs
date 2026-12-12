@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { runUiBrowser } from './ui-browser-fixture.mjs';
 
+const https = process.argv.includes('--https');
+
 await runUiBrowser(process.argv[2] ?? 'benchmarks/results/phase36b/auth-regression', async browser => {
   const { result, fixture, appOrigin, until, pass, send, evaluate, screen, alert, click, navigate, size, screenshot, fill, key, login, checkQuiet, stopBackend } = browser;
   await navigate(appOrigin);
@@ -38,7 +40,7 @@ await runUiBrowser(process.argv[2] ?? 'benchmarks/results/phase36b/auth-regressi
   await click('Chưa có tài khoản? Đăng ký');
   await fillRegistration();
   await click('Tạo tài khoản');
-  await alert(/đăng nhập hoặc email đã được sử dụng/);
+  await alert(/không thể tạo tài khoản với thông tin đã nhập/i);
   await screenshot('account-conflict');
   await click('Đã có tài khoản? Đăng nhập');
   await login(username, 'wrong-password-long-enough');
@@ -55,7 +57,7 @@ await runUiBrowser(process.argv[2] ?? 'benchmarks/results/phase36b/auth-regressi
   assert(refresh?.httpOnly);
   assert.equal(refresh.sameSite, 'Strict');
   assert.equal(refresh.path, '/api/auth');
-  assert.equal(refresh.secure, false);
+  assert.equal(refresh.secure, https);
   result.cookie = { httpOnly: refresh.httpOnly, sameSite: refresh.sameSite, path: refresh.path, secure: refresh.secure };
   assert.deepEqual(await evaluate('[localStorage.length, sessionStorage.length, document.cookie]'), [0, 0, '']);
   assert.deepEqual(await checkQuiet(), { sockets: 0, gameplayListeners: 0, draws: 0, canvas: false, characterRequests: 3 });
@@ -189,4 +191,4 @@ await runUiBrowser(process.argv[2] ?? 'benchmarks/results/phase36b/auth-regressi
   assert.deepEqual(await evaluate('[phase36.requests, phase36.sockets]'), [[], []]);
   await screenshot('offline');
   pass('Backend outage resolves with safe feedback; offline Canvas and keyboard movement work with no backend or socket');
-});
+}, { https });

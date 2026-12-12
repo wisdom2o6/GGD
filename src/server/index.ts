@@ -2,11 +2,14 @@ import { startGameServer } from './GameServer.ts';
 import type { GameplayAuthOptions } from './auth/gameplay.ts';
 import { readAuthConfig } from './auth/config.ts';
 import { readDatabaseConfig } from './db/config.ts';
-import { createDatabase, type Database } from './db/database.ts';
+import { createDatabase, DatabaseError, type Database } from './db/database.ts';
+import { migrate } from './db/migrations.ts';
+import { requireRestrictedRuntime } from './db/runtimePrivileges.ts';
 import { readCharacterProfile } from './characters/service.ts';
 import { createCharacterRepository } from './db/repositories.ts';
 import { SHUTDOWN_DRAIN_MS } from './characters/persistence.ts';
 import { ServerMetrics } from './metrics/ServerMetrics.ts';
+import { createSecurityEvents, createSecurityStderr } from './securityEvents.ts';
 
 let database: Database | undefined;
 let requestShutdown: (() => void) | undefined;
@@ -30,6 +33,7 @@ try {
     throw new Error('GAME_MODE must be pve or pvp');
   }
   const config = readAuthConfig(process.env, host);
+  const security = config && createSecurityEvents(createSecurityStderr());
   let httpListener;
   let authenticated: GameplayAuthOptions | undefined;
   let revokeSession: ((sessionId: string) => void) | undefined;
@@ -45,16 +49,22 @@ try {
       throw new Error('Expected a disposable test schema name');
     }
     database = createDatabase(readDatabaseConfig(process.env, testSchema !== undefined), testSchema);
+    if ((await migrate(database, { statusOnly: true })).pending.length) throw new DatabaseError('MIGRATION_PENDING');
+    const restricted = process.env.DB_REQUIRE_RESTRICTED_RUNTIME;
+    if (restricted !== undefined && restricted !== 'true' && restricted !== 'false') {
+      throw new Error('DB_REQUIRE_RESTRICTED_RUNTIME must be true or false');
+    }
+    if (restricted === 'true') await requireRestrictedRuntime(database);
     await database.query('SELECT id, password_hash, status FROM accounts LIMIT 0');
     await database.query('SELECT id, account_id, expires_at, revoked_at, refresh_token_hash FROM auth_sessions LIMIT 0');
     const { createAuthHttp } = await import('./auth/http.ts');
     const http = await createAuthHttp(database, config, {
       characterProfile: readCharacterProfile(process.env.CHARACTER_PROFILE),
-      log: event => console.error(JSON.stringify({ event: 'auth_http_error', ...event })),
+      securityEvent: security?.report,
       onLogout: sessionId => revokeSession?.(sessionId),
     });
     httpListener = http.listener;
-    authenticated = { origin: config.origin, service: http.authorization,
+    authenticated = { origin: config.origin, trustedProxy: config.trustedProxy, service: http.authorization,
       selectCharacter: http.selectCharacter, verifyResume: http.verifyResume, retention: {
         graceMs: retentionMs('CHARACTER_GRACE_MS'),
         hardLimitMs: retentionMs('CHARACTER_COMBAT_LIMIT_MS'),
@@ -66,13 +76,13 @@ try {
     write: characters.savePosition,
     recover: characters.recoverPosition,
     canWrite: database.canStartBackground,
-    onFinalFailure: (outcome: string, evidence: string, code?: string) => {
-      console.error(JSON.stringify({ event: 'character_final_save_failed', outcome, evidence, code }));
-    },
+    securityEvent: security?.report,
+    onFinalFailure: (outcome: string) => security?.report('final_save_failed', outcome.toUpperCase()),
   };
   const persistenceMetrics = persistence ? new ServerMetrics() : undefined;
   persistenceMetrics?.reset();
-  const server = await startGameServer({ host, port, combatMode, httpListener, authenticated, persistence, persistenceMetrics });
+  const server = await startGameServer({ host, port, combatMode, httpListener, authenticated, persistence, persistenceMetrics,
+    securityEvent: security?.report });
   revokeSession = server.revokeAuthSession;
   console.log(`Game server listening on ${host}:${server.port} (${combatMode})`);
 
@@ -94,18 +104,23 @@ try {
           clearTimeout(timer);
         }
       }
-    } catch (error) {
-      console.error('Unable to close game server:', error);
+    } catch {
+      security?.report('shutdown_incomplete', 'CLOSE_FAILED');
       process.exitCode = 1;
     } finally {
       const persistence = server.readShutdownPersistence();
       const db = database?.resources();
-      if (persistence?.unresolved) process.exitCode = 1;
+      if (persistence?.unresolved) {
+        security?.report('shutdown_incomplete', 'UNRESOLVED_SAVES');
+        process.exitCode = 1;
+      }
       const metrics = persistenceMetrics?.report();
       persistenceMetrics?.stop();
       const counters = metrics && Object.fromEntries(Object.entries(metrics.counters).filter(([name]) => /^(save|finalSave)/.test(name)));
       const report = JSON.stringify({ event: 'game_server_shutdown', durationMs: performance.now() - started,
         persistence, counters, samples: metrics?.samples, database: db, resources: server.readResources() });
+      if (db && (db.admitted || db.connections || db.waiting)) security?.report('shutdown_incomplete', 'DATABASE_STILL_ACTIVE');
+      await security?.drain(deadline);
       if (process.connected) process.disconnect?.();
       // A foreground HTTP/DB operation can predate shutdown and still hold a
       // connection. The process must release it at the absolute deadline.
@@ -122,4 +137,5 @@ try {
   await database?.close().catch(() => {});
   console.error('Unable to start game server:', error);
   process.exitCode = 1;
+  if (process.connected) process.disconnect?.();
 }

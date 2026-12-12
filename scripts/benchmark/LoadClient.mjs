@@ -83,7 +83,7 @@ export class LoadClient {
 
   constructor(port, mode, measurements, { latency = 0, uplink = latency, downlink = latency,
     jitter = 0, spike = 0, random = Math.random, cohort,
-    format = 'legacy', compression = 'off', trace, auth } = {}) {
+    format = 'legacy', compression = 'off', trace, auth, endpoint = `ws://127.0.0.1:${port}`, ca } = {}) {
     this.measurements = measurements;
     this.cohort = cohort;
     this.mode = mode;
@@ -93,8 +93,8 @@ export class LoadClient {
     const protocol = auth ? (auth.characterId ? (compact ? AUTH_COMPACT_PROTOCOL : AUTH_LEGACY_PROTOCOL)
       : (compact ? 'ggd-auth-v1-compact-1' : 'ggd-auth-v1-legacy'))
       : (compact ? [PVP_SUBPROTOCOL, COMPACT_SUBPROTOCOL] : PVP_SUBPROTOCOL);
-    this.socket = new WebSocket(`ws://127.0.0.1:${port}${auth ? AUTH_PATH : ''}`, protocol, {
-      handshakeTimeout: 5000, perMessageDeflate: compression === 'on', origin: auth?.origin,
+    this.socket = new WebSocket(`${endpoint}${auth ? AUTH_PATH : ''}`, protocol, {
+      handshakeTimeout: 5000, perMessageDeflate: compression === 'on', origin: auth?.origin, ca,
     });
     this.socket.on('upgrade', (response) => { this.transport = response.socket; });
     this.closed = new Promise((resolve) => { this.socket.once('close', resolve); });

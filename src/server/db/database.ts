@@ -44,7 +44,7 @@ export function createDatabase(config: DatabaseConfig, schema = 'public') {
     query_timeout: config.statementTimeoutMillis + 1000,
     idle_in_transaction_session_timeout: config.statementTimeoutMillis * 2,
     options: `-c search_path=${schemaIdentifier(schema)}`,
-    ssl: false,
+    ssl: config.ssl ?? false,
     application_name: 'ggd_database',
   });
   // pg discards a failed idle connection. Do not log unredacted connection errors.

@@ -16,6 +16,9 @@
 | Roster công bố quota bằng header `Character-Quota` | UI đọc giới hạn từ profile backend, mảng JSON giữ tương thích. Transaction tạo nhân vật kiểm lại quota và ownership. |
 | Chọn nhân vật là một nhánh giao diện HTTP | Một detail đang chạy và một ID chờ mới nhất. Handoff dựa trên chi tiết đúng ID thuộc phiên; tích hợp gameplay ở Phase 3.6C. |
 | Đối soát roster sau kết quả tạo chưa rõ | Lỗi truyền tải hoặc timeout khóa gửi tiếp cho tới lượt tải roster do người dùng yêu cầu. |
+| Dùng sự kiện NetworkClient để hiển thị trạng thái thế giới | Loading và reconnect đọc AUTH, JOIN và ACK thật. Ready sau ACK từ client, quyền input vẫn do server quyết định. |
+| Rời thế giới bằng disconnect hiện có | Dọn tài nguyên ngay phía client. Server xử lý entity retained, quyền controller và lưu cuối theo chính sách hiện hành. |
+| Menu chặn input cục bộ | Xóa phím và action đang chờ rồi gửi di chuyển trung tính. Mô phỏng và renewal tiếp tục. |
 | Dùng chung mô phỏng di chuyển trong `Player` | Online và offline dùng cùng hàm gia tốc, ma sát, trọng lực, nhảy, hướng dash, hồi chiêu và kẹp biên. Offline giữ vòng lặp chiến đấu và hiệu ứng của nguyên mẫu. |
 | Đấu trường cố định 1280 × 720 | Mọi client có cùng biên và tọa độ vật lý dù kích thước cửa sổ khác nhau. |
 | Snapshot đầy đủ với WebSocket JSON | Dễ kiểm tra và đối chiếu theo tick trong Phase 1. Băng thông tăng theo số người chơi và số client nhận. |
@@ -68,3 +71,22 @@
 | Recovery qua đọc hàng đã khóa | Ghi nhận riêng COMMIT được xác nhận và X/Y tương đương quan sát được. Khi không xác minh được projection, báo kết quả terminal và yêu cầu fresh JOIN đọc lại row dưới khóa. [Thiết kế recovery](design/CHARACTER_FINALIZATION.md) |
 | Dùng một deadline shutdown 10 giây | Dừng gameplay trước khi drain, đóng pool trong phần ngân sách còn lại và báo số projection chưa xác nhận trước khi thoát lỗi. [Thiết kế shutdown](design/CHARACTER_FINALIZATION.md) |
 | Dispatch mục đang chờ ngay khi job trả slot | Giữ ưu tiên finalization, FIFO trong từng lớp và cổng foreground. Credit thời gian retry đã đủ hạn khi finalization gặp lại `57P03`, với sàn chờ một giây và cùng ngân sách retry. [Phân tích Phase 3.5D](benchmarks/PERSISTENCE_ACCEPTANCE.md) |
+
+
+## Phase 3.6D
+
+Giữ dialog native và khôi phục focus theo nguồn mở. Áp dụng tham chiếu WCAG 2.2 AA cho giao diện DOM. Dùng cây trợ năng CDP, ảnh và kiểm thao tác bàn phím làm bằng chứng riêng. [Nghiệm thu Phase 3.6](PHASE_3_6_ACCEPTANCE.md)
+
+
+## Phase 3.7A
+
+Phase 3.7A ghi nhận rủi ro và mức chứng cứ theo từng biên. Kiểm role DB bằng catalog chỉ đọc và dùng fixture cho chính sách UI; giữ nguyên quyền, migrations và hành vi runtime trong lượt audit. [Danh mục phát hiện](security/SECURITY_FINDINGS.md)
+
+
+## Phase 3.7B
+
+Giữ mã phản hồi đăng ký để tương thích, dùng thông báo UI chung. Tách runtime DB và migrator bằng cấu hình và grant chọn cột. Quota refresh cần credential hợp lệ và rollback digest nếu bị từ chối. [Hardening](security/SECURITY_HARDENING.md)
+
+## Phase 3.7C
+
+Giữ các cổng gameplay và persistence hiện hành, dùng runbook tách quyền trên `ggd_dev` và cluster disposable cho workload. Ghi JSON Lines ra stderr có giới hạn, với một batch chưa xác nhận. Hạ tầng lưu tập trung vẫn thuộc phạm vi vận hành. [Kiểm thử tích hợp](security/INTEGRATED_SECURITY_TESTING.md)

@@ -2,15 +2,17 @@ import { type Vec2 } from '../shared/math';
 import type { OnlineAction, QueuedAction } from '../shared/Player';
 
 const MOVEMENT_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowLeft', 'ArrowDown', 'ArrowRight']);
+const UI_CONTROLS = 'button, a, input, textarea, select, summary, [contenteditable], dialog';
 
 export class Input {
   private listeners = new AbortController();
   private keys = new Set<string>();
   mousePos: Vec2 = { x: 0, y: 0 };
   private queuedAction: QueuedAction | null = null;
+  private enabled?: boolean;
 
   constructor(canvas: HTMLCanvasElement, onOnlineAction?: (action: OnlineAction, aim?: Vec2) => void,
-    onOnlineMovement?: (move: Vec2) => void) {
+    onOnlineMovement?: (move: Vec2) => void, onGameplayFocusLost?: () => void) {
     const options = { signal: this.listeners.signal };
     const movementBefore = (code: string) => onOnlineMovement && MOVEMENT_KEYS.has(code) ? this.getMoveVector() : undefined;
     const notifyMovement = (before?: Vec2) => {
@@ -19,6 +21,9 @@ export class Input {
       if (move.x !== before.x || move.y !== before.y) onOnlineMovement?.(move);
     };
     window.addEventListener('keydown', (e) => {
+      if (this.enabled === false || (this.enabled === true &&
+          (e.defaultPrevented || e.isComposing || (e.repeat && !this.keys.has(e.code)) ||
+            (e.target instanceof Element && e.target.closest(UI_CONTROLS))))) return;
       const before = movementBefore(e.code);
       const spaceWasDown = this.keys.has('Space');
       const shiftWasDown = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
@@ -56,11 +61,15 @@ export class Input {
       const before = onOnlineMovement && this.getMoveVector();
       this.keys.clear();
       this.queuedAction = null;
-      notifyMovement(before);
+      if (onGameplayFocusLost) onGameplayFocusLost();
+      else notifyMovement(before);
     };
     window.addEventListener('blur', clear, options);
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) clear();
+    }, options);
+    if (onGameplayFocusLost) document.addEventListener('focusin', event => {
+      if (event.target instanceof Element && event.target.closest(UI_CONTROLS)) clear();
     }, options);
 
     const updatePointer = (e: MouseEvent) => {
@@ -73,6 +82,7 @@ export class Input {
     canvas.addEventListener('mousemove', updatePointer, options);
 
     canvas.addEventListener('mousedown', (e) => {
+      if (this.enabled === false) return;
       if (e.button === 0 || e.button === 2) {
         const action = e.button === 0 ? 'ATTACK' : 'PARRY';
         if (onOnlineAction) {
@@ -89,6 +99,13 @@ export class Input {
 
   dispose() {
     this.listeners.abort();
+    this.keys.clear();
+    this.queuedAction = null;
+  }
+
+  setEnabled(enabled: boolean) {
+    if (this.enabled === enabled) return;
+    this.enabled = enabled;
     this.keys.clear();
     this.queuedAction = null;
   }

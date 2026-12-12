@@ -20,6 +20,7 @@ import {
 import { AuthTemporarilyUnavailable, type AuthClient } from './AuthClient.ts';
 import type { CharacterClient } from './CharacterClient.ts';
 import { CombatFeedback } from './CombatFeedback.ts';
+import type { ConnectionEvent } from './connectionEvents.ts';
 
 export interface RenderFrame {
   players: PlayerSnapshot[];
@@ -27,6 +28,7 @@ export interface RenderFrame {
   dummy?: DummySnapshot;
   events: CombatEvent[];
 }
+
 
 interface ReceivedSnapshot {
   message: SnapshotMessage;
@@ -73,12 +75,15 @@ export class NetworkClient {
   private characters?: CharacterClient;
   private selectionGeneration = 0;
   private unsubscribeSelection?: () => void;
+  private observe?: (event: ConnectionEvent) => void;
 
-  constructor(url: string, report: (status: string) => void, auth?: AuthClient, characters?: CharacterClient) {
+  constructor(url: string, report: (status: string) => void, auth?: AuthClient, characters?: CharacterClient,
+    observe?: (event: ConnectionEvent) => void) {
     this.url = url;
     this.report = report;
     this.auth = auth;
     this.characters = characters;
+    this.observe = observe;
     this.unsubscribeSelection = characters?.onSelectionChange(() => {
       this.selectionGeneration++;
       this.disconnect();
@@ -105,26 +110,32 @@ export class NetworkClient {
       if (!this.stopped && generation === this.selectionGeneration) this.open(token, characterId);
     }, error => {
       if (this.stopped || generation !== this.selectionGeneration) return;
-      if (error instanceof AuthTemporarilyUnavailable) this.scheduleReconnect(1013, 'AUTH_UNAVAILABLE');
-      else this.report('Cần đăng nhập để vào đấu trường.');
+      if (error instanceof AuthTemporarilyUnavailable) this.scheduleReconnect(1013, 'AUTH_UNAVAILABLE', error.retryAt);
+      else {
+        this.report('Cần đăng nhập để vào đấu trường.');
+        this.observe?.({ phase: 'unauthorized', reason: 'AUTH_INVALID' });
+      }
     }).finally(() => {
       this.waitingForToken = false;
       if (generation !== this.selectionGeneration) this.connect();
     });
   }
 
-  private scheduleReconnect(code: number, detail: string) {
+  private scheduleReconnect(code: number, detail: string, retryAt?: number) {
     if (this.auth && this.retryAttempt >= 6) {
       this.report('Đã hết lượt thử kết nối. Kiểm tra dịch vụ rồi tải lại trang.');
+      this.observe?.({ phase: 'failed', reason: detail, exhausted: true });
       return;
     }
     const nominal = Math.min(MAX_RECONNECT_MS, RECONNECT_MS * 2 ** Math.min(this.retryAttempt++, 5));
     const base = code === 1013 || detail === 'SERVER_FULL' ? Math.max(3000, nominal) : nominal;
     this.report(detail ? `Mất kết nối (${detail}) · Đang thử lại…` : 'Mất kết nối · Đang thử lại…');
+    const delayMs = Math.min(2_147_483_647, Math.max(base * (0.8 + 0.2 * Math.random()), (retryAt ?? 0) - Date.now()));
     this.reconnectTimer = window.setTimeout(() => {
       this.reconnectTimer = undefined;
       this.connect();
-    }, base * (0.8 + 0.2 * Math.random()));
+    }, delayMs);
+    this.observe?.({ phase: 'retrying', reason: detail, delayMs });
   }
 
   private scheduleRenewal(socket: WebSocket, expiresInMs: number) {
@@ -136,6 +147,7 @@ export class NetworkClient {
     const lead = Math.min(60_000, Math.max(1000, expiresInMs / 5));
     this.renewTimer = window.setTimeout(() => {
       if (this.socket !== socket) return;
+      this.observe?.({ phase: 'renewing' });
       void auth.refresh().then(accessToken => {
         if (this.socket !== socket) return;
         this.pendingRenewal = { token: accessToken, retries: 0 };
@@ -171,19 +183,24 @@ export class NetworkClient {
   }
 
   private open(accessToken?: string, characterId?: string) {
+    this.observe?.({ phase: 'connecting' });
+    if (this.stopped) return;
     this.report('Đang kết nối…');
     let socket: WebSocket;
     try {
       socket = new WebSocket(this.url, this.auth ? [AUTH_COMPACT_PROTOCOL, AUTH_LEGACY_PROTOCOL] : [PVP_SUBPROTOCOL, COMPACT_SUBPROTOCOL]);
     } catch {
       this.report('URL WebSocket không hợp lệ.');
+      this.observe?.({ phase: 'failed', reason: 'invalid-url' });
       return;
     }
     this.socket = socket;
-    this.handshakeTimer = window.setTimeout(() => {
-      if (this.socket === socket) socket.close();
-    }, HANDSHAKE_TIMEOUT_MS);
     let detail = '';
+    this.handshakeTimer = window.setTimeout(() => {
+      if (this.socket !== socket) return;
+      detail ||= this.playerId ? 'sync-timeout' : 'connect-timeout';
+      socket.close();
+    }, HANDSHAKE_TIMEOUT_MS);
     let incompatible = false;
     let accepted = false;
 
@@ -191,7 +208,8 @@ export class NetworkClient {
       if (this.socket !== socket) return;
       if (!this.auth) this.send({ version: PROTOCOL_VERSION, type: 'join' });
       else if (accessToken && (socket.protocol === AUTH_COMPACT_PROTOCOL || socket.protocol === AUTH_LEGACY_PROTOCOL)) {
-        this.send({ version: PROTOCOL_VERSION, type: 'auth', accessToken });
+        this.observe?.({ phase: 'authenticating' });
+        if (this.socket === socket) this.send({ version: PROTOCOL_VERSION, type: 'auth', accessToken });
       } else {
         incompatible = true;
         socket.close(4000, 'Authenticated protocol required');
@@ -206,18 +224,22 @@ export class NetworkClient {
         if (control.type === 'auth_result' && !accepted && characterId) {
           accepted = true;
           this.scheduleRenewal(socket, control.expiresInMs);
-          this.send({ version: PROTOCOL_VERSION, type: 'join', characterId });
+          this.observe?.({ phase: 'joining' });
+          if (this.socket === socket) this.send({ version: PROTOCOL_VERSION, type: 'join', characterId });
         } else if (control.type === 'initial_sync' && accepted && this.playerId && !this.synchronized &&
-                   this.snapshots.at(-1)?.message.tick === control.tick) {
+                   this.snapshots.at(-1)?.message.tick === control.tick && this.snapshots.at(-1)?.players.has(this.playerId)) {
           this.synchronized = this.send({ version: PROTOCOL_VERSION, type: 'sync_ack', tick: control.tick, syncId: control.syncId });
           if (this.synchronized) {
             window.clearTimeout(this.handshakeTimer);
             this.handshakeTimer = undefined;
             this.retryAttempt = 0;
+            this.observe?.({ phase: 'ready', admission: this.admission });
           } else socket.close(4002, 'Synchronization unavailable');
         } else if (control.type === 'auth_renew_result' && this.synchronized) {
           this.scheduleRenewal(socket, control.expiresInMs);
+          this.observe?.({ phase: 'renewed' });
         } else if (control.type === 'auth_expired' || control.type === 'auth_revoked') {
+          detail = control.type === 'auth_expired' ? 'AUTH_EXPIRED' : 'AUTH_REVOKED';
           socket.close(4001, 'Login required');
         } else {
           incompatible = true;
@@ -251,6 +273,7 @@ export class NetworkClient {
         this.projectileCombat = message.projectileCombat === true;
         this.combatMode = message.combatMode ?? 'PVE';
         this.interpolationDelay = 2000 / message.snapshotRate;
+        this.observe?.({ phase: 'synchronizing' });
         this.report(`Đã kết nối · ${this.combatMode === 'PVP' ? 'PvP bật' : 'PvE'} · Đang chờ đấu trường…`);
       } else if (message.type === 'snapshot' && this.playerId) {
         if ((message.combatMode ?? 'PVE') !== this.combatMode) {
@@ -282,8 +305,13 @@ export class NetworkClient {
         } else if (message.code === 'AUTH_STALE') this.pendingRenewal = undefined;
         this.report(`Máy chủ báo lỗi (${message.code}).`);
         if (message.code === 'CHARACTER_NOT_FOUND' || (message.code === 'CHARACTER_UNAVAILABLE' && !this.playerId)) {
+          this.observe?.({ phase: 'failed', reason: message.code });
           this.characters?.select(undefined);
           this.report(`Cần chọn lại nhân vật (${message.code}).`);
+        }
+        if (message.code === 'INVALID_SYNC' || message.code === 'SYNC_REQUIRED') {
+          incompatible = true;
+          socket.close(4000, 'Synchronization rejected');
         }
         if (message.code === 'UNSUPPORTED_VERSION' || message.code === 'PVP_CLIENT_REQUIRED') {
           incompatible = true;
@@ -298,13 +326,20 @@ export class NetworkClient {
       this.handshakeTimer = undefined;
       this.socket = undefined;
       this.resetSession();
+      if (this.auth && detail === 'AUTH_TIMEOUT') {
+        this.report('Kết nối vào thế giới quá thời gian chờ.');
+        this.observe?.({ phase: 'failed', reason: detail });
+        return;
+      }
       if (this.auth && (code === AUTH_TERMINAL_CLOSE || code === 4001)) {
+        this.observe?.({ phase: 'unauthorized', reason: detail || 'AUTH_INVALID' });
         this.auth.clearAccess();
         this.report('Phiên đã kết thúc. Cần đăng nhập lại.');
         return;
       }
       if (incompatible || code === 1002 || code === 1003 || code === 1007 || code === 1009) {
         this.report(detail ? `Kết nối không tương thích (${detail}).` : 'Giao thức kết nối không tương thích.');
+        this.observe?.({ phase: 'failed', reason: detail === 'INVALID_SYNC' || detail === 'SYNC_REQUIRED' ? detail : 'protocol' });
         return;
       }
       this.scheduleReconnect(code, detail);
@@ -353,6 +388,11 @@ export class NetworkClient {
     if (this.actions.length === MAX_PENDING_ACTIONS) this.actions.shift();
     this.actions.push({ request: { id: this.actionId++, type }, pressedAt: performance.now(), aim });
     return true;
+  }
+
+  neutralize(aim: Vec2) {
+    this.actions = [];
+    this.flushInput({ x: 0, y: 0 }, aim);
   }
 
   flushInput(move: Vec2, aim: Vec2) {
