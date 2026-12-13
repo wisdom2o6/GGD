@@ -57,3 +57,9 @@ Các đợt dưới đây chỉ đặt thứ tự phụ thuộc cho những FR �
 | Công thành | `territories`, `siege_events`, `siege_participants`, `siege_player_results` | Guild, thành viên và character có trước. Tạo territory rồi siege event rồi người tham gia/kết quả. Đối chiếu liên kết event–guild của kết quả với khóa ghép participant trước khi chốt DDL. |
 
 Tổng cộng 7 bảng Phase 3 và 48 bảng hoãn, bảo toàn 55 bảng nguồn. Trước mỗi đợt, đối chiếu số lượng và kiểu, nullability, FK, quyền ghi, không mất dữ liệu và rollback với PostgreSQL thực.
+
+## Phase 4.2 + Phase 5.2
+
+Migration 008 bổ sung `character_quests` cho lát cắt nhiệm vụ. Khóa `(character_id, quest_id)` bảo đảm mỗi nhân vật nhận một lần. Mảng JSONB giữ số lượng theo thứ tự mục tiêu. Thời điểm nhận và hoàn thành thuộc PostgreSQL. UUID hoàn thành được giữ từ lúc nhận và dùng trong sổ `character_experience_rewards`. Quest và NPC là catalog TypeScript dùng chung cho lát cắt, phần từ điển DDL học thuật giữ nguyên.
+
+Giao dịch cấp EXP quái cập nhật mục tiêu qua chính khóa UUID đời quái của ledger. Giao dịch trả nhiệm vụ ghi level/EXP, ledger và dấu hoàn thành dưới khóa dòng nhân vật. Tập cột vị trí tiếp tục dùng CAS version riêng. `ggd_dev` vẫn ở 006. Áp dụng 007 rồi 008 theo CLI migration sau khi có danh tính migration hợp lệ. [Giao dịch và quyền cần thiết](QUEST_WORLD_INTERACTION.md)

@@ -22,6 +22,7 @@ import { AuthTemporarilyUnavailable, type AuthClient } from './AuthClient.ts';
 import type { CharacterClient } from './CharacterClient.ts';
 import type { CharacterProgress } from '../../shared/rpg.ts';
 import { JADE_FOREST } from '../../shared/worldMap.ts';
+import { AUTH_QUEST_PROTOCOL, parseQuestServer, type QuestClientMessage, type QuestOperation, type QuestServerMessage } from '../../shared/questProtocol.ts';
 import { CombatFeedback } from './CombatFeedback.ts';
 import type { ConnectionEvent } from './connectionEvents.ts';
 
@@ -50,6 +51,8 @@ const URGENT_INTERVAL_MS = 2000 / INPUT_HZ;
 export class NetworkClient {
   playerId?: string;
   forest = false;
+  questEnabled = false;
+  onQuest?: (message: QuestServerMessage) => void;
   progress?: CharacterProgress;
   notice?: { text: string; expiresAt: number };
   private readonly destination?: CharacterJoin['destination'];
@@ -66,6 +69,7 @@ export class NetworkClient {
   private retryAttempt = 0;
   private stopped = false;
   private sequence = 0;
+  private questSequence = 0;
   private actionId = 0;
   private lastUrgentInputAt = -Infinity;
   private movementAbilities = false;
@@ -197,7 +201,7 @@ export class NetworkClient {
     this.report('Đang kết nối…');
     let socket: WebSocket;
     try {
-      socket = new WebSocket(this.url, this.auth ? [AUTH_COMPACT_PROTOCOL, AUTH_LEGACY_PROTOCOL] : [PVP_SUBPROTOCOL, COMPACT_SUBPROTOCOL]);
+      socket = new WebSocket(this.url, this.auth ? [...(this.destination ? [AUTH_QUEST_PROTOCOL] : []), AUTH_COMPACT_PROTOCOL, AUTH_LEGACY_PROTOCOL] : [PVP_SUBPROTOCOL, COMPACT_SUBPROTOCOL]);
     } catch {
       this.report('URL WebSocket không hợp lệ.');
       this.observe?.({ phase: 'failed', reason: 'invalid-url' });
@@ -216,7 +220,7 @@ export class NetworkClient {
     socket.addEventListener('open', () => {
       if (this.socket !== socket) return;
       if (!this.auth) this.send({ version: PROTOCOL_VERSION, type: 'join' });
-      else if (accessToken && (socket.protocol === AUTH_COMPACT_PROTOCOL || socket.protocol === AUTH_LEGACY_PROTOCOL)) {
+      else if (accessToken && (socket.protocol === AUTH_QUEST_PROTOCOL || socket.protocol === AUTH_COMPACT_PROTOCOL || socket.protocol === AUTH_LEGACY_PROTOCOL)) {
         this.observe?.({ phase: 'authenticating' });
         if (this.socket === socket) this.send({ version: PROTOCOL_VERSION, type: 'auth', accessToken });
       } else {
@@ -228,6 +232,10 @@ export class NetworkClient {
     socket.addEventListener('message', (event) => {
       if (this.socket !== socket || socket.readyState !== WebSocket.OPEN) return;
       const object = typeof event.data === 'string' ? readObject(event.data) : undefined;
+      if (this.synchronized && this.questEnabled) {
+        const quest = parseQuestServer(object);
+        if (quest) { this.onQuest?.(quest); return; }
+      }
       const control = this.auth ? parseAuthServer(object) : undefined;
       if (control) {
         if (control.type === 'auth_result' && !accepted && characterId) {
@@ -261,7 +269,7 @@ export class NetworkClient {
         }
         return;
       }
-      const message = decodeServerObject(object, socket.protocol === COMPACT_SUBPROTOCOL || socket.protocol === AUTH_COMPACT_PROTOCOL);
+      const message = decodeServerObject(object, socket.protocol === COMPACT_SUBPROTOCOL || socket.protocol === AUTH_COMPACT_PROTOCOL || socket.protocol === AUTH_QUEST_PROTOCOL);
       if (!message) {
         detail = 'Giao thức máy chủ không hợp lệ.';
         incompatible = true;
@@ -282,6 +290,7 @@ export class NetworkClient {
         this.admission = message.admission;
         this.world = message.world;
         this.forest = message.map === JADE_FOREST.code;
+        this.questEnabled = this.forest && socket.protocol === AUTH_QUEST_PROTOCOL;
         if (this.destination && !this.forest) {
           incompatible = true;
           socket.close(4000, 'World destination mismatch');
@@ -391,11 +400,13 @@ export class NetworkClient {
     this.playerId = undefined;
     this.admission = undefined;
     this.forest = false;
+    this.questEnabled = false;
     this.world = WORLD_SIZE;
     this.progress = undefined;
     this.notice = undefined;
     this.snapshots = [];
     this.sequence = 0;
+    this.questSequence = 0;
     this.actionId = 0;
     this.lastUrgentInputAt = -Infinity;
     this.movementAbilities = false;
@@ -444,7 +455,13 @@ export class NetworkClient {
     return true;
   }
 
-  private send(message: ClientMessage | AuthClientMessage | CharacterJoin) {
+  sendQuest(action: QuestOperation) {
+    if (!this.questEnabled || !this.synchronized) return;
+    const requestId = this.questSequence++;
+    return this.send({ version: PROTOCOL_VERSION, type: 'quest_action', requestId, ...action }) ? requestId : undefined;
+  }
+
+  private send(message: ClientMessage | AuthClientMessage | CharacterJoin | QuestClientMessage) {
     if (this.socket?.readyState === WebSocket.OPEN && this.socket.bufferedAmount < MAX_BACKLOG) {
       this.socket.send(JSON.stringify(message));
       return true;

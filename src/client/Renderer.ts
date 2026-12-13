@@ -10,6 +10,7 @@ import { PLAYER_RADIUS, SIMULATION_HZ } from '../shared/config';
 import type { Vec2 } from '../shared/math';
 import { MAX_COMBAT_EVENTS, type CombatEvent, type DummySnapshot, type PlayerSnapshot, type ProjectileSnapshot } from '../shared/protocol';
 import { ENEMY_DEFINITIONS, JADE_FOREST, type Rectangle } from '../shared/worldMap';
+import { INTERACTABLES, QUESTS, TARGET_IDS, type QuestJournal } from '../shared/quests';
 import { followCamera, screenToWorld, type ViewTransform } from './camera';
 import type { RenderFrame } from './network/NetworkClient';
 
@@ -83,7 +84,7 @@ export class Renderer {
   }
 
   renderOnline({ players, projectiles, dummy, enemies, events }: RenderFrame, localId: string | undefined,
-    arena: ArenaBounds, now: number, forest = false) {
+    arena: ArenaBounds, now: number, forest = false, journal?: QuestJournal) {
     this.clear();
     const ctx = this.ctx;
     const own = players.find(player => player.id === localId);
@@ -97,7 +98,7 @@ export class Renderer {
     ctx.save();
     ctx.translate(viewport.x, viewport.y);
     ctx.scale(viewport.scale, viewport.scale);
-    if (forest) this.drawForest({ ...origin, width, height });
+    if (forest) this.drawForest({ ...origin, width, height }, !!journal);
     else this.drawArena(arena);
 
     this.onlineEvents = localId
@@ -105,6 +106,7 @@ export class Renderer {
         .concat(events.map((event) => ({ event, shownAt: now }))).slice(-MAX_COMBAT_EVENTS)
       : [];
     if (dummy) this.drawOnlineDummy(dummy, now);
+    if (forest && journal) this.drawInteractables(journal, visibleAt);
 
     for (const enemy of enemies ?? []) {
       if (!visibleAt(enemy)) continue;
@@ -161,7 +163,36 @@ export class Renderer {
     ctx.restore();
   }
 
-  private drawForest(view: Rectangle) {
+  private drawInteractables(journal: QuestJournal, visible: (point: Vec2) => boolean) {
+    const ctx = this.ctx;
+    for (const id of TARGET_IDS) {
+      const target = INTERACTABLES[id];
+      if (!visible(target)) continue;
+      const { x, y } = target;
+      const ready = journal.some(q => q.state === 'READY' && QUESTS[q.id].turnIn === id);
+      const available = journal.some(q => q.state === 'AVAILABLE' && QUESTS[q.id].giver === id);
+      ctx.save();
+      ctx.fillStyle = target.kind === 'npc' ? '#8ad8bc' : '#55bbdc';
+      ctx.strokeStyle = '#28525d';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(x, y - 16); ctx.lineTo(x + 13, y);
+      ctx.lineTo(x, y + 13); ctx.lineTo(x - 13, y); ctx.closePath();
+      ctx.fill(); ctx.stroke();
+      ctx.textAlign = 'center';
+      ctx.font = '13px system-ui';
+      ctx.fillStyle = '#e1efeb';
+      ctx.fillText(target.name, x, y - 20);
+      if (available || ready) {
+        ctx.fillStyle = '#ffdd92';
+        ctx.font = 'bold 21px system-ui';
+        ctx.fillText(ready ? '?' : '!', x, y - 40);
+      }
+      ctx.restore();
+    }
+  }
+
+  private drawForest(view: Rectangle, interactive: boolean) {
     const ctx = this.ctx;
     const map = JADE_FOREST;
     const intersects = (box: Rectangle) => box.x < view.x + view.width && box.x + box.width > view.x &&
@@ -224,10 +255,12 @@ export class Renderer {
     ctx.beginPath();
     ctx.arc(map.spawn.x, map.spawn.y, 53, 0, Math.PI * 2);
     ctx.stroke();
-    ctx.fillStyle = '#8dc9b7';
-    ctx.textAlign = 'center';
-    ctx.font = '13px system-ui';
-    ctx.fillText('Trạm dẫn đường', map.spawn.x, map.spawn.y + 74);
+    if (!interactive) {
+      ctx.fillStyle = '#8dc9b7';
+      ctx.textAlign = 'center';
+      ctx.font = '13px system-ui';
+      ctx.fillText('Trạm dẫn đường', map.spawn.x, map.spawn.y + 74);
+    }
     ctx.strokeRect(1, 1, map.width - 2, map.height - 2);
     ctx.restore();
   }

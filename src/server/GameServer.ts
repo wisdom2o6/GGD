@@ -15,6 +15,9 @@ import {
 import { JADE_FOREST } from '../shared/worldMap.ts';
 import type { Progress } from '../shared/rpg.ts';
 import type { ExperienceReward } from './db/repositories.ts';
+import { AUTH_QUEST_PROTOCOL, parseQuestClient, type QuestServerMessage } from '../shared/questProtocol.ts';
+import { createQuestGameplay } from './characters/questGameplay.ts';
+import type { QuestRepository } from './db/quests.ts';
 import { createRewardQueue } from './characters/rewards.ts';
 import { GameWorld } from './GameWorld.ts';
 import { createGameplayAuth, type GameplayAuthOptions } from './auth/gameplay.ts';
@@ -50,6 +53,7 @@ interface ServerOptions {
   httpListener?: RequestListener;
   authenticated?: GameplayAuthOptions;
   persistence?: PersistenceOptions;
+  questRepository?: QuestRepository;
   grantExperience?: (input: ExperienceReward, signal: AbortSignal) => Promise<Progress | null>;
   persistenceMetrics?: ServerMetrics;
   securityEvent?: ReportSecurityEvent;
@@ -83,6 +87,7 @@ export async function startGameServer({
   persistence,
   persistenceMetrics,
   grantExperience,
+  questRepository,
   securityEvent,
 }: ServerOptions = {}) {
   if (!Number.isSafeInteger(tickRate) || !Number.isSafeInteger(snapshotRate) ||
@@ -102,20 +107,18 @@ export async function startGameServer({
   const rewards = authenticated && grantExperience && createRewardQueue(grantExperience, log);
   const forest = rewards ? new GameWorld('PVE', metrics, undefined, (attacker, target) => auth?.damaged(attacker, target), {
     forest: true,
-    onDefeat(playerId, eventId, amount) {
+    onDefeat(playerId, eventId, amount, definition) {
       const scope = forestOwners.get(playerId);
       const socket = activeSockets.get(playerId);
       const progress = forest?.progression(playerId);
       if (!scope || !socket || !auth?.hasActiveController(playerId) || !progress) return;
+      if (quests) {
+        quests.defeat(playerId, eventId, amount, definition);
+        return;
+      }
       rewards.enqueue({
         characterId: scope.id, accountId: scope.accountId, mapId: scope.mapId, progress,
-        committed(result, gained) {
-          const projection = forest?.updateProgress(playerId, result);
-          const recipient = activeSockets.get(playerId);
-          if (projection && recipient && auth?.inWorld(recipient) && auth.alive(recipient)) {
-            reply(recipient, { version: PROTOCOL_VERSION, type: 'character_progress', progress: projection, ...(gained === '0' ? {} : { gained }) });
-          }
-        },
+        committed: (result, gained) => publishProgress(playerId, result, gained),
       }, { eventId, amount });
     },
     onInsufficientMp(playerId) {
@@ -128,6 +131,30 @@ export async function startGameServer({
       });
     },
   }) : undefined;
+  function publishProgress(id: string, result: Progress, gained?: string) {
+    const progress = forest?.updateProgress(id, result);
+    const socket = activeSockets.get(id);
+    if (progress && socket && auth?.hasActiveController(id)) {
+      reply(socket, { version: PROTOCOL_VERSION, type: 'character_progress', progress,
+        ...(gained && gained !== '0' ? { gained } : {}) });
+    }
+  }
+
+  const quests = questRepository && rewards && createQuestGameplay(questRepository, rewards, {
+    owner(id) {
+      const scope = forestOwners.get(id);
+      const progress = forest?.progression(id);
+      return scope && progress ? { characterId: scope.id, accountId: scope.accountId, mapId: scope.mapId, progress } : undefined;
+    },
+    canInteract: (id, target) => forest?.canInteract(id, target) === true,
+    send(id, message) {
+      const socket = activeSockets.get(id);
+      if (socket?.protocol === AUTH_QUEST_PROTOCOL && auth?.hasActiveController(id)) reply(socket, message);
+    },
+    publishProgress,
+    log,
+  });
+
   const worlds = forest ? [world, forest] : [world];
   const saves = authenticated && persistence &&
     createPositionPersistence(persistence, id => (forestOwners.has(id) ? forest?.position(id) : world.position(id)),
@@ -155,6 +182,7 @@ export async function startGameServer({
     },
     despawn: id => {
       saves?.remove(id);
+      if (quests) quests.remove(id);
       if (forestOwners.delete(id)) forest?.despawn(id);
       else world.despawn(id);
     },
@@ -180,10 +208,12 @@ export async function startGameServer({
     } : false as const,
     handleProtocols(protocols: Set<string>) {
       if (authenticated) {
+        if (questRepository && protocols.has(AUTH_QUEST_PROTOCOL)) return AUTH_QUEST_PROTOCOL;
         if (protocols.has(AUTH_COMPACT_PROTOCOL)) return AUTH_COMPACT_PROTOCOL;
         return protocols.has(AUTH_LEGACY_PROTOCOL) ? AUTH_LEGACY_PROTOCOL : false;
       }
       // Authenticated clients must explicitly negotiate the authenticated endpoint.
+      protocols.delete(AUTH_QUEST_PROTOCOL);
       protocols.delete(AUTH_COMPACT_PROTOCOL);
       protocols.delete(AUTH_LEGACY_PROTOCOL);
       if (protocols.has(COMPACT_SUBPROTOCOL)) return COMPACT_SUBPROTOCOL;
@@ -201,7 +231,7 @@ export async function startGameServer({
         if (req.headers.origin !== authenticated.origin) return reject(403, 'INVALID_ORIGIN');
         if (req.url !== AUTH_PATH) return reject(404, 'INVALID_PATH');
         const offered = req.headers['sec-websocket-protocol']?.split(',').map(item => item.trim()) ?? [];
-        if (!offered.includes(AUTH_COMPACT_PROTOCOL) && !offered.includes(AUTH_LEGACY_PROTOCOL)) return reject(426, 'INVALID_SUBPROTOCOL');
+        if ((!questRepository || !offered.includes(AUTH_QUEST_PROTOCOL)) && !offered.includes(AUTH_COMPACT_PROTOCOL) && !offered.includes(AUTH_LEGACY_PROTOCOL)) return reject(426, 'INVALID_SUBPROTOCOL');
       }
       if (server.clients.size < MAX_TRACKED_SOCKETS) done(true);
       else {
@@ -290,7 +320,7 @@ export async function startGameServer({
     return true;
   }
 
-  function reply(socket: WebSocket, message: ServerMessage | AuthServerMessage) {
+  function reply(socket: WebSocket, message: ServerMessage | AuthServerMessage | QuestServerMessage) {
     return send(socket, JSON.stringify(message));
   }
 
@@ -391,6 +421,17 @@ export async function startGameServer({
     const text = data.toString();
     const object = readObject(text);
     if (auth) {
+      const quest = parseQuestClient(object);
+      if (quest !== undefined) {
+        const id = session.playerId;
+        if (!quest || !quests || socket.protocol !== AUTH_QUEST_PROTOCOL || !id || !session.world?.forest ||
+            activeSockets.get(id) !== socket || !auth.hasActiveController(id)) {
+          rejectMessage(socket, 'INVALID_QUEST_ACTION');
+          return;
+        }
+        quests.act(id, quest, () => activeSockets.get(id) === socket && !!auth?.hasActiveController(id));
+        return;
+      }
       const control = parseAuthClient(object);
       if (control) {
         if (auth.handle(socket, control)) {
@@ -402,6 +443,7 @@ export async function startGameServer({
               activeSockets.set(id, socket);
               const progress = session.world.progression(id);
               if (progress) reply(socket, { version: PROTOCOL_VERSION, type: 'character_progress', progress });
+              if (quests) quests.sync(id);
             }
           }
           metrics?.observe('authSyncMs', performance.now() - session.connectedAt);
@@ -631,7 +673,7 @@ export async function startGameServer({
         let eventStart = 0;
         while (eventStart < events.length && events[eventStart].tick <= joinedTick) eventStart++;
         if (auth && !auth.alive(socket)) continue;
-        const compact = socket.protocol === COMPACT_SUBPROTOCOL || socket.protocol === AUTH_COMPACT_PROTOCOL;
+        const compact = socket.protocol === COMPACT_SUBPROTOCOL || socket.protocol === AUTH_COMPACT_PROTOCOL || socket.protocol === AUTH_QUEST_PROTOCOL;
         const frames = compact ? compactFrames : legacyFrames;
         let frame = frames.get(eventStart);
         if (!frame) {

@@ -6,7 +6,8 @@ import {
 } from '../shared/config.ts';
 import { Enemy } from './Enemy.ts';
 import { effectiveStats, requiredExperience, RPG_PROFILE, type CharacterProgress, type Progress } from '../shared/rpg.ts';
-import { JADE_FOREST, moveInWorld, obstacleTime, validWorldPosition } from '../shared/worldMap.ts';
+import { JADE_FOREST, moveInWorld, obstacleTime, validWorldPosition, type EnemyDefinitionId } from '../shared/worldMap.ts';
+import { withinInteraction, type TargetId } from '../shared/quests.ts';
 import type { ArenaBounds } from '../shared/Player.ts';
 import { Dummy } from '../shared/Dummy.ts';
 import { normalizeAngle, type Vec2 } from '../shared/math.ts';
@@ -62,7 +63,7 @@ function playerSpawn(slot: number): Vec2 {
 
 interface WorldOptions {
   forest?: boolean;
-  onDefeat?: (playerId: string, generation: string, experience: bigint) => void;
+  onDefeat?: (playerId: string, generation: string, experience: bigint, definition: EnemyDefinitionId) => void;
   onInsufficientMp?: (playerId: string) => void;
 }
 
@@ -164,6 +165,12 @@ export class GameWorld {
       effective: effectiveStats(entry.progress.base, progress.level) };
     this.applyStats(entry.player, entry.progress, false);
     return entry.progress;
+  }
+
+  canInteract(id: string, target: TargetId) {
+    const player = this.players.get(id)?.player;
+    return this.forest && !!player && withinInteraction(JADE_FOREST.code, target,
+      { ...player.pos, hp: player.hp, z: player.z });
   }
 
   position(id: string): Readonly<Vec2> | undefined { return this.players.get(id)?.player.pos; }
@@ -544,7 +551,7 @@ export class GameWorld {
     const attackBonus = (progress?.effective.attack ?? 10) - 10;
     const critical = progress && Math.random() < progress.base.criticalRate ? progress.base.criticalDamage : 1;
     const damage = target.hit(Math.max(1, baseDamage + attackBonus) * critical);
-    if (damage > 0 && target.hp === 0) this.options.onDefeat?.(id, target.generation, target.definition.experience);
+    if (damage > 0 && target.hp === 0) this.options.onDefeat?.(id, target.generation, target.definition.experience, target.spawn.definition);
     return damage;
   }
 

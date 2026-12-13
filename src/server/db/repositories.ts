@@ -2,11 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { DatabaseError } from './database.ts';
 import type { Database, SqlExecutor, TransactionOptions } from './database.ts';
 
-import { awardExperience, type Progress } from '../../shared/rpg.ts';
-
-export interface ExperienceReward {
-  eventId: string; characterId: string; accountId: string; mapId: string; amount: bigint; expected: Progress;
-}
+import { lockExperienceCharacter, writeExperience, type ExperienceReward } from './experience.ts';
+export type { ExperienceReward } from './experience.ts';
 
 export interface AccountRow {
   id: string;
@@ -316,27 +313,8 @@ export function createCharacterRepository(database: Database) {
     updatePosition,
     grantExperience(input: ExperienceReward, signal?: AbortSignal) {
       return database.transaction(async client => {
-        const scope = [input.characterId, input.accountId, input.mapId];
-        const row = await find<Progress>(client, `SELECT level, experience FROM characters
-          WHERE id = $1 AND account_id = $2 AND map_id = $3 FOR NO KEY UPDATE`, scope);
-        if (!row) return null;
-        const previous = await find<{ character_id: string; experience_awarded: string }>(client,
-          'SELECT character_id, experience_awarded FROM character_experience_rewards WHERE event_id = $1', [input.eventId]);
-        if (previous) {
-          return previous.character_id === input.characterId && previous.experience_awarded === input.amount.toString()
-            ? row : null;
-        }
-        if (row.level !== input.expected.level || row.experience !== input.expected.experience) return null;
-        const next = awardExperience(row, input.amount);
-        const { rowCount } = await client.query(`INSERT INTO character_experience_rewards
-          (event_id, character_id, experience_awarded) VALUES ($1, $2, $3) ON CONFLICT (event_id) DO NOTHING`,
-        [input.eventId, input.characterId, input.amount.toString()]);
-        if (!rowCount) return null;
-        const update = await client.query(`UPDATE characters SET level = $4, experience = $5, updated_at = NOW()
-          WHERE id = $1 AND account_id = $2 AND map_id = $3 AND level = $6 AND experience = $7`,
-        [...scope, next.level, next.experience, row.level, row.experience]);
-        if (update.rowCount !== 1) throw new DatabaseError('REWARD_CONFLICT');
-        return next;
+        const row = await lockExperienceCharacter(client, input);
+        return row ? (await writeExperience(client, input, row))?.progress ?? null : null;
       }, { background: true, signal, uncertainCommitCode: 'REWARD_COMMIT_UNKNOWN' });
     },
     savePosition(input: PositionUpdate & { mapId: string }, signal?: AbortSignal, observe?: TransactionOptions['observe']) {

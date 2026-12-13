@@ -102,3 +102,9 @@ Bích Lâm là bản đồ PvE 2.400 × 2.400 với lối vào từ danh sách n
 Phase 3 tiếp tục **CONDITIONALLY ACCEPTED**. Hạng mục 3.7D còn mở gồm chuyển role PostgreSQL persistent, GGD-SEC-02, điều tra burst-test gốc, dọn thư mục fixture còn sót, xác minh triển khai production, và các ca accessibility/browser còn lại.
 
 Gói tiếp theo đề xuất gồm hành trình Bích Lâm có nhiệm vụ ngắn, phần thưởng nhiệm vụ dùng cùng cơ chế định danh và điểm hồi sinh theo trạm. Duyệt luật nhận nhiệm vụ, chính sách ghi bản đồ/vị trí bền vững và nhịp phần thưởng qua playtest trước khi mở vật phẩm hoặc tu luyện.
+
+## Phase 4.2 + Phase 5.2 · Nhiệm vụ và tương tác
+
+Bích Lâm có Mộc Linh, Trạm dẫn đường, Linh Đài, nhật ký và bản đồ nhỏ. Chuỗi Q001–Q003 ghi trạng thái nhân vật và EXP trong PostgreSQL. Trạm dẫn đường ghi mốc nhiệm vụ theo nhân vật. Chính sách hồi sinh và checkpoint vị trí giữ phạm vi của Phase 5.1A. [Luồng chơi và kết quả](design/QUEST_WORLD_INTERACTION.md)
+
+Phase 3 vẫn **CONDITIONALLY ACCEPTED** theo các hạng mục 3.7D ghi ở trên. Migration nhiệm vụ được kiểm chứng trên fixture cô lập. Việc triển khai persistent và production thuộc cổng riêng.

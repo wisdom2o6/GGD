@@ -185,3 +185,11 @@ Xem kết quả quyền runtime, browser, dependency audit và compact PvP tại
 - PostgreSQL fixture kiểm nâng cấp 006 → 007 với nhân vật có sẵn, rollback reward, idempotency khi thử lại commit và ghi đồng thời với autosave. `ggd_dev` hiện có 001–006, chờ danh tính migration hợp lệ trước khi ghi 007. Phase 3 tiếp tục **CONDITIONALLY ACCEPTED**.
 - Chạy Chrome headless thật với PostgreSQL fixture. Hai lần đầu dừng do selector fixture dùng tên màn hình/nút sai. Kết quả và ảnh các lượt được lưu dưới `benchmarks/results/rpg-world/browser/`. Lượt đạt ghi nhận cấp 2, 5/60 EXP, resume cùng ID và vào mới từ danh sách.
 - Hai hồi quy loopback 8 và 64 client đạt kiểm tra tách bản đồ, hoạt động input, cùng entity khi resume và phần thưởng DB duy nhất. Báo cáo dưới `benchmarks/results/rpg-world/multiplayer/`. [Cách chạy và giới hạn](design/RPG_WORLD_FOUNDATION.md)
+
+## Phase 4.2 + Phase 5.2 · Nhiệm vụ và tương tác
+
+- Mộc Linh mở chuỗi ba nhiệm vụ. Trạm dẫn đường và Linh Đài cập nhật mục tiêu qua tương tác server. HUD có lời nhắc F, theo dõi tiến độ, bản đồ nhỏ và nhật ký J.
+- Migration 008 thêm tiến độ nhiệm vụ theo nhân vật. Sổ EXP hiện có xác nhận UUID đời quái và UUID hoàn thành nhiệm vụ. Ghi EXP và cập nhật hoàn thành dùng cùng giao dịch.
+- Chrome headless đi qua toàn bộ chuỗi, kiểm input trong đối thoại, reconnect tại Q002 1/3, yêu cầu trả lặp, khởi động lại backend và vào lại. PostgreSQL fixture có ba phần thưởng nhiệm vụ, ba phần thưởng Linh Thú, cấp 5 và 75 EXP dư.
+- Typecheck, build, 191/191 test thường và 63/63 test DB/WebSocket đạt. Các lượt loopback 2, 8 và 64 client chạy 15,08–15,11 giây sau admission, đạt kiểm hồi quy resume và hai nhật ký độc lập, với 0 đóng ngoài dự kiến.
+- Lượt fixture SQL đầu tiên bị `DB_BUSY` vì dồn ba giao dịch nền vào một pool có hai suất. Ca tranh chấp sau đó dùng hai pool fixture để đồng thời kiểm khóa dòng mà vẫn giữ cấu hình runtime. [Cách chạy và bằng chứng](design/QUEST_WORLD_INTERACTION.md)

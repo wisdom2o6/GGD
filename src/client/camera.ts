@@ -9,6 +9,13 @@ export function followCamera(view: ArenaBounds, world: ArenaBounds, target: Vec2
   return { x: offset(world.width, view.width, target.x), y: offset(world.height, view.height, target.y), scale: 1 };
 }
 
+export function mapPoint(position: Vec2, map: ArenaBounds, viewport: ArenaBounds): Vec2 {
+  const scale = Math.min(viewport.width / map.width, viewport.height / map.height);
+  return worldToScreen(position, {
+    scale, x: (viewport.width - map.width * scale) / 2, y: (viewport.height - map.height * scale) / 2,
+  });
+}
+
 export function worldToScreen(position: Vec2, view: ViewTransform): Vec2 {
   return { x: position.x * view.scale + view.x, y: position.y * view.scale + view.y };
 }

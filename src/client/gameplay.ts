@@ -1,6 +1,7 @@
 import { DEFAULT_SERVER_PORT, INPUT_HZ } from '../shared/config';
 import { clamp, type Vec2 } from '../shared/math';
 import { screenToWorld } from './camera';
+import { createQuestUi } from './ui/questUi';
 import { createRpgHud } from './ui/rpgHud';
 import { Input } from './Input';
 import { Renderer } from './Renderer';
@@ -42,9 +43,10 @@ function mountArena(root: HTMLElement) {
   };
 }
 
-function mountOnline(arena: ReturnType<typeof mountArena>, network: NetworkClient, vitals?: HTMLElement, hud?: ReturnType<typeof createRpgHud>) {
+function mountOnline(arena: ReturnType<typeof mountArena>, network: NetworkClient, vitals?: HTMLElement, hud?: ReturnType<typeof createRpgHud>, root?: HTMLElement) {
   const { canvas, renderer } = arena;
   let enabled = true;
+  let questPanelOpen = false;
 
   function getWorldAim(pointer: Vec2) {
     const { world } = network;
@@ -64,16 +66,24 @@ function mountOnline(arena: ReturnType<typeof mountArena>, network: NetworkClien
     if (aim) network.flushInput(move, aim);
   }, vitals ? () => network.neutralize(getWorldAim(input.mousePos) ?? { x: .5, y: .5 }) : undefined);
   if (vitals) input.setEnabled(true);
+  const neutral = () => network.neutralize(getWorldAim(input.mousePos) ?? { x: .5, y: .5 });
+  const questUi = root && network.questEnabled ? createQuestUi(root, canvas, action => network.sendQuest(action), open => {
+    questPanelOpen = open;
+    input.setEnabled(enabled && !open);
+    if (open) neutral();
+  }) : undefined;
+  if (questUi) network.onQuest = questUi.receive;
 
   const interval = window.setInterval(() => {
     const aim = getWorldAim(input.mousePos);
-    if (aim) network.sendInput(enabled ? input.getMoveVector() : { x: 0, y: 0 }, aim);
+    if (aim) network.sendInput(enabled && !questPanelOpen ? input.getMoveVector() : { x: 0, y: 0 }, aim);
   }, 1000 / INPUT_HZ);
 
   function loop(now: number) {
     const received = network.getRenderFrame(now);
-    renderer.renderOnline(received, network.playerId, network.world, now, network.forest);
+    renderer.renderOnline(received, network.playerId, network.world, now, network.forest, questUi?.journal);
     const own = received.players.find(player => player.id === network.playerId);
+    questUi?.render(own);
     if (hud) hud.render(network.progress, own, network.notice, now);
     if (vitals) {
       const hp = own?.hp !== undefined && own.maxHp !== undefined ? `Sinh lực ${own.hp}/${own.maxHp}` : '';
@@ -86,12 +96,15 @@ function mountOnline(arena: ReturnType<typeof mountArena>, network: NetworkClien
   return {
     enable(next: boolean, neutralize = false) {
       enabled = next;
-      input.setEnabled(next);
-      if (neutralize) network.neutralize(getWorldAim(input.mousePos) ?? { x: .5, y: .5 });
+      questUi?.enable(next);
+      input.setEnabled(next && !questPanelOpen);
+      if (neutralize) neutral();
     },
     stop() {
       cancelAnimationFrame(frame);
       clearInterval(interval);
+      network.onQuest = undefined;
+      questUi?.stop();
       input.dispose();
     },
   };
@@ -167,7 +180,7 @@ export function mountAuthenticatedWorld(root: HTMLElement, auth: AuthClient, cha
             root.append(vitals);
             const hud = network!.forest ? createRpgHud(entry.name) : undefined;
             if (hud) root.append(hud.element);
-            online = mountOnline(arena, network!, vitals, hud);
+            online = mountOnline(arena, network!, vitals, hud, root);
           }
           online.enable(true);
         } catch {

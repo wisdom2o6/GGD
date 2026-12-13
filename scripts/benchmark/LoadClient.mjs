@@ -2,6 +2,7 @@ import { WebSocket } from 'ws';
 import { PROTOCOL_VERSION, PVP_SUBPROTOCOL, readObject } from '../../src/shared/protocol.ts';
 import { COMPACT_SUBPROTOCOL, decodeServerObject } from '../../src/shared/snapshotCodec.ts';
 import { AUTH_COMPACT_PROTOCOL, AUTH_LEGACY_PROTOCOL, AUTH_PATH, parseAuthServer } from '../../src/shared/authProtocol.ts';
+import { AUTH_QUEST_PROTOCOL, parseQuestServer } from '../../src/shared/questProtocol.ts';
 import { Samples } from '../../src/server/metrics/ServerMetrics.ts';
 
 // Delay complete JSON messages in FIFO order at the load client boundary.
@@ -89,8 +90,8 @@ export class LoadClient {
     this.mode = mode;
     this.inbound = new OrderedDelay(downlink, jitter, random, spike);
     this.outbound = new OrderedDelay(uplink, jitter, random, spike);
-    const compact = format === 'compact';
-    const protocol = auth ? (auth.characterId ? (compact ? AUTH_COMPACT_PROTOCOL : AUTH_LEGACY_PROTOCOL)
+    const compact = auth?.quests || format === 'compact';
+    const protocol = auth?.quests ? AUTH_QUEST_PROTOCOL : auth ? (auth.characterId ? (compact ? AUTH_COMPACT_PROTOCOL : AUTH_LEGACY_PROTOCOL)
       : (compact ? 'ggd-auth-v1-compact-1' : 'ggd-auth-v1-legacy'))
       : (compact ? [PVP_SUBPROTOCOL, COMPACT_SUBPROTOCOL] : PVP_SUBPROTOCOL);
     this.socket = new WebSocket(`${endpoint}${auth ? AUTH_PATH : ''}`, protocol, {
@@ -134,6 +135,12 @@ export class LoadClient {
           const started = measurements.active ? performance.now() : 0;
           const json = data.toString();
           const object = readObject(json);
+          const quest = auth?.quests && parseQuestServer(object);
+          if (quest) {
+            if (quest.type === 'quest_state') this.journal = quest.journal;
+            if (quest.requestId !== undefined) this.questReply = quest;
+            return;
+          }
           const control = auth && parseAuthServer(object);
           if (control) {
             if (control.type === 'auth_result') {

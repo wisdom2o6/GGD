@@ -142,3 +142,15 @@ FR01–FR05 và BR01–BR06 có thông báo đăng ký chung, hồi quy refresh 
 | FR11–FR18, BR55–BR60 | AUTH/JOIN/ACK, controller và resume, bề mặt giao thức mở rộng theo lựa chọn Bích Lâm | BR58 vẫn trong retention và Phase 3 vẫn chấp nhận có điều kiện |
 
 [Thiết kế, cách chạy và kết quả](RPG_WORLD_FOUNDATION.md)
+
+## Phase 4.2 + Phase 5.2
+
+| Yêu cầu hiện có | Bằng chứng bổ sung |
+| --- | --- |
+| FR09–FR10, BR13 | Trạm dẫn đường ghi mốc nhiệm vụ. Ca PostgreSQL đối chiếu CAS vị trí và ghi EXP đồng thời. Visitor giữ điểm lưu Đấu trường. |
+| FR11–FR17, BR55–BR60 | Subprotocol opt-in, đọc lại nhật ký sau ACK, giữ tiến độ khi resume và vào mới. |
+| FR46–FR50, BR45–BR49 | Q002 dùng sự kiện kết liễu và UUID đời quái. Tiến độ và EXP quái cùng commit một lần. |
+| FR51–FR55 | Marker, gợi ý tương tác, bản đồ nhỏ, nhật ký và tiến độ từ server. Chrome kiểm giữ phím và dùng skill khi đối thoại mở. |
+| FR58–FR62 | Ba phần thưởng nhiệm vụ cấp EXP qua ledger và giữ số nguyên BIGINT. Đột phá và kinh mạch vẫn thuộc lát cắt sau. |
+
+Chuỗi nhiệm vụ là nội dung gameplay bổ sung cho phạm vi FR/BR hiện có. [Thiết kế và kiểm thử](QUEST_WORLD_INTERACTION.md)

@@ -11,13 +11,16 @@ import { readDatabaseConfig } from '../../src/server/db/config.ts';
 import { createDatabase, schemaIdentifier } from '../../src/server/db/database.ts';
 import { migrate } from '../../src/server/db/migrations.ts';
 import { createAccountRepository, createAuthSessionRepository, createCatalogRepository, createCharacterRepository } from '../../src/server/db/repositories.ts';
+import { createQuestRepository } from '../../src/server/db/quests.ts';
 import { ServerMetrics } from '../../src/server/metrics/ServerMetrics.ts';
 import { JADE_FOREST } from '../../src/shared/worldMap.ts';
 import { LoadClient, createMeasurements } from './LoadClient.mjs';
 
 const count = Number(process.argv[2]);
-assert([8, 64].includes(count));
-const out = resolve(process.argv[3] ?? 'benchmarks/results/rpg-world/multiplayer');
+const questMode = process.argv.includes('--quests');
+assert((questMode ? [2, 8, 64] : [8, 64]).includes(count));
+const out = resolve(process.argv.slice(3).find(arg => arg !== '--quests') ??
+  (questMode ? 'benchmarks/results/quest-world/multiplayer' : 'benchmarks/results/rpg-world/multiplayer'));
 await mkdir(out, { recursive: true });
 const schema = 'ggd_rpgload_' + randomUUID().replaceAll('-', '');
 const dbConfig = readDatabaseConfig(process.env, true);
@@ -31,7 +34,7 @@ const config = readAuthConfig({
 const clients = [];
 const stats = createMeasurements();
 const metrics = new ServerMetrics();
-const report = { clients: count, forest: count === 8 ? 5 : 64, durationSeconds: 15, assertions: [] };
+const report = { clients: count, forest: count === 8 ? 5 : count, questMode, durationSeconds: 15, assertions: [] };
 let created = false;
 let server;
 let pulse;
@@ -58,12 +61,12 @@ try {
       stats: { base_hp: 100, base_mp: 100, base_attack: index === 0 ? 38 : 10, base_defense: 5, move_speed: 350 } });
     const { accessToken: token } = await tokens.issue(account.id, session.id, expiresAt);
     entries.push({ origin, token, characterId: character.id, destination: forest ? JADE_FOREST.code : undefined,
-      native, accountId: account.id });
+      native, accountId: account.id, quests: questMode && forest && (index < 2 || index % 4 === 0) });
   }
   server = await startGameServer({ port: 0, combatMode: 'PVP', authenticated: {
     origin, service: http.authorization, selectCharacter: http.selectCharacter, verifyResume: http.verifyResume,
     retention: { graceMs: 6500, hardLimitMs: 10000, quietMs: 1500 },
-  }, metrics, grantExperience: repo.grantExperience, persistence: {
+  }, metrics, grantExperience: repo.grantExperience, questRepository: questMode ? createQuestRepository(db) : undefined, persistence: {
     write: repo.savePosition, recover: repo.recoverPosition, canWrite: db.canStartBackground, intervalMs: 400,
   }, log() {} });
   const connect = index => new LoadClient(server.port, entries[index].destination ? 'PVE' : 'PVP', stats,
@@ -75,6 +78,35 @@ try {
   }
   assert.equal(server.readResources().forestPlayers, report.forest);
   assert.equal(new Set(clients.map(client => client.id)).size, count);
+  async function until(predicate, label) {
+    const deadline = performance.now() + 5000;
+    while (performance.now() < deadline) {
+      if (predicate()) return;
+      await delay(25);
+    }
+    assert.fail('Timed out: ' + label);
+  }
+  const questState = (index, id) => clients[index].journal?.find(entry => entry.id === id);
+  if (questMode) {
+    const request = (client, requestId, operation, quest, target = 'moc-linh') => {
+      client.send({ version: 1, type: 'quest_action', operation, quest, target, requestId });
+      return until(() => client.questReply?.requestId === requestId, operation + ' ' + quest);
+    };
+    await until(() => [0, 1].every(index => questState(index, 'Q001')?.state === 'AVAILABLE'), 'independent journal sync');
+    await Promise.all(clients.slice(0, 2).map(client => request(client, 1, 'accept', 'Q001')));
+    assert([0, 1].every(index => questState(index, 'Q001').state === 'ACTIVE'));
+    await request(clients[0], 2, 'interact', undefined, 'guide-station');
+    assert.equal(questState(0, 'Q001').state, 'READY');
+    assert.equal(questState(1, 'Q001').state, 'ACTIVE');
+    await Promise.all(clients.slice(0, 2).map(client => request(client, 3, 'turn_in', 'Q001')));
+    assert.equal(clients[1].questReply.type, 'quest_rejected');
+    assert.equal(questState(0, 'Q001').state, 'COMPLETED');
+    await request(clients[0], 4, 'turn_in', 'Q001');
+    await request(clients[0], 5, 'accept', 'Q002');
+    await until(() => clients[0].rewardNotices === 1 && questState(0, 'Q002')?.state === 'ACTIVE', 'Q002 active and one reward');
+    clients[0].rewardNotices = 0;
+    report.assertions.push('Two independent Q001 accepts, one checkpoint and turn-in, duplicate turn-in inert, other character blocked');
+  }
   stats.active = true;
   stats.started = performance.now();
   let step = 0;
@@ -115,17 +147,24 @@ try {
   await clients[0].joined;
   assert.equal(clients[0].admission, 'resumed');
   assert.equal(clients[0].id, firstId);
+  if (questMode) await until(() => questState(0, 'Q002')?.counts[0] === 1, 'reattached Q002 journal');
   clients[0].rewardNotices = 1; // Keep the resumed client from initiating a second deliberate kill.
   await delay(7000);
+  report.measuredSeconds = (performance.now() - stats.started) / 1000;
   assert.equal(crossMapFrames, 0);
   assert.equal(becameActive.size, count);
   assert.equal(stats.failures, 0);
   assert.equal(stats.unexpectedCloses, 0);
   assert(stats.snapshotCount >= 200 * count);
   assert(clients.every(client => client.snapshot.players.length === (client.map ? report.forest : count - report.forest)));
-  assert.deepEqual([beforeReconnect.level, beforeReconnect.experience, beforeReconnect.version], [2, '5', 0]);
-  const ledger = await db.query('SELECT experience_awarded FROM character_experience_rewards');
-  assert.deepEqual(ledger.rows, [{ experience_awarded: '45' }]);
+  assert.deepEqual([beforeReconnect.level, beforeReconnect.experience, beforeReconnect.version], [2, questMode ? '25' : '5', 0]);
+  const ledger = await db.query('SELECT experience_awarded FROM character_experience_rewards ORDER BY experience_awarded');
+  assert.deepEqual(ledger.rows.map(row => row.experience_awarded), questMode ? ['20', '45'] : ['45']);
+  if (questMode) {
+    assert.equal(questState(1, 'Q001')?.counts[0], 0);
+    assert.equal(questState(1, 'Q002'), undefined);
+    assert.equal(questState(0, 'Q002')?.counts[0], 1);
+  }
   const checkpoints = await db.query('SELECT count(*)::int AS count FROM characters WHERE map_id = $1 AND version > 0', [JADE_FOREST.id]);
   assert.equal(checkpoints.rows[0].count, entries.filter(entry => entry.native).length);
   report.assertions.push('AUTH/JOIN/ACK, isolated map snapshots, normal input on every socket, one durable defeat reward, same-entity resume, native map autosaves');

@@ -204,3 +204,11 @@ Backend phát JSON Lines process-local khi lỗi admission, thu hồi controller
 - Sau ACK của Bích Lâm và mỗi lần cấp thưởng đã xác nhận, server gửi `character_progress` với projection chủ nhân gồm tên, level, cảnh giới, tầng, chỉ số gốc/hiệu dụng và EXP hiện có/ngưỡng kế tiếp. Giá trị EXP dùng chuỗi thập phân, ngưỡng là null tại cap. `gained` có mặt khi thông báo EXP. `skill_rejected` báo `INSUFFICIENT_MP` có giới hạn tần suất.
 - Khi bấm về danh sách ở Bích Lâm, client gửi `{ version: 1, type: "leave_world" }`. Server chấp nhận từ controller đã ACK của lượt vào Bích Lâm và giải phóng thực thể theo quy trình sở hữu. Mất transport vẫn đi theo retention/resume và yêu cầu ACK mới. Lượt resume dùng cùng lựa chọn đích.
 - Client vào Đấu trường bằng JOIN cũ vẫn dùng subprotocol và control frame cũ. Client gửi input hành động, aim và sequence. EXP, cấp và thuộc tính lấy từ server.
+
+## Phase 4.2 + Phase 5.2
+
+- `ggd-auth-character-v1-compact-quests-1` là subprotocol opt-in cho control frame nhiệm vụ. Snapshot `s1`, AUTH, JOIN, ACK, renewal và leave dùng định dạng trước đó. Các subprotocol cũ vẫn được phục vụ và chỉ nhận frame mà chúng hỗ trợ.
+- Sau ACK ở Bích Lâm, server đọc nhật ký theo chủ nhân và gửi `{ version: 1, type: "quest_state", journal }`. Mỗi dòng chứa `id`, `state` và mảng `counts` theo thứ tự mục tiêu. Tối đa ba dòng cho catalog hiện tại. `state` là `AVAILABLE`, `ACTIVE`, `READY` hoặc `COMPLETED`.
+- `quest_action` gồm `version`, `type`, `requestId` số nguyên không âm, `operation` và `target`. `interact` chấp nhận ID tương tác hợp lệ. `accept` và `turn_in` có thêm `quest`. Gói chỉ mang ý định và các ID catalog. Server lấy nhân vật, bản đồ, vị trí và controller từ phiên đang hoạt động.
+- Phản hồi trực tiếp kèm `requestId` để giao diện ghép đúng yêu cầu. `quest_state.target` mở đối thoại khi tương tác hợp lệ và vẫn trong phạm vi. `quest_rejected.reason` là `DENIED`, `BUSY` hoặc `UNAVAILABLE`. Cập nhật tiến độ quái và đồng bộ sau ACK dùng `quest_state` ngoài snapshot. EXP đã xác nhận dùng `character_progress` sẵn có.
+- Server kiểm phạm vi, đường nhìn, cao độ, HP và lease/controller tại cổng tương tác. Lượt đọc lại sau resume hoặc vào mới lấy trạng thái đã commit. Client cũ vẫn nhận EXP quái theo luật cũ.
