@@ -96,7 +96,7 @@ await runUiBrowser(process.argv[2] ?? 'benchmarks/results/quest-world/browser', 
 
   await enter();
   await quest('Q001', 'AVAILABLE', 0);
-  assert.equal(await evaluate('questProbe.socket.protocol'), 'ggd-auth-character-v1-compact-quests-1');
+  assert(['ggd-auth-character-v1-compact-quests-1', 'ggd-auth-character-v1-compact-inventory-1'].includes(await evaluate('questProbe.socket.protocol')));
   await evaluate("document.querySelector('#gameCanvas').focus()");
   await town();
   const beforeInput = await evaluate('questProbe.inputs.length');

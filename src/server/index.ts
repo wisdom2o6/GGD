@@ -3,6 +3,7 @@ import type { GameplayAuthOptions } from './auth/gameplay.ts';
 import { readAuthConfig } from './auth/config.ts';
 import { readDatabaseConfig } from './db/config.ts';
 import { createDatabase, DatabaseError, type Database } from './db/database.ts';
+import { createInventoryRepository } from './db/inventory.ts';
 import { createQuestRepository } from './db/quests.ts';
 import { migrate } from './db/migrations.ts';
 import { requireRestrictedRuntime } from './db/runtimePrivileges.ts';
@@ -83,7 +84,8 @@ try {
   const persistenceMetrics = persistence ? new ServerMetrics() : undefined;
   persistenceMetrics?.reset();
   const server = await startGameServer({ host, port, combatMode, httpListener, authenticated, persistence, persistenceMetrics,
-    grantExperience: characters?.grantExperience, questRepository: database ? createQuestRepository(database) : undefined, securityEvent: security?.report });
+    grantExperience: characters?.grantExperience, questRepository: database ? createQuestRepository(database) : undefined,
+    inventoryRepository: database ? createInventoryRepository(database) : undefined, securityEvent: security?.report });
   revokeSession = server.revokeAuthSession;
   console.log(`Game server listening on ${host}:${server.port} (${combatMode})`);
 

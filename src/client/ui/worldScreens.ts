@@ -42,7 +42,7 @@ export function mountWorldScreen(root: HTMLElement, model: ScreenModel, applicat
     const keys = node('ul');
     for (const text of ['WASD hoặc phím mũi tên · Di chuyển', 'Space · Nhảy', 'Shift · Dash',
       'Chuột trái · Chém', 'E hoặc chuột phải · Parry', '2 · Tam Kiếm Trận',
-      ...(model.world?.destination ? ['F · Tương tác', 'J · Nhật ký nhiệm vụ'] : [])]) keys.append(node('li', undefined, text));
+      ...(model.world?.destination ? ['F · Tương tác', 'J · Nhật ký nhiệm vụ', 'G · Nhặt', 'B · Túi đồ', 'C · Trang bị'] : [])]) keys.append(node('li', undefined, text));
     controls.append(keys);
     const actions = node('div', 'actions');
     actions.append(resume, controls, leave, logout);

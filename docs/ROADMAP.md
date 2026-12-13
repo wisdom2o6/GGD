@@ -108,3 +108,9 @@ Gói tiếp theo đề xuất gồm hành trình Bích Lâm có nhiệm vụ ng�
 Bích Lâm có Mộc Linh, Trạm dẫn đường, Linh Đài, nhật ký và bản đồ nhỏ. Chuỗi Q001–Q003 ghi trạng thái nhân vật và EXP trong PostgreSQL. Trạm dẫn đường ghi mốc nhiệm vụ theo nhân vật. Chính sách hồi sinh và checkpoint vị trí giữ phạm vi của Phase 5.1A. [Luồng chơi và kết quả](design/QUEST_WORLD_INTERACTION.md)
 
 Phase 3 vẫn **CONDITIONALLY ACCEPTED** theo các hạng mục 3.7D ghi ở trên. Migration nhiệm vụ được kiểm chứng trên fixture cô lập. Việc triển khai persistent và production thuộc cổng riêng.
+
+## Accelerated Package 03 · Chiến lợi phẩm và trang bị
+
+Bích Lâm có chiến lợi phẩm riêng cho người kết liễu, túi 30 ô, ví Linh Thạch và ba ô trang bị. Hành trang một lần từ Mộc Linh mở đường thử kiếm, giáp, ngọc và đan. [Gameplay, lưu trữ và kiểm chứng](design/LOOT_INVENTORY_EQUIPMENT.md)
+
+Phase 3 giữ trạng thái **CONDITIONALLY ACCEPTED** và các hạng mục 3.7D ở trên. Gói tiếp theo đề xuất thử một nguồn tiêu Linh Thạch với danh mục nhỏ và kiểm cân bằng qua playtest trước khi mở rộng kinh tế.

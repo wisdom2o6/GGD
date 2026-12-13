@@ -7,6 +7,10 @@ import {
 import { Enemy } from './Enemy.ts';
 import { effectiveStats, requiredExperience, RPG_PROFILE, type CharacterProgress, type Progress } from '../shared/rpg.ts';
 import { JADE_FOREST, moveInWorld, obstacleTime, validWorldPosition, type EnemyDefinitionId } from '../shared/worldMap.ts';
+import { ITEMS, PICKUP_RADIUS, type GroundDrop, type Resource } from '../shared/items.ts';
+import type { InventoryFailure } from '../shared/inventoryProtocol.ts';
+import type { EffectiveStats } from '../shared/rpg.ts';
+import { LOOT_RULES } from './characters/loot.ts';
 import { withinInteraction, type TargetId } from '../shared/quests.ts';
 import type { ArenaBounds } from '../shared/Player.ts';
 import { Dummy } from '../shared/Dummy.ts';
@@ -51,6 +55,8 @@ interface WorldPlayer {
   tracedCombat?: { origin: ActionOrigin; resolved: boolean };
   neutral?: boolean;
   progress?: CharacterProgress;
+  equipment?: Partial<EffectiveStats>;
+  nextConsumableAt?: number;
   nextResourceNotice: number;
 }
 
@@ -63,7 +69,7 @@ function playerSpawn(slot: number): Vec2 {
 
 interface WorldOptions {
   forest?: boolean;
-  onDefeat?: (playerId: string, generation: string, experience: bigint, definition: EnemyDefinitionId) => void;
+  onDefeat?: (playerId: string, generation: string, experience: bigint, definition: EnemyDefinitionId, position: Vec2) => void;
   onInsufficientMp?: (playerId: string) => void;
 }
 
@@ -114,7 +120,7 @@ export class GameWorld {
     };
   }
 
-  spawn(id: string, position?: Readonly<Vec2>, progress?: CharacterProgress): boolean {
+  spawn(id: string, position?: Readonly<Vec2>, progress?: CharacterProgress, equipment?: Partial<EffectiveStats>): boolean {
     if (this.players.has(id)) return false;
     const occupied = new Set([...this.players.values()].map(({ spawnSlot }) => spawnSlot));
     let slot = 0;
@@ -124,10 +130,12 @@ export class GameWorld {
     const { x, y } = this.forest && position && !validWorldPosition(JADE_FOREST, position)
       ? this.spawnPosition(slot) : position ?? this.spawnPosition(slot);
     const player = new Player(x, y);
+    if (progress && equipment && this.forest) progress = { ...progress, effective: effectiveStats(progress.base, progress.level, equipment) };
     if (progress) this.applyStats(player, progress, true);
     this.players.set(id, {
       player,
       progress,
+      equipment: this.forest ? equipment : undefined,
       nextResourceNotice: 0,
       spawnSlot: slot,
       inputTime: 0,
@@ -162,9 +170,41 @@ export class GameWorld {
     if (!entry?.progress) return;
     entry.progress = { ...entry.progress, ...progress,
       nextLevelExp: requiredExperience(progress.level)?.toString() ?? null,
-      effective: effectiveStats(entry.progress.base, progress.level) };
+      effective: effectiveStats(entry.progress.base, progress.level, entry.equipment) };
     this.applyStats(entry.player, entry.progress, false);
     return entry.progress;
+  }
+
+  updateEquipment(id: string, equipment: Partial<EffectiveStats>) {
+    const entry = this.players.get(id);
+    if (!this.forest || !entry?.progress) return;
+    entry.equipment = equipment;
+    return this.updateProgress(id, entry.progress);
+  }
+
+  canManageInventory(id: string) { return this.forest && (this.players.get(id)?.player.hp ?? 0) > 0; }
+
+  canPickup(id: string, drop: GroundDrop) {
+    const player = this.players.get(id)?.player;
+    return this.forest && !!player && player.hp > 0 && player.z <= 24 &&
+      Math.hypot(player.pos.x - drop.x, player.pos.y - drop.y) <= PICKUP_RADIUS &&
+      obstacleTime(JADE_FOREST, player.pos, drop) === Infinity;
+  }
+
+  prepareConsumable(id: string, resource: Resource): InventoryFailure | (() => void) {
+    const entry = this.players.get(id);
+    const player = entry?.player;
+    if (!this.forest || !entry || !player || !player.hp) return 'DENIED';
+    if ((entry.nextConsumableAt ?? 0) > performance.now()) return 'COOLDOWN';
+    const points = resource === 'HP' ? 'hp' : 'mp';
+    const max = resource === 'HP' ? 'maxHp' : 'maxMp';
+    if (player[points] >= player[max]) return 'FULL_RESOURCE';
+    const pill = resource === 'HP' ? ITEMS.HOI_SINH_DAN : ITEMS.HOI_LINH_DAN;
+    return () => {
+      if (this.players.get(id) !== entry || entry.player !== player || !player.hp) return;
+      entry.nextConsumableAt = performance.now() + LOOT_RULES.consumableCooldownMs;
+      player[points] = Math.min(player[max], player[points] + pill.effect!.amount);
+    };
   }
 
   canInteract(id: string, target: TargetId) {
@@ -551,7 +591,7 @@ export class GameWorld {
     const attackBonus = (progress?.effective.attack ?? 10) - 10;
     const critical = progress && Math.random() < progress.base.criticalRate ? progress.base.criticalDamage : 1;
     const damage = target.hit(Math.max(1, baseDamage + attackBonus) * critical);
-    if (damage > 0 && target.hp === 0) this.options.onDefeat?.(id, target.generation, target.definition.experience, target.spawn.definition);
+    if (damage > 0 && target.hp === 0) this.options.onDefeat?.(id, target.generation, target.definition.experience, target.spawn.definition, target.pos);
     return damage;
   }
 

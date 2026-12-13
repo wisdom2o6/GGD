@@ -1,4 +1,5 @@
 import { MAX_PLAYERS, PLAYER_RADIUS, WORLD_SIZE } from '../../shared/config.ts';
+import type { InventoryView } from '../../shared/items.ts';
 import type { CharacterProgress } from '../../shared/rpg.ts';
 import { JADE_FOREST, validWorldPosition } from '../../shared/worldMap.ts';
 import type { Vec2 } from '../../shared/math.ts';
@@ -17,6 +18,7 @@ export function validSavedPosition(mapId: string, x: number, y: number) {
 }
 
 export interface CharacterLoad {
+  readonly inventory?: InventoryView;
   readonly progress?: CharacterProgress;
   readonly worldVisit?: boolean;
   readonly id: string;

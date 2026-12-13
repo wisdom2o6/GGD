@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg">
+  <symbol id="herb" viewBox="0 0 24 24"><path fill="#91db9a" d="M20 3C9 2 5 7 6 15l-3 4 2 2 4-5c7 0 11-4 11-13Z"/><path fill="none" stroke="#28594b" stroke-width="2" d="m8 16 8-8"/></symbol>
+  <symbol id="gem" viewBox="0 0 24 24"><path fill="#8acdd2" d="M12 2 21 8l-2 9-7 5-7-5-2-9Z"/><path fill="#416f8e" d="M12 2v20l7-5 2-9Z"/></symbol>
+  <symbol id="hp" viewBox="0 0 24 24"><rect x="5" y="4" width="14" height="16" rx="5" fill="#f091a2"/><path stroke="#69283d" stroke-width="2.5" d="M8 12h8m-4-4v8"/></symbol>
+  <symbol id="mp" viewBox="0 0 24 24"><rect x="5" y="4" width="14" height="16" rx="5" fill="#83cbfb"/><path fill="#2c5b93" d="m12 7 4 5-4 5-4-5Z"/></symbol>
+  <symbol id="sword" viewBox="0 0 24 24"><path fill="#a7e1ec" d="m8 15 9-11 5-2-2 6L10 17Z"/><path stroke="#d6ae6a" stroke-width="2.5" d="m5 14 6 6m-3-3-5 5"/></symbol>
+  <symbol id="armor" viewBox="0 0 24 24"><path fill="#91c6a7" d="m8 3 4 3 4-3 6 4-3 5-2-1v10H7V11l-2 1-3-5Z"/><path fill="none" stroke="#345d55" stroke-width="2" d="m8 4 4 7 4-7"/></symbol>
+  <symbol id="coin" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="#ebbf6f"/><path fill="#875f37" d="m12 7 5 5-5 5-5-5Z"/></symbol>
+</svg>

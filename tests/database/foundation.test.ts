@@ -15,7 +15,7 @@ import {
 
 const files = [
   '001_accounts.sql', '002_catalogs.sql', '003_auth_sessions.sql',
-  '004_characters.sql', '005_character_stats.sql', '006_reference_catalogs.sql', '007_rpg_world.sql', '008_character_quests.sql',
+  '004_characters.sql', '005_character_stats.sql', '006_reference_catalogs.sql', '007_rpg_world.sql', '008_character_quests.sql', '009_inventory_loot.sql',
 ];
 const migrationDir = new URL('../../db/migrations/', import.meta.url);
 const guardedUrl = 'postgresql://test:example@127.0.0.1/ggd_test';
@@ -76,7 +76,8 @@ test('PostgreSQL foundation in disposable schemas', async t => {
     }>(`
       SELECT table_name, column_name, data_type, is_nullable, column_default,
         character_maximum_length, numeric_precision, numeric_scale
-      FROM information_schema.columns WHERE table_schema = $1 AND table_name NOT IN ('schema_migrations', 'character_experience_rewards', 'character_quests')
+      FROM information_schema.columns WHERE table_schema = $1 AND table_name NOT IN ('schema_migrations', 'character_experience_rewards', 'character_quests', 'item_definitions',
+        'inventory_items', 'character_wallets', 'character_loot_drops', 'character_inventory_operations')
       ORDER BY table_name, ordinal_position`, [schema]);
     const dictionary = (await readFile(new URL('../../docs/design/ACADEMIC_SOURCE_REFERENCE.md', import.meta.url), 'utf8'))
       .replaceAll('\r\n', '\n');
@@ -117,9 +118,14 @@ test('PostgreSQL foundation in disposable schemas', async t => {
       SELECT conrelid::regclass::text AS src, confrelid::regclass::text AS dest, confdeltype AS action
       FROM pg_constraint WHERE contype = 'f' AND connamespace = $1::regnamespace ORDER BY src, dest`, [schema]);
     assert.deepEqual(foreign.map(row => [row.src, row.dest, row.action]), [
-      ['auth_sessions', 'accounts', 'r'], ['character_experience_rewards', 'characters', 'c'], ['character_quests', 'characters', 'c'], ['character_stats', 'characters', 'r'],
+      ['auth_sessions', 'accounts', 'r'], ['character_experience_rewards', 'characters', 'c'],
+      ['character_inventory_operations', 'characters', 'c'], ['character_loot_drops', 'character_experience_rewards', 'c'],
+      ['character_loot_drops', 'characters', 'c'], ['character_loot_drops', 'item_definitions', 'a'],
+      ['character_loot_drops', 'maps', 'r'], ['character_quests', 'characters', 'c'], ['character_stats', 'characters', 'r'],
+      ['character_wallets', 'characters', 'c'],
       ['characters', 'accounts', 'r'], ['characters', 'character_classes', 'r'],
-      ['characters', 'maps', 'r'], ['characters', 'realms', 'r'],
+      ['characters', 'maps', 'r'], ['characters', 'realms', 'r'], ['inventory_items', 'characters', 'c'],
+      ['inventory_items', 'item_definitions', 'a'], ['inventory_items', 'item_definitions', 'a'],
     ]);
     const catalog = createCatalogRepository(database);
     assert.deepEqual((await catalog.listClasses()).map(row => [row.id, row.name]),
@@ -143,7 +149,7 @@ test('PostgreSQL foundation in disposable schemas', async t => {
     const scratch = await isolated();
     await using temp = await mkdtempDisposable(join(tmpdir(), 'ggd-db-migrations-'));
     await cp(migrationDir, temp.path, { recursive: true });
-    await writeFile(join(temp.path, '009_invalid.sql'), 'CREATE TABLE partial(id int); SELECT missing_column;');
+    await writeFile(join(temp.path, '010_invalid.sql'), 'CREATE TABLE partial(id int); SELECT missing_column;');
     await assert.rejects(migrate(scratch.database, { directory: temp.path }), { code: '42703' });
     const { rows } = await scratch.database.query(
       'SELECT table_name FROM information_schema.tables WHERE table_schema = $1', [scratch.schema],

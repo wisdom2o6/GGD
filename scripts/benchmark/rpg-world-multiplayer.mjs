@@ -11,6 +11,7 @@ import { readDatabaseConfig } from '../../src/server/db/config.ts';
 import { createDatabase, schemaIdentifier } from '../../src/server/db/database.ts';
 import { migrate } from '../../src/server/db/migrations.ts';
 import { createAccountRepository, createAuthSessionRepository, createCatalogRepository, createCharacterRepository } from '../../src/server/db/repositories.ts';
+import { createInventoryRepository } from '../../src/server/db/inventory.ts';
 import { createQuestRepository } from '../../src/server/db/quests.ts';
 import { ServerMetrics } from '../../src/server/metrics/ServerMetrics.ts';
 import { JADE_FOREST } from '../../src/shared/worldMap.ts';
@@ -18,9 +19,12 @@ import { LoadClient, createMeasurements } from './LoadClient.mjs';
 
 const count = Number(process.argv[2]);
 const questMode = process.argv.includes('--quests');
-assert((questMode ? [2, 8, 64] : [8, 64]).includes(count));
-const out = resolve(process.argv.slice(3).find(arg => arg !== '--quests') ??
-  (questMode ? 'benchmarks/results/quest-world/multiplayer' : 'benchmarks/results/rpg-world/multiplayer'));
+const inventoryMode = process.argv.includes('--inventory');
+assert(!(questMode && inventoryMode));
+assert((questMode || inventoryMode ? [2, 8, 64] : [8, 64]).includes(count));
+const out = resolve(process.argv.slice(3).find(arg => !arg.startsWith('--')) ??
+  (inventoryMode ? 'benchmarks/results/inventory/multiplayer' :
+    questMode ? 'benchmarks/results/quest-world/multiplayer' : 'benchmarks/results/rpg-world/multiplayer'));
 await mkdir(out, { recursive: true });
 const schema = 'ggd_rpgload_' + randomUUID().replaceAll('-', '');
 const dbConfig = readDatabaseConfig(process.env, true);
@@ -34,7 +38,7 @@ const config = readAuthConfig({
 const clients = [];
 const stats = createMeasurements();
 const metrics = new ServerMetrics();
-const report = { clients: count, forest: count === 8 ? 5 : count, questMode, durationSeconds: 15, assertions: [] };
+const report = { clients: count, forest: count === 8 ? 5 : count, questMode, inventoryMode, durationSeconds: 15, assertions: [] };
 let created = false;
 let server;
 let pulse;
@@ -57,16 +61,18 @@ try {
     const forest = index < report.forest;
     const native = forest && index % 2 === 1;
     const { character } = await repo.create({ accountId: account.id, classId: 1, realmId: 1, name: 'Kiếm thử ' + index,
-      mapId: native ? JADE_FOREST.id : arena.id, x: 355, y: 440,
-      stats: { base_hp: 100, base_mp: 100, base_attack: index === 0 ? 38 : 10, base_defense: 5, move_speed: 350 } });
+      mapId: native ? JADE_FOREST.id : arena.id, x: inventoryMode && count === 2 && index === 1 ? 1660 : 355, y: 440,
+      stats: { base_hp: 100, base_mp: 100, base_attack: index === 0 || (inventoryMode && count === 2 && index === 1) ? 38 : 10, base_defense: 5, move_speed: 350 } });
     const { accessToken: token } = await tokens.issue(account.id, session.id, expiresAt);
     entries.push({ origin, token, characterId: character.id, destination: forest ? JADE_FOREST.code : undefined,
-      native, accountId: account.id, quests: questMode && forest && (index < 2 || index % 4 === 0) });
+      native, accountId: account.id, quests: questMode && forest && (index < 2 || index % 4 === 0),
+      inventory: inventoryMode && forest && (index < 2 || index % 8 === 0) });
   }
   server = await startGameServer({ port: 0, combatMode: 'PVP', authenticated: {
     origin, service: http.authorization, selectCharacter: http.selectCharacter, verifyResume: http.verifyResume,
     retention: { graceMs: 6500, hardLimitMs: 10000, quietMs: 1500 },
-  }, metrics, grantExperience: repo.grantExperience, questRepository: questMode ? createQuestRepository(db) : undefined, persistence: {
+  }, metrics, grantExperience: repo.grantExperience, questRepository: questMode || inventoryMode ? createQuestRepository(db) : undefined,
+    inventoryRepository: inventoryMode ? createInventoryRepository(db) : undefined, persistence: {
     write: repo.savePosition, recover: repo.recoverPosition, canWrite: db.canStartBackground, intervalMs: 400,
   }, log() {} });
   const connect = index => new LoadClient(server.port, entries[index].destination ? 'PVE' : 'PVP', stats,
@@ -115,6 +121,7 @@ try {
   const known = new Set(clients.filter(client => client.map).map(client => client.id));
   const arenaClients = new Set(clients.filter(client => !client.map).map(client => client.id));
   let crossMapFrames = 0;
+  let peakDrops = 0;
   pulse = setInterval(() => {
     step++;
     for (const [index, client] of clients.entries()) {
@@ -125,10 +132,18 @@ try {
       if (client.snapshot.players.some(player => !privateGroup.has(player.id))) crossMapFrames++;
       if (own.lastProcessedSeq >= 0) becameActive.add(index);
       snapshotsWithOwnInput += Number(own.lastProcessedSeq >= 0);
-      const enemy = client.snapshot.enemies?.[0];
-      if (index === 0 && enemy?.hp && !client.rewardNotices) {
+      peakDrops = Math.max(peakDrops, client.inventory?.drops.length ?? 0);
+      const hunting = index === 0 || (inventoryMode && count === 2 && index === 1);
+      const enemy = client.snapshot.enemies?.[index === 1 ? 2 : 0];
+      const coin = client.inventory?.drops.find(drop => drop.code === 'LINH_THACH');
+      if (hunting && inventoryMode && count === 2 && coin && client.rewardNotices && client.inventory.balance === '0') {
+        const x = coin.x - own.x;
+        const y = coin.y - own.y;
+        const gap = Math.hypot(x, y);
+        client.input(gap > 65 ? { x: x / gap, y: y / gap } : { x: 0, y: 0 }, { x: coin.x / 2400, y: coin.y / 2400 });
+      } else if (hunting && enemy?.hp && !client.rewardNotices) {
         const gap = Math.hypot(enemy.x - own.x, enemy.y - own.y);
-        client.input(gap > 82 ? { x: 1, y: 0 } : { x: 0, y: 0 },
+        client.input(gap > 82 ? { x: (enemy.x - own.x) / gap, y: (enemy.y - own.y) / gap } : { x: 0, y: 0 },
           { x: enemy.x / 2400, y: enemy.y / 2400 }, gap < 150 && step % 12 === 0 ? 'SKILL_2' :
             gap < 77 && step % 5 === 0 ? 'ATTACK' : undefined);
       } else {
@@ -138,7 +153,31 @@ try {
       if (step % 24 === 0) client.ping();
     }
   }, 1000 / 30);
-  await delay(8000);
+  const firstPhase = delay(8000);
+  if (inventoryMode && count === 2) {
+    const coins = () => clients.map(client => client.inventory?.drops.find(drop => drop.code === 'LINH_THACH'));
+    await until(() => coins().every(Boolean), 'both players earned an exclusive drop');
+    const [a, b] = coins();
+    assert.notEqual(a.id, b.id);
+    assert(!clients[1].inventory.drops.some(drop => drop.id === a.id));
+    await until(() => clients.every((client, index) => {
+      const own = client.snapshot.players.find(player => player.id === client.id);
+      const coin = index ? b : a;
+      return Math.hypot(own.x - coin.x, own.y - coin.y) < 77;
+    }), 'both controllers in range of their drops');
+    const pickup = (client, dropId) => {
+      const requestId = randomUUID();
+      client.send({ version: 1, type: 'inventory_action', operation: 'pickup', requestId, dropId });
+      return until(() => client.inventoryReplies?.has(requestId), 'pickup response').then(() => client.inventoryReplies.get(requestId));
+    };
+    const outcomes = await Promise.all([pickup(clients[0], a.id), pickup(clients[0], a.id),
+      pickup(clients[1], a.id), pickup(clients[1], b.id)]);
+    assert.deepEqual(outcomes.slice(0, 2).sort(), ['inventory_rejected', 'inventory_state']);
+    assert.deepEqual(outcomes.slice(2), ['inventory_rejected', 'inventory_state']);
+    assert(clients.every(client => client.inventory.balance === '5'));
+    report.assertions.push('Two private ground drops, denied cross-owner claim, two simultaneous same-owner requests grant currency once');
+  }
+  await firstPhase;
   assert.equal(clients[0].rewardNotices, 1);
   const firstId = clients[0].id;
   const beforeReconnect = await repo.findByOwner(entries[0].characterId, entries[0].accountId);
@@ -148,6 +187,7 @@ try {
   assert.equal(clients[0].admission, 'resumed');
   assert.equal(clients[0].id, firstId);
   if (questMode) await until(() => questState(0, 'Q002')?.counts[0] === 1, 'reattached Q002 journal');
+  if (inventoryMode) await until(() => clients[0].inventory?.balance === (count === 2 ? '5' : '0'), 'reattached inventory');
   clients[0].rewardNotices = 1; // Keep the resumed client from initiating a second deliberate kill.
   await delay(7000);
   report.measuredSeconds = (performance.now() - stats.started) / 1000;
@@ -159,7 +199,7 @@ try {
   assert(clients.every(client => client.snapshot.players.length === (client.map ? report.forest : count - report.forest)));
   assert.deepEqual([beforeReconnect.level, beforeReconnect.experience, beforeReconnect.version], [2, questMode ? '25' : '5', 0]);
   const ledger = await db.query('SELECT experience_awarded FROM character_experience_rewards ORDER BY experience_awarded');
-  assert.deepEqual(ledger.rows.map(row => row.experience_awarded), questMode ? ['20', '45'] : ['45']);
+  assert.deepEqual(ledger.rows.map(row => row.experience_awarded), questMode ? ['20', '45'] : inventoryMode && count === 2 ? ['45', '45'] : ['45']);
   if (questMode) {
     assert.equal(questState(1, 'Q001')?.counts[0], 0);
     assert.equal(questState(1, 'Q002'), undefined);
@@ -168,7 +208,14 @@ try {
   const checkpoints = await db.query('SELECT count(*)::int AS count FROM characters WHERE map_id = $1 AND version > 0', [JADE_FOREST.id]);
   assert.equal(checkpoints.rows[0].count, entries.filter(entry => entry.native).length);
   report.assertions.push('AUTH/JOIN/ACK, isolated map snapshots, normal input on every socket, one durable defeat reward, same-entity resume, native map autosaves');
-  report.observations = { crossMapFrames, inputObservations: snapshotsWithOwnInput, checkpoints: checkpoints.rows[0].count,
+  if (inventoryMode) {
+    const { rows: [loot] } = await db.query(`SELECT count(*)::int AS drops,
+      count(*) FILTER (WHERE claimed_at IS NOT NULL)::int AS claims FROM character_loot_drops`);
+    assert(loot.drops >= (count === 2 ? 4 : 2));
+    assert.equal(loot.claims, count === 2 ? 2 : 0);
+    report.loot = loot;
+  }
+  report.observations = { crossMapFrames, peakDrops, inputObservations: snapshotsWithOwnInput, checkpoints: checkpoints.rows[0].count,
     ledger: ledger.rows.length, transport: stats.report(), resources: server.readResources() };
 } catch (error) {
   report.failure = error.message;

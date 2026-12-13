@@ -127,7 +127,7 @@ export function createQuestUi(root: HTMLElement, canvas: HTMLCanvasElement, send
   }
 
   function show(at?: TargetId) {
-    if (!enabled) return;
+    if (!enabled || (!panel.open && document.querySelector('dialog[open]'))) return;
     target = at;
     feedback.textContent = '';
     renderPanel();

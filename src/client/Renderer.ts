@@ -10,6 +10,7 @@ import { PLAYER_RADIUS, SIMULATION_HZ } from '../shared/config';
 import type { Vec2 } from '../shared/math';
 import { MAX_COMBAT_EVENTS, type CombatEvent, type DummySnapshot, type PlayerSnapshot, type ProjectileSnapshot } from '../shared/protocol';
 import { ENEMY_DEFINITIONS, JADE_FOREST, type Rectangle } from '../shared/worldMap';
+import { lootName, type GroundDrop } from '../shared/items';
 import { INTERACTABLES, QUESTS, TARGET_IDS, type QuestJournal } from '../shared/quests';
 import { followCamera, screenToWorld, type ViewTransform } from './camera';
 import type { RenderFrame } from './network/NetworkClient';
@@ -84,7 +85,7 @@ export class Renderer {
   }
 
   renderOnline({ players, projectiles, dummy, enemies, events }: RenderFrame, localId: string | undefined,
-    arena: ArenaBounds, now: number, forest = false, journal?: QuestJournal) {
+    arena: ArenaBounds, now: number, forest = false, journal?: QuestJournal, loot: readonly GroundDrop[] = []) {
     this.clear();
     const ctx = this.ctx;
     const own = players.find(player => player.id === localId);
@@ -107,6 +108,7 @@ export class Renderer {
       : [];
     if (dummy) this.drawOnlineDummy(dummy, now);
     if (forest && journal) this.drawInteractables(journal, visibleAt);
+    if (forest) this.drawGroundLoot(loot, visibleAt);
 
     for (const enemy of enemies ?? []) {
       if (!visibleAt(enemy)) continue;
@@ -160,6 +162,31 @@ export class Renderer {
       if (visibleAt(shot)) this.drawOnlineProjectile(shot);
     }
     this.drawCombatFeedback(now);
+    ctx.restore();
+  }
+
+  private drawGroundLoot(loot: readonly GroundDrop[], visible: (point: Vec2) => boolean) {
+    const clusters = new Map<string, GroundDrop[]>();
+    for (const drop of loot) {
+      if (!visible(drop)) continue;
+      const key = drop.x + '/' + drop.y;
+      const stack = clusters.get(key);
+      if (stack) stack.push(drop);
+      else clusters.set(key, [drop]);
+    }
+    const ctx = this.ctx;
+    ctx.save();
+    for (const drops of clusters.values()) {
+      const { x, y } = drops[0];
+      ctx.fillStyle = '#dab868';
+      ctx.beginPath();
+      ctx.moveTo(x, y - 12); ctx.lineTo(x + 8, y); ctx.lineTo(x, y + 7); ctx.lineTo(x - 8, y); ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#f5dda8';
+      ctx.textAlign = 'center';
+      ctx.font = '12px system-ui';
+      ctx.fillText(drops.length === 1 ? lootName(drops[0].code) : drops.length + ' chiến lợi phẩm', x, y - 16);
+    }
     ctx.restore();
   }
 

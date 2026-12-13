@@ -1,3 +1,6 @@
+import { insertDrops, readInventory } from './inventory.ts';
+import type { LootOutcome } from '../characters/loot.ts';
+import type { InventoryView } from '../../shared/items.ts';
 import { randomUUID } from 'node:crypto';
 import type { QuestOperation } from '../../shared/questProtocol.ts';
 import { isQuestId, nextObjective, QUEST_IDS, QUESTS, validCounts, type Objective, type QuestId, type QuestJournal } from '../../shared/quests.ts';
@@ -46,7 +49,7 @@ async function advance(client: SqlExecutor, characterId: string, rows: Map<Quest
   }
 }
 
-export interface QuestResult { journal: QuestJournal; progress?: Progress; amount?: bigint }
+export interface QuestResult { journal: QuestJournal; progress?: Progress; amount?: bigint; inventory?: InventoryView }
 export interface DefeatCredit { enemy: EnemyDefinitionId; map: string; accepted: readonly QuestId[] }
 
 export function createQuestRepository(db: Database) {
@@ -103,7 +106,7 @@ export function createQuestRepository(db: Database) {
         return { journal: journal(rows), progress: result.progress, amount: definition.experience };
       }, { signal, background: true, uncertainCommitCode: 'QUEST_COMMIT_UNKNOWN' });
     },
-    rewardDefeat(input: ExperienceReward, credit: DefeatCredit, signal: AbortSignal) {
+    rewardDefeat(input: ExperienceReward, credit: DefeatCredit, signal: AbortSignal, loot?: LootOutcome) {
       return db.transaction(async (client): Promise<QuestResult | undefined> => {
         const current = await lockExperienceCharacter(client, input);
         if (!current) return;
@@ -111,12 +114,14 @@ export function createQuestRepository(db: Database) {
         if (!result) return;
         const rows = await readRows(client, input.characterId);
         if (result.inserted) {
+          if (loot) await insertDrops(client, input.characterId, input.eventId, loot);
           // The monster ledger insert also fences objective credit in the same transaction.
           const eligible = new Map([...rows].filter(([id]) => credit.accepted.includes(id)));
           await advance(client, input.characterId, eligible, objective =>
             objective.kind === 'defeat' && objective.enemy === credit.enemy && objective.map === credit.map);
         }
-        return { journal: journal(rows), progress: result.progress, amount: input.amount };
+        return { journal: journal(rows), progress: result.progress, amount: input.amount,
+          ...(loot ? { inventory: await readInventory(client, input.characterId) } : {}) };
       }, { signal, background: true, uncertainCommitCode: 'REWARD_COMMIT_UNKNOWN' });
     },
   };

@@ -154,3 +154,14 @@ FR01–FR05 và BR01–BR06 có thông báo đăng ký chung, hồi quy refresh 
 | FR58–FR62 | Ba phần thưởng nhiệm vụ cấp EXP qua ledger và giữ số nguyên BIGINT. Đột phá và kinh mạch vẫn thuộc lát cắt sau. |
 
 Chuỗi nhiệm vụ là nội dung gameplay bổ sung cho phạm vi FR/BR hiện có. [Thiết kế và kiểm thử](QUEST_WORLD_INTERACTION.md)
+
+## Accelerated Package 03
+
+| Yêu cầu hiện có | Bằng chứng bổ sung |
+| --- | --- |
+| FR11–FR17, BR55–BR60 | Túi, ví và trang bị đồng bộ sau ACK. Kiểm resume, vào mới và khởi động lại backend. |
+| FR46–FR50, BR45–BR49 | Loot gắn đời Linh Thú và người kết liễu. Có test độc lập hai chủ, nhặt đồng thời, hết hạn, túi đầy và chống lặp. |
+| FR51–FR55 | Marker loot, lời nhắc nhặt, túi 30 ô, ví và bảng trang bị bằng DOM/Canvas. |
+| FR63–FR67 | Lát cắt stack, đổi ô, trang bị, tháo và dùng đan. Chỉ số hiệu dụng được dùng trong chiến đấu Bích Lâm. Nâng cấp trang bị nằm ngoài lát cắt. |
+
+[Thiết kế và kết quả](LOOT_INVENTORY_EQUIPMENT.md)

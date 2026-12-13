@@ -1,6 +1,7 @@
 import { DEFAULT_SERVER_PORT, INPUT_HZ } from '../shared/config';
 import { clamp, type Vec2 } from '../shared/math';
 import { screenToWorld } from './camera';
+import { createInventoryUi } from './ui/inventoryUi';
 import { createQuestUi } from './ui/questUi';
 import { createRpgHud } from './ui/rpgHud';
 import { Input } from './Input';
@@ -46,7 +47,7 @@ function mountArena(root: HTMLElement) {
 function mountOnline(arena: ReturnType<typeof mountArena>, network: NetworkClient, vitals?: HTMLElement, hud?: ReturnType<typeof createRpgHud>, root?: HTMLElement) {
   const { canvas, renderer } = arena;
   let enabled = true;
-  let questPanelOpen = false;
+  const panels = new Set<'quest' | 'inventory'>();
 
   function getWorldAim(pointer: Vec2) {
     const { world } = network;
@@ -67,23 +68,30 @@ function mountOnline(arena: ReturnType<typeof mountArena>, network: NetworkClien
   }, vitals ? () => network.neutralize(getWorldAim(input.mousePos) ?? { x: .5, y: .5 }) : undefined);
   if (vitals) input.setEnabled(true);
   const neutral = () => network.neutralize(getWorldAim(input.mousePos) ?? { x: .5, y: .5 });
-  const questUi = root && network.questEnabled ? createQuestUi(root, canvas, action => network.sendQuest(action), open => {
-    questPanelOpen = open;
-    input.setEnabled(enabled && !open);
+  function setPanel(panel: 'quest' | 'inventory', open: boolean) {
+    if (open) panels.add(panel);
+    else panels.delete(panel);
+    input.setEnabled(enabled && panels.size === 0);
     if (open) neutral();
-  }) : undefined;
+  }
+  const questUi = root && network.questEnabled ? createQuestUi(root, canvas, action => network.sendQuest(action),
+    open => setPanel('quest', open)) : undefined;
+  const inventoryUi = root && network.inventoryEnabled ? createInventoryUi(root, canvas,
+    (id, action) => network.sendInventory(id, action), open => setPanel('inventory', open)) : undefined;
   if (questUi) network.onQuest = questUi.receive;
+  if (inventoryUi) network.onInventory = inventoryUi.receive;
 
   const interval = window.setInterval(() => {
     const aim = getWorldAim(input.mousePos);
-    if (aim) network.sendInput(enabled && !questPanelOpen ? input.getMoveVector() : { x: 0, y: 0 }, aim);
+    if (aim) network.sendInput(enabled && panels.size === 0 ? input.getMoveVector() : { x: 0, y: 0 }, aim);
   }, 1000 / INPUT_HZ);
 
   function loop(now: number) {
     const received = network.getRenderFrame(now);
-    renderer.renderOnline(received, network.playerId, network.world, now, network.forest, questUi?.journal);
+    renderer.renderOnline(received, network.playerId, network.world, now, network.forest, questUi?.journal, inventoryUi?.loot);
     const own = received.players.find(player => player.id === network.playerId);
     questUi?.render(own);
+    inventoryUi?.render(own, network.progress);
     if (hud) hud.render(network.progress, own, network.notice, now);
     if (vitals) {
       const hp = own?.hp !== undefined && own.maxHp !== undefined ? `Sinh lực ${own.hp}/${own.maxHp}` : '';
@@ -97,13 +105,16 @@ function mountOnline(arena: ReturnType<typeof mountArena>, network: NetworkClien
     enable(next: boolean, neutralize = false) {
       enabled = next;
       questUi?.enable(next);
-      input.setEnabled(next && !questPanelOpen);
+      inventoryUi?.enable(next);
+      input.setEnabled(next && panels.size === 0);
       if (neutralize) neutral();
     },
     stop() {
       cancelAnimationFrame(frame);
       clearInterval(interval);
       network.onQuest = undefined;
+      network.onInventory = undefined;
+      inventoryUi?.stop();
       questUi?.stop();
       input.dispose();
     },

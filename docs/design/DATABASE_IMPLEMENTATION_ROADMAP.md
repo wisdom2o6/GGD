@@ -63,3 +63,9 @@ Tổng cộng 7 bảng Phase 3 và 48 bảng hoãn, bảo toàn 55 bảng nguồ
 Migration 008 bổ sung `character_quests` cho lát cắt nhiệm vụ. Khóa `(character_id, quest_id)` bảo đảm mỗi nhân vật nhận một lần. Mảng JSONB giữ số lượng theo thứ tự mục tiêu. Thời điểm nhận và hoàn thành thuộc PostgreSQL. UUID hoàn thành được giữ từ lúc nhận và dùng trong sổ `character_experience_rewards`. Quest và NPC là catalog TypeScript dùng chung cho lát cắt, phần từ điển DDL học thuật giữ nguyên.
 
 Giao dịch cấp EXP quái cập nhật mục tiêu qua chính khóa UUID đời quái của ledger. Giao dịch trả nhiệm vụ ghi level/EXP, ledger và dấu hoàn thành dưới khóa dòng nhân vật. Tập cột vị trí tiếp tục dùng CAS version riêng. `ggd_dev` vẫn ở 006. Áp dụng 007 rồi 008 theo CLI migration sau khi có danh tính migration hợp lệ. [Giao dịch và quyền cần thiết](QUEST_WORLD_INTERACTION.md)
+
+## Accelerated Package 03
+
+Migration 009 bổ sung lát cắt `item_definitions`, `inventory_items`, `character_wallets`, `character_loot_drops` và `character_inventory_operations`. Catalog runtime giữ mô tả, đan, cấp/hệ phái và modifier. Catalog PostgreSQL giữ code, giới hạn stack và ô trang bị để ràng buộc bản ghi sở hữu. Lát cắt dùng đúng một vị trí túi hoặc ô trang bị trên mỗi dòng. Ví có một cột BIGINT Linh Thạch trong pha một loại tiền. Schema học thuật đầy đủ và các bảng catalog mở rộng giữ trong roadmap.
+
+Loot ghi dưới khóa nhân vật cùng ledger EXP quái và tiến độ mục tiêu. Nhặt đối chiếu chủ, map, expiry, vị trí server, sức chứa và biên nhận. CAS vị trí giữ cột version hiện tại. Fixture nâng cấp từ 008 kiểm khóa ngoại, rollback, COMMIT chưa rõ và cập nhật đồng thời. `ggd_dev` ở 006 sẽ cần 007–009 sau khi có danh tính migration và đợt nâng cấp được duyệt. [Chi tiết giao dịch](LOOT_INVENTORY_EQUIPMENT.md)

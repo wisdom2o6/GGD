@@ -413,6 +413,30 @@ fieldset > .button { margin-top: var(--space-1); }
 .quest-entry p { margin: .22rem 0; }
 .quest-entry button { margin-top: .45rem; }
 .quest-feedback { color: var(--gold); min-height: 1.4em; }
+.inventory-shortcuts { position: fixed; top: 4rem; right: 1rem; display: flex; gap: .35rem; }
+.inventory-shortcuts .button { font-size: .8rem; padding-inline: .5rem; }
+.loot-prompt, .loot-toast { position: fixed; bottom: 4.35rem; left: 50%; transform: translateX(-50%); z-index: 1; }
+.loot-prompt { font: .85rem var(--font); }
+.loot-toast { bottom: 7rem; background: var(--panel); color: #f5dda8; padding: .45rem .7rem; border-radius: .35rem; }
+.inventory-panel { width: min(36rem, calc(100% - 2rem)); }
+.inventory-wallet { color: #f5dda8; }
+.inventory-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: .35rem; margin-block: .5rem; }
+.inventory-cell { position: relative; display: grid; place-items: center; min-width: 0; min-height: 2.35rem; aspect-ratio: 1.25;
+  border: 1px solid #35515c; border-radius: .35rem; color: #f5dda8; background: #182b3a; cursor: pointer; }
+.inventory-cell[aria-pressed="true"] { border-color: #80dbbe; background: #21443f; }
+.inventory-cell svg, .inventory-equipment svg { display: block; width: 1.55rem; height: 1.55rem; }
+.inventory-cell span { position: absolute; right: .24rem; bottom: .13rem; font: .75rem var(--font); }
+.inventory-equipment { display: grid; gap: .45rem; margin-block: .6rem; }
+.inventory-equipment button { display: flex; align-items: center; gap: .5rem; justify-content: flex-start; }
+.inventory-detail { margin-top: .6rem; padding: .55rem; background: #172533; border-radius: .35rem; }
+.inventory-detail p { margin: .18rem 0; }
+.inventory-actions { display: flex; flex-wrap: wrap; gap: .35rem; }
+.inventory-detail .button, .inventory-actions .button { margin: .35rem .35rem 0 0; }
+.inventory-stats { color: #94d8c3; font-size: .9rem; }
+@media (max-width: 42rem) {
+  .inventory-shortcuts { top: auto; bottom: .35rem; right: .25rem; }
+  .loot-prompt { bottom: 2.55rem; }
+}
 @media (max-width: 42rem) {
   .quest-sidebar { width: 8rem; bottom: auto; top: 7rem; right: .5rem; }
   .quest-prompt { bottom: auto; top: 4.7rem; }

@@ -1,6 +1,9 @@
 import { PROTOCOL_VERSION as version } from '../../shared/protocol.ts';
 import type { QuestClientMessage, QuestServerMessage } from '../../shared/questProtocol.ts';
 import type { QuestJournal, TargetId } from '../../shared/quests.ts';
+import { rollBeastLoot } from './loot.ts';
+import type { InventoryView } from '../../shared/items.ts';
+import type { Vec2 } from '../../shared/math.ts';
 import type { Progress } from '../../shared/rpg.ts';
 import { JADE_FOREST, type EnemyDefinitionId } from '../../shared/worldMap.ts';
 import { DatabaseError } from '../db/database.ts';
@@ -14,6 +17,7 @@ interface Hooks {
   send: (id: string, message: QuestServerMessage) => void;
   publishProgress: (id: string, progress: Progress, gained?: string) => void;
   log: (message: string) => void;
+  publishInventory?: (id: string, inventory: InventoryView) => void;
 }
 
 export function createQuestGameplay(repository: QuestRepository, queue: ReturnType<typeof createRewardQueue>, hooks: Hooks) {
@@ -68,15 +72,17 @@ export function createQuestGameplay(repository: QuestRepository, queue: ReturnTy
         return result.progress;
       }, failed: () => reject('UNAVAILABLE') })) reject('BUSY');
     },
-    defeat(id: string, eventId: string, amount: bigint, enemy: EnemyDefinitionId) {
+    defeat(id: string, eventId: string, amount: bigint, enemy: EnemyDefinitionId, position?: Vec2) {
       const owner = hooks.owner(id);
       if (!owner) return;
+      const loot = hooks.publishInventory && position && enemy === 'JADE_BEAST' ? rollBeastLoot(eventId, position) : undefined;
       const accepted = journals.get(id)?.filter(entry => entry.state === 'ACTIVE').map(entry => entry.id) ?? [];
       if (!queue.enqueueOperation(owner, { key: eventId, async run(expected, signal) {
         const result = await repository.rewardDefeat({ ...owner, expected, eventId, amount },
-          { accepted, enemy, map: JADE_FOREST.code }, signal);
+          { accepted, enemy, map: JADE_FOREST.code }, signal, loot);
         if (!result?.progress) { hooks.log('Monster reward canceled after projection conflict'); return; }
         publish(id, result.journal);
+        if (result.inventory) hooks.publishInventory?.(id, result.inventory);
         hooks.publishProgress(id, result.progress, creditedAmount(expected, result.progress, amount));
         return result.progress;
       } })) hooks.log('Monster reward queue at capacity');

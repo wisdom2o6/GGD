@@ -212,3 +212,10 @@ Backend phát JSON Lines process-local khi lỗi admission, thu hồi controller
 - `quest_action` gồm `version`, `type`, `requestId` số nguyên không âm, `operation` và `target`. `interact` chấp nhận ID tương tác hợp lệ. `accept` và `turn_in` có thêm `quest`. Gói chỉ mang ý định và các ID catalog. Server lấy nhân vật, bản đồ, vị trí và controller từ phiên đang hoạt động.
 - Phản hồi trực tiếp kèm `requestId` để giao diện ghép đúng yêu cầu. `quest_state.target` mở đối thoại khi tương tác hợp lệ và vẫn trong phạm vi. `quest_rejected.reason` là `DENIED`, `BUSY` hoặc `UNAVAILABLE`. Cập nhật tiến độ quái và đồng bộ sau ACK dùng `quest_state` ngoài snapshot. EXP đã xác nhận dùng `character_progress` sẵn có.
 - Server kiểm phạm vi, đường nhìn, cao độ, HP và lease/controller tại cổng tương tác. Lượt đọc lại sau resume hoặc vào mới lấy trạng thái đã commit. Client cũ vẫn nhận EXP quái theo luật cũ.
+
+## Accelerated Package 03
+
+- Subprotocol `ggd-auth-character-v1-compact-inventory-1` mang control frame túi đồ và hỗ trợ quest control đã có. Legacy và compact cũ giữ định dạng trước. Snapshot `s1` và các cổng AUTH, JOIN, ACK, renewal, leave giữ schema hiện hành.
+- `inventory_action` gồm `version: 1`, `type`, UUID `requestId` và `operation`. `pickup` mang `dropId`. `equip`, `unequip` và `use` mang `itemId`. `move` thêm `to` trong [0,29]. `starter` không kèm trường hành động khác. Server lấy quyền, chủ, vị trí và map từ controller đang hoạt động.
+- `inventory_state` gửi view sau ACK và sau khi mutation/loot đã commit. View gồm tối đa 30 ô túi, 3 món trang bị, số dư chuỗi BIGINT, trạng thái hành trang và tối đa 48 vật rơi còn hiệu lực của riêng chủ. Mỗi vật rơi gồm ID, code, số lượng, X/Y và thời điểm hết hạn. Frame nhặt thành công có thể kèm `acquired`. Phản hồi trực tiếp có `requestId`. `inventory_rejected` dùng `DENIED`, `FULL`, `COOLDOWN`, `FULL_RESOURCE`, `BUSY` hoặc `UNAVAILABLE`.
+- Gửi lại cùng UUID và payload sẽ đọc biên nhận đã commit nếu có. UUID đã dùng với payload khác bị từ chối. Hiệu lực đan chỉ được áp dụng trên thực thể runtime đủ điều kiện. Các chỉ số hiệu dụng tiếp tục được gửi qua `character_progress`.

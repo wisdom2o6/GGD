@@ -193,3 +193,10 @@ Xem kết quả quyền runtime, browser, dependency audit và compact PvP tại
 - Chrome headless đi qua toàn bộ chuỗi, kiểm input trong đối thoại, reconnect tại Q002 1/3, yêu cầu trả lặp, khởi động lại backend và vào lại. PostgreSQL fixture có ba phần thưởng nhiệm vụ, ba phần thưởng Linh Thú, cấp 5 và 75 EXP dư.
 - Typecheck, build, 191/191 test thường và 63/63 test DB/WebSocket đạt. Các lượt loopback 2, 8 và 64 client chạy 15,08–15,11 giây sau admission, đạt kiểm hồi quy resume và hai nhật ký độc lập, với 0 đóng ngoài dự kiến.
 - Lượt fixture SQL đầu tiên bị `DB_BUSY` vì dồn ba giao dịch nền vào một pool có hai suất. Ca tranh chấp sau đó dùng hai pool fixture để đồng thời kiểm khóa dòng mà vẫn giữ cấu hình runtime. [Cách chạy và bằng chứng](design/QUEST_WORLD_INTERACTION.md)
+
+## Accelerated Package 03 · Chiến lợi phẩm và trang bị
+
+- Đã nối đòn kết liễu Linh Thú với loot riêng, nhặt vật phẩm và Linh Thạch, nhận hành trang một lần, đổi ô, trang bị và dùng đan. Chỉ số công, thủ và linh lực hiệu dụng áp dụng trên server ở Bích Lâm.
+- Migration 009 thêm kho đồ, ví, sổ loot và biên nhận thao tác. Loot đi cùng giao dịch cấp EXP quái. Scope nhân vật và khóa dòng dùng chung với tiến trình, còn vị trí vẫn ghi CAS riêng.
+- Chrome headless kiểm loot trên mặt đất, túi 30 ô, linh lực đã tiêu rồi hồi bằng đan, công 12 → 17, tháo/lắp, resume, vào mới và backend restart. PostgreSQL đối chiếu ví, vật phẩm, kiếm đang đeo và một biên nhận dùng đan. [Chi tiết](design/LOOT_INVENTORY_EQUIPMENT.md)
+- Typecheck/build, 194/194 test thường, 68/68 DB/WebSocket đạt. Các lượt 2/8/64 client chạy 15,079–15,101 giây, qua kiểm chủ loot, nhặt đồng thời và resume, với 0 lỗi frame và 0 ngắt ngoài dự kiến.
