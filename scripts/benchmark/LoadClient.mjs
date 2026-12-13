@@ -139,7 +139,7 @@ export class LoadClient {
             if (control.type === 'auth_result') {
               measurements.authHandshake.add(performance.now() - authStarted);
               joinStarted = performance.now();
-              this.send({ version: PROTOCOL_VERSION, type: 'join', characterId: auth.characterId });
+              this.send({ version: PROTOCOL_VERSION, type: 'join', characterId: auth.characterId, destination: auth.destination });
             } else if (control.type === 'initial_sync' && this.snapshot?.tick === control.tick) {
               measurements.authInitial.add(performance.now() - joinStarted);
               this.send({ version: PROTOCOL_VERSION, type: 'sync_ack', syncId: control.syncId, tick: control.tick });
@@ -147,6 +147,9 @@ export class LoadClient {
               clearTimeout(timeout);
               if (measurements.active) measurements.connects++;
               resolve(this);
+            } else if (control.type === 'character_progress') {
+              this.progress = control.progress;
+              if (control.gained) this.rewardNotices = (this.rewardNotices ?? 0) + 1;
             } else if (control.type === 'auth_renew_result') this.renewResult?.('OK');
             return;
           }
@@ -162,6 +165,7 @@ export class LoadClient {
               return;
             }
             this.id = message.playerId;
+            this.map = message.map;
             this.admission = message.admission;
             if (auth) measurements.authJoin.add(performance.now() - joinStarted);
             else {

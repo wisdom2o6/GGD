@@ -9,6 +9,8 @@ import { Projectile } from '../shared/Projectile';
 import { PLAYER_RADIUS, SIMULATION_HZ } from '../shared/config';
 import type { Vec2 } from '../shared/math';
 import { MAX_COMBAT_EVENTS, type CombatEvent, type DummySnapshot, type PlayerSnapshot, type ProjectileSnapshot } from '../shared/protocol';
+import { ENEMY_DEFINITIONS, JADE_FOREST, type Rectangle } from '../shared/worldMap';
+import { followCamera, screenToWorld, type ViewTransform } from './camera';
 import type { RenderFrame } from './network/NetworkClient';
 
 interface OnlinePlayerEffects {
@@ -21,6 +23,7 @@ export class Renderer {
   private ctx: CanvasRenderingContext2D;
   private canvas: HTMLCanvasElement;
   private onlineEffects = new Map<string, OnlinePlayerEffects>();
+  private forestView?: ViewTransform;
   private onlineEvents: { event: CombatEvent; shownAt: number }[] = [];
 
   constructor(canvas: HTMLCanvasElement) {
@@ -69,19 +72,33 @@ export class Renderer {
     };
   }
 
+  onlineViewport(arena: ArenaBounds, forest: boolean) {
+    return forest ? this.forestView ?? followCamera(this.canvas, arena, JADE_FOREST.spawn) : this.getArenaViewport(arena);
+  }
+
   resetOnline() {
+    this.forestView = undefined;
     this.onlineEffects.clear();
     this.onlineEvents = [];
   }
 
-  renderOnline({ players, projectiles, dummy, events }: RenderFrame, localId: string | undefined, arena: ArenaBounds, now: number) {
+  renderOnline({ players, projectiles, dummy, enemies, events }: RenderFrame, localId: string | undefined,
+    arena: ArenaBounds, now: number, forest = false) {
     this.clear();
     const ctx = this.ctx;
-    const viewport = this.getArenaViewport(arena);
+    const own = players.find(player => player.id === localId);
+    this.forestView = forest ? followCamera(this.canvas, arena, own ?? JADE_FOREST.spawn) : undefined;
+    const viewport = this.onlineViewport(arena, forest);
+    const origin = screenToWorld({ x: 0, y: 0 }, viewport);
+    const width = this.canvas.width / viewport.scale;
+    const height = this.canvas.height / viewport.scale;
+    const visibleAt = (point: Vec2) => !forest || (point.x >= origin.x - 180 && point.x <= origin.x + width + 180 &&
+      point.y >= origin.y - 180 && point.y <= origin.y + height + 180);
     ctx.save();
     ctx.translate(viewport.x, viewport.y);
     ctx.scale(viewport.scale, viewport.scale);
-    this.drawArena(arena);
+    if (forest) this.drawForest({ ...origin, width, height });
+    else this.drawArena(arena);
 
     this.onlineEvents = localId
       ? this.onlineEvents.filter(({ event, shownAt }) => now - shownAt < this.feedbackDuration(event))
@@ -89,11 +106,19 @@ export class Renderer {
       : [];
     if (dummy) this.drawOnlineDummy(dummy, now);
 
+    for (const enemy of enemies ?? []) {
+      if (!visibleAt(enemy)) continue;
+      this.drawForestEnemy(enemy);
+    }
     const visible = new Set(players.map((player) => player.id));
     for (const id of this.onlineEffects.keys()) {
       if (!visible.has(id)) this.onlineEffects.delete(id);
     }
     for (const player of players) {
+      if (!visibleAt(player)) {
+        this.onlineEffects.delete(player.id);
+        continue;
+      }
       const z = player.z ?? 0;
       const color = player.id === localId ? '#58a6ff' : '#3fb950';
       this.drawOnlineEffects(player, z, now, player.id === localId);
@@ -129,8 +154,105 @@ export class Renderer {
         ctx.restore();
       }
     }
-    for (const shot of projectiles) this.drawOnlineProjectile(shot);
+    for (const shot of projectiles) {
+      if (visibleAt(shot)) this.drawOnlineProjectile(shot);
+    }
     this.drawCombatFeedback(now);
+    ctx.restore();
+  }
+
+  private drawForest(view: Rectangle) {
+    const ctx = this.ctx;
+    const map = JADE_FOREST;
+    const intersects = (box: Rectangle) => box.x < view.x + view.width && box.x + box.width > view.x &&
+      box.y < view.y + view.height && box.y + box.height > view.y;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, map.width, map.height);
+    ctx.clip();
+    ctx.fillStyle = '#102828';
+    ctx.fillRect(view.x, view.y, view.width, view.height);
+    for (const patch of map.terrain) {
+      if (!intersects(patch)) continue;
+      ctx.fillStyle = patch.kind === 'path' ? '#304039' : '#19372e';
+      ctx.fillRect(patch.x, patch.y, patch.width, patch.height);
+    }
+    const left = Math.max(0, Math.floor(view.x / 42) * 42);
+    const top = Math.max(0, Math.floor(view.y / 42) * 42);
+    for (let y = top; y < Math.min(map.height, view.y + view.height); y += 42) {
+      for (let x = left; x < Math.min(map.width, view.x + view.width); x += 42) {
+        const seed = (x * 53 + y * 19) % 89;
+        ctx.fillStyle = seed % 4 ? '#406457' : '#78917e';
+        ctx.fillRect(x + seed % 27, y + seed % 31, 2 + seed % 6, 1);
+      }
+    }
+    for (const box of map.obstacles) {
+      if (!intersects(box)) continue;
+      ctx.fillStyle = box.kind === 'water' ? '#153a4d' : box.kind === 'grove' ? '#173f34' : '#303d47';
+      ctx.strokeStyle = box.kind === 'water' ? '#437e89' : '#486c61';
+      ctx.lineWidth = 2;
+      ctx.fillRect(box.x, box.y, box.width, box.height);
+      ctx.strokeRect(box.x, box.y, box.width, box.height);
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(box.x, box.y, box.width, box.height);
+      ctx.clip();
+      for (let y = box.y + 20; y < box.y + box.height; y += 41) {
+        for (let x = box.x + 20; x < box.x + box.width; x += 45) {
+          const offset = (x * 13 + y * 7) % 15;
+          if (box.kind === 'water') {
+            ctx.fillStyle = '#356373';
+            ctx.fillRect(x + offset, y, 19, 1);
+          } else if (box.kind === 'rock') {
+            ctx.fillStyle = '#5c6e76';
+            ctx.beginPath();
+            ctx.moveTo(x - 14, y + 9); ctx.lineTo(x - 9, y - 9);
+            ctx.lineTo(x + 2, y - 13); ctx.lineTo(x + 15, y + 3); ctx.lineTo(x + 8, y + 9);
+            ctx.fill();
+          } else {
+            ctx.fillStyle = offset > 7 ? '#36745b' : '#295b4c';
+            ctx.beginPath();
+            ctx.ellipse(x + offset, y, 15, 22, 0.2, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+      }
+      ctx.restore();
+    }
+    ctx.strokeStyle = '#62ad96';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(map.spawn.x, map.spawn.y, 53, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = '#8dc9b7';
+    ctx.textAlign = 'center';
+    ctx.font = '13px system-ui';
+    ctx.fillText('Trạm dẫn đường', map.spawn.x, map.spawn.y + 74);
+    ctx.strokeRect(1, 1, map.width - 2, map.height - 2);
+    ctx.restore();
+  }
+
+  private drawForestEnemy(enemy: NonNullable<RenderFrame['enemies']>[number]) {
+    const ctx = this.ctx;
+    const { x, y, hp } = enemy;
+    const definition = ENEMY_DEFINITIONS[enemy.definition];
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.globalAlpha = hp > 0 ? 1 : .37;
+    ctx.fillStyle = '#0a1c1b';
+    ctx.beginPath(); ctx.ellipse(0, 10, 25, 12, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = enemy.state === 'ATTACK' ? '#d29a63' : '#6eaa76';
+    ctx.beginPath();
+    ctx.moveTo(-21, 11); ctx.lineTo(-15, -15); ctx.lineTo(-5, -9);
+    ctx.lineTo(11, -20); ctx.lineTo(19, -6); ctx.lineTo(23, 11);
+    ctx.lineTo(8, 18); ctx.lineTo(-11, 17); ctx.fill();
+    ctx.fillStyle = '#e1f8bb';
+    ctx.fillRect(-8, -2, 4, 3); ctx.fillRect(8, -2, 4, 3);
+    if (hp > 0) this.drawHealthBar(0, -29, 46, hp / enemy.maxHp, '#dfb175');
+    ctx.font = '12px system-ui';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#e6edcf';
+    ctx.fillText(hp ? definition.name : 'Đang hồi sinh', 0, -36);
     ctx.restore();
   }
 

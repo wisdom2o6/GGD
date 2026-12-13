@@ -1,8 +1,8 @@
-﻿import type { RegistrationFields } from '../../shared/authFields.ts';
+import type { RegistrationFields } from '../../shared/authFields.ts';
 import { AuthRequestError, LoginRequired, type AccountSession, type AuthClient } from '../network/AuthClient.ts';
 import { authFeedback, validateLogin, validateRegistration } from './authFeedback.ts';
 import { CharacterFlow, type CharacterScreen, type CharacterView } from './CharacterFlow.ts';
-import { WorldFlow, type StartWorld, type WorldScreen, type WorldView } from './WorldFlow.ts';
+import { WorldFlow, type StartWorld, type WorldEntry, type WorldScreen, type WorldView } from './WorldFlow.ts';
 
 const transitions = {
   BOOTSTRAP: ['WELCOME', 'AUTHENTICATED_LOBBY'],
@@ -164,14 +164,14 @@ export class Application {
       });
   }
 
-  enterWorld() {
+  enterWorld(destination?: WorldEntry['destination']) {
     const selection = this.characters?.selection;
     const name = this.characters?.model.detail?.name;
     const accountGeneration = this.auth?.identityGeneration;
     if (this.screen !== 'AUTHENTICATED_LOBBY' || this.operation || this.disposed || !this.account ||
         !selection || selection.accountId !== this.account.accountId || name === undefined || accountGeneration === undefined) return;
     if (Date.parse(this.account.expiresAt) <= Date.now()) return this.expireSession();
-    return this.world?.enter({ ...selection, name, accountGeneration });
+    return this.world?.enter({ ...selection, name, accountGeneration, ...(destination ? { destination } : {}) });
   }
 
   leaveWorld() {

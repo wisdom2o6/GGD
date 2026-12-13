@@ -27,6 +27,7 @@ function optionalEnumAt<T>(values: readonly T[], value: unknown) {
 
 export function packSnapshot(snapshot: SnapshotMessage) {
   const { dummy } = snapshot;
+  const vitals = snapshot.players.flatMap((p, index) => p.rpg ? [[index, p.rpg.level, p.rpg.mp, p.rpg.maxMp]] : []);
   const melee = (events: SnapshotMessage['combatEvents']) => events?.map((event) =>
     [event.id, event.tick, event.attackerId, event.targetId, event.x, event.y, event.damage]);
   return {
@@ -37,6 +38,8 @@ export function packSnapshot(snapshot: SnapshotMessage) {
       player.attack ? [code(ATTACK, player.attack.phase), player.attack.air, player.attack.stage] : null,
       code(PARRY, player.parry), player.casting,
     ]),
+    ...(vitals.length ? { b: vitals } : {}),
+    ...(snapshot.enemies ? { e: snapshot.enemies } : {}),
     d: dummy && [
       dummy.id, dummy.x, dummy.y, dummy.z, dummy.hp, dummy.maxHp, code(DUMMY_STATES, dummy.state), dummy.facingAngle,
       dummy.attack ? [code(ATTACK, dummy.attack.phase), dummy.attack.targetId] : null, dummy.groundSlam,
@@ -94,9 +97,20 @@ function unpackList<T>(value: unknown, limit: number, length: number, unpack: (r
 function unpackSnapshot(data: Record<string, unknown>): SnapshotMessage | undefined {
   if (data.v !== PROTOCOL_VERSION || !Array.isArray(data.p) ||
     (data.d !== undefined && !tuple(data.d, 10))) return;
+  const players = unpackList(data.p, MAX_PLAYERS, 14, unpackPlayer);
+  if (!players) return;
+  const vitals = unpackList(data.b, MAX_PLAYERS, 4, ([index, level, mp, maxMp]) => ({ index, level, mp, maxMp }));
+  if (vitals === false) return;
+  const seen = new Set<number>();
+  for (const { index } of vitals ?? []) {
+    if (typeof index !== 'number' || !Number.isInteger(index) || index < 0 || index >= players.length || seen.has(index)) return;
+    seen.add(index);
+  }
+  const byIndex = new Map((vitals ?? []).map(({ index, ...rpg }) => [index, rpg]));
   return validateSnapshot({
     tick: data.k, serverTime: data.s, combatMode: optionalEnumAt(MODES, data.m),
-    players: unpackList(data.p, MAX_PLAYERS, 14, unpackPlayer),
+    players: players.map((player, index) => ({ ...player, rpg: byIndex.get(index) })),
+    enemies: data.e,
     dummy: data.d === undefined ? undefined : unpackDummy(data.d),
     projectiles: unpackList(data.q, MAX_ACTIVE_PROJECTILES, 7, ([id, ownerId, x, y, z, angle, life]) =>
       ({ id, ownerId, x, y, z, angle, life })),

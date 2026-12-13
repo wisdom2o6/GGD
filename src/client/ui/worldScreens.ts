@@ -20,7 +20,8 @@ export function mountWorldScreen(root: HTMLElement, model: ScreenModel, applicat
     const hud = node('header', 'world-hud');
     const character = node('div', 'world-identity');
     admission = node('p', 'field-hint world-admission');
-    character.append(node('strong', undefined, model.world?.name), status, admission);
+    if (!model.world?.destination) character.append(node('strong', undefined, model.world?.name));
+    character.append(status, admission);
     const menuButton = button('Trình đơn', () => {
       menuOpener = menuButton;
       application.world?.setMenu(true);

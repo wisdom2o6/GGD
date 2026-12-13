@@ -9,6 +9,7 @@ import {
   type ActionRequest,
   type CombatEvent,
   type DummySnapshot,
+  type EnemySnapshot,
   type PlayerSnapshot,
   type ProjectileSnapshot,
   type SnapshotMessage,
@@ -19,6 +20,8 @@ import {
 } from '../../shared/authProtocol.ts';
 import { AuthTemporarilyUnavailable, type AuthClient } from './AuthClient.ts';
 import type { CharacterClient } from './CharacterClient.ts';
+import type { CharacterProgress } from '../../shared/rpg.ts';
+import { JADE_FOREST } from '../../shared/worldMap.ts';
 import { CombatFeedback } from './CombatFeedback.ts';
 import type { ConnectionEvent } from './connectionEvents.ts';
 
@@ -26,6 +29,7 @@ export interface RenderFrame {
   players: PlayerSnapshot[];
   projectiles: ProjectileSnapshot[];
   dummy?: DummySnapshot;
+  enemies?: EnemySnapshot[];
   events: CombatEvent[];
 }
 
@@ -45,6 +49,10 @@ const URGENT_INTERVAL_MS = 2000 / INPUT_HZ;
 
 export class NetworkClient {
   playerId?: string;
+  forest = false;
+  progress?: CharacterProgress;
+  notice?: { text: string; expiresAt: number };
+  private readonly destination?: CharacterJoin['destination'];
   admission?: 'fresh' | 'resumed';
   world: ArenaBounds = WORLD_SIZE;
   private socket?: WebSocket;
@@ -78,7 +86,8 @@ export class NetworkClient {
   private observe?: (event: ConnectionEvent) => void;
 
   constructor(url: string, report: (status: string) => void, auth?: AuthClient, characters?: CharacterClient,
-    observe?: (event: ConnectionEvent) => void) {
+    observe?: (event: ConnectionEvent) => void, destination?: CharacterJoin['destination']) {
+    this.destination = destination;
     this.url = url;
     this.report = report;
     this.auth = auth;
@@ -225,7 +234,7 @@ export class NetworkClient {
           accepted = true;
           this.scheduleRenewal(socket, control.expiresInMs);
           this.observe?.({ phase: 'joining' });
-          if (this.socket === socket) this.send({ version: PROTOCOL_VERSION, type: 'join', characterId });
+          if (this.socket === socket) this.send({ version: PROTOCOL_VERSION, type: 'join', characterId, destination: this.destination });
         } else if (control.type === 'initial_sync' && accepted && this.playerId && !this.synchronized &&
                    this.snapshots.at(-1)?.message.tick === control.tick && this.snapshots.at(-1)?.players.has(this.playerId)) {
           this.synchronized = this.send({ version: PROTOCOL_VERSION, type: 'sync_ack', tick: control.tick, syncId: control.syncId });
@@ -235,6 +244,11 @@ export class NetworkClient {
             this.retryAttempt = 0;
             this.observe?.({ phase: 'ready', admission: this.admission });
           } else socket.close(4002, 'Synchronization unavailable');
+        } else if (control.type === 'character_progress' && this.synchronized && this.forest) {
+          this.progress = control.progress;
+          if (control.gained) this.notice = { text: '+' + control.gained + ' EXP', expiresAt: performance.now() + 3000 };
+        } else if (control.type === 'skill_rejected' && this.synchronized && this.forest) {
+          this.notice = { text: 'Không đủ linh lực', expiresAt: performance.now() + 1500 };
         } else if (control.type === 'auth_renew_result' && this.synchronized) {
           this.scheduleRenewal(socket, control.expiresInMs);
           this.observe?.({ phase: 'renewed' });
@@ -267,6 +281,12 @@ export class NetworkClient {
         this.playerId = message.playerId;
         this.admission = message.admission;
         this.world = message.world;
+        this.forest = message.map === JADE_FOREST.code;
+        if (this.destination && !this.forest) {
+          incompatible = true;
+          socket.close(4000, 'World destination mismatch');
+          return;
+        }
         this.movementAbilities = message.movementAbilities === true;
         this.meleeCombat = message.meleeCombat === true;
         this.meleeParry = message.meleeParry === true;
@@ -347,6 +367,7 @@ export class NetworkClient {
   }
 
   stop() {
+    if (this.synchronized && this.destination) this.send({ version: PROTOCOL_VERSION, type: 'leave_world' });
     this.stopped = true;
     this.unsubscribeSelection?.();
     this.disconnect();
@@ -369,6 +390,10 @@ export class NetworkClient {
     this.pendingRenewal = undefined;
     this.playerId = undefined;
     this.admission = undefined;
+    this.forest = false;
+    this.world = WORLD_SIZE;
+    this.progress = undefined;
+    this.notice = undefined;
     this.snapshots = [];
     this.sequence = 0;
     this.actionId = 0;
@@ -480,6 +505,11 @@ export class NetworkClient {
         life: shot.life + (following.life - shot.life) * alpha,
       };
     });
-    return { players, projectiles, dummy, events: this.feedback.takeThrough(previous.message.tick) };
+    const enemies = previous.message.enemies?.map(enemy => {
+      const following = next.message.enemies?.find(candidate => candidate.id === enemy.id && candidate.generation === enemy.generation);
+      return following && enemy.hp > 0 ? { ...enemy, x: enemy.x + (following.x - enemy.x) * alpha,
+        y: enemy.y + (following.y - enemy.y) * alpha } : enemy;
+    });
+    return { players, projectiles, dummy, enemies, events: this.feedback.takeThrough(previous.message.tick) };
   }
 }

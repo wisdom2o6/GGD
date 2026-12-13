@@ -93,3 +93,12 @@ Kết quả hardening local và phạm vi cổng dành cho 3.7C nằm trong [bá
 ## Phase 3.7C
 
 **CONDITIONALLY ACCEPTED** trong phạm vi fixture local. Việc chuyển role persistent, xác minh staging và lưu audit tập trung có đường hoàn tất riêng. Phase 3.7D chờ đánh giá các cổng còn mở. [Báo cáo kiểm thử](security/INTEGRATED_SECURITY_TESTING.md)
+
+
+## Phase 4.1 + Phase 5.1A · RPG và Bích Lâm
+
+Bích Lâm là bản đồ PvE 2.400 × 2.400 với lối vào từ danh sách nhân vật. Lát cắt gồm chỉ số Kiếm Tu, tài nguyên Tam Kiếm Trận, quái có lãnh địa, EXP có sổ cấp thưởng, va chạm server và camera Canvas. [Thiết kế và bằng chứng](design/RPG_WORLD_FOUNDATION.md)
+
+Phase 3 tiếp tục **CONDITIONALLY ACCEPTED**. Hạng mục 3.7D còn mở gồm chuyển role PostgreSQL persistent, GGD-SEC-02, điều tra burst-test gốc, dọn thư mục fixture còn sót, xác minh triển khai production, và các ca accessibility/browser còn lại.
+
+Gói tiếp theo đề xuất gồm hành trình Bích Lâm có nhiệm vụ ngắn, phần thưởng nhiệm vụ dùng cùng cơ chế định danh và điểm hồi sinh theo trạm. Duyệt luật nhận nhiệm vụ, chính sách ghi bản đồ/vị trí bền vững và nhịp phần thưởng qua playtest trước khi mở vật phẩm hoặc tu luyện.

@@ -1,4 +1,6 @@
 import { MAX_PLAYERS, PLAYER_RADIUS, WORLD_SIZE } from '../../shared/config.ts';
+import type { CharacterProgress } from '../../shared/rpg.ts';
+import { JADE_FOREST, validWorldPosition } from '../../shared/worldMap.ts';
 import type { Vec2 } from '../../shared/math.ts';
 import { DatabaseError } from '../db/database.ts';
 import type { ServerMetrics } from '../metrics/ServerMetrics.ts';
@@ -10,7 +12,13 @@ export function isArenaPosition(x: number, y: number) {
     y >= PLAYER_RADIUS && y <= WORLD_SIZE.height - PLAYER_RADIUS;
 }
 
+export function validSavedPosition(mapId: string, x: number, y: number) {
+  return mapId === JADE_FOREST.id ? validWorldPosition(JADE_FOREST, { x, y }) : isArenaPosition(x, y);
+}
+
 export interface CharacterLoad {
+  readonly progress?: CharacterProgress;
+  readonly worldVisit?: boolean;
   readonly id: string;
   readonly accountId: string;
   readonly mapId: string;
@@ -210,7 +218,7 @@ export function createPositionPersistence(options: PersistenceOptions,
       finish(owner, owner.failure);
     } else if (!owner.failure && matchesCommitted(owner)) {
       finish(owner, owner.committedDuringFinalization ? 'committed' : 'unchanged');
-    } else if (!isArenaPosition(owner.x, owner.y)) {
+    } else if (!validSavedPosition(owner.mapId, owner.x, owner.y)) {
       finish(owner, 'invalid');
     } else if (at >= (owner.retryAt ?? -Infinity)) {
       if (owner.queuedAt === undefined) {
@@ -408,7 +416,7 @@ export function createPositionPersistence(options: PersistenceOptions,
           owner.queuedAt = undefined;
           continue;
         }
-        if (!isArenaPosition(owner.x, owner.y)) {
+        if (!validSavedPosition(owner.mapId, owner.x, owner.y)) {
           owner.queuedAt = undefined;
           owner.failure = 'invalid';
           if (metrics) metrics.counts.saveFailed++;

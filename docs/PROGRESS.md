@@ -177,3 +177,11 @@ Xem kết quả quyền runtime, browser, dependency audit và compact PvP tại
 ## Phase 3.7C
 
 **CONDITIONALLY ACCEPTED** ngày 12/12/2026. Ma trận 18/18, soak 64 client 1.800,018 giây đạt 29/29, Chrome/Edge qua luồng HTTPS/WSS và hai mã lỗi admission thật. Role `ggd_dev`, policy staging và lưu audit tập trung còn mở. [Báo cáo tích hợp](security/INTEGRATED_SECURITY_TESTING.md)
+
+## Phase 4.1 + Phase 5.1A · Bích Lâm
+
+- Đã nối admission Kiếm Tu với bản đồ, chiến đấu PvE, tài nguyên MP, EXP ghi PostgreSQL, camera và HUD. Có lối Đấu trường và lối Bích Lâm từ danh sách. Khách tham quan giữ checkpoint Đấu trường.
+- Typecheck và build đạt. Hồi quy tổng đạt 187/187, PostgreSQL đạt 57/57.
+- PostgreSQL fixture kiểm nâng cấp 006 → 007 với nhân vật có sẵn, rollback reward, idempotency khi thử lại commit và ghi đồng thời với autosave. `ggd_dev` hiện có 001–006, chờ danh tính migration hợp lệ trước khi ghi 007. Phase 3 tiếp tục **CONDITIONALLY ACCEPTED**.
+- Chạy Chrome headless thật với PostgreSQL fixture. Hai lần đầu dừng do selector fixture dùng tên màn hình/nút sai. Kết quả và ảnh các lượt được lưu dưới `benchmarks/results/rpg-world/browser/`. Lượt đạt ghi nhận cấp 2, 5/60 EXP, resume cùng ID và vào mới từ danh sách.
+- Hai hồi quy loopback 8 và 64 client đạt kiểm tra tách bản đồ, hoạt động input, cùng entity khi resume và phần thưởng DB duy nhất. Báo cáo dưới `benchmarks/results/rpg-world/multiplayer/`. [Cách chạy và giới hạn](design/RPG_WORLD_FOUNDATION.md)

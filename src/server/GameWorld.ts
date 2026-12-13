@@ -4,6 +4,10 @@ import {
   ACTION_BUFFER_SECONDS, INPUT_TIMEOUT_MS, MAX_ACTIVE_PROJECTILES, MAX_PENDING_ACTIONS, MAX_PLAYERS,
   PVP_PARRY_STAGGER_SECONDS, WORLD_SIZE, type CombatMode,
 } from '../shared/config.ts';
+import { Enemy } from './Enemy.ts';
+import { effectiveStats, requiredExperience, RPG_PROFILE, type CharacterProgress, type Progress } from '../shared/rpg.ts';
+import { JADE_FOREST, moveInWorld, obstacleTime, validWorldPosition } from '../shared/worldMap.ts';
+import type { ArenaBounds } from '../shared/Player.ts';
 import { Dummy } from '../shared/Dummy.ts';
 import { normalizeAngle, type Vec2 } from '../shared/math.ts';
 import { Player } from '../shared/Player.ts';
@@ -45,6 +49,8 @@ interface WorldPlayer {
   resetRemaining: number;
   tracedCombat?: { origin: ActionOrigin; resolved: boolean };
   neutral?: boolean;
+  progress?: CharacterProgress;
+  nextResourceNotice: number;
 }
 
 function playerSpawn(slot: number): Vec2 {
@@ -54,7 +60,17 @@ function playerSpawn(slot: number): Vec2 {
   };
 }
 
+interface WorldOptions {
+  forest?: boolean;
+  onDefeat?: (playerId: string, generation: string, experience: bigint) => void;
+  onInsufficientMp?: (playerId: string) => void;
+}
+
 export class GameWorld {
+  readonly bounds: ArenaBounds;
+  private readonly enemies: Enemy[];
+  private readonly options: WorldOptions;
+  get forest() { return this.options.forest === true; }
   private players = new Map<string, WorldPlayer>();
   private tick = 0;
   private dummyId: string = randomUUID();
@@ -71,8 +87,12 @@ export class GameWorld {
   private readonly onDamage?: (attackerId: string, targetId: string) => void;
 
   constructor(combatMode: CombatMode = 'PVE', metrics?: ServerMetrics, trace?: LatencyTrace,
-    onDamage?: (attackerId: string, targetId: string) => void) {
-    this.combatMode = combatMode;
+    onDamage?: (attackerId: string, targetId: string) => void, options: WorldOptions = {}) {
+    this.options = options;
+    this.bounds = this.forest ? { width: JADE_FOREST.width, height: JADE_FOREST.height,
+      resolveMovement: (pos, delta, radius) => moveInWorld(JADE_FOREST, pos, delta, radius) } : WORLD_SIZE;
+    this.enemies = this.forest ? JADE_FOREST.enemies.map(spawn => new Enemy(spawn)) : [];
+    this.combatMode = this.forest ? 'PVE' : combatMode;
     this.metrics = metrics;
     this.trace = trace;
     this.onDamage = onDamage;
@@ -93,16 +113,21 @@ export class GameWorld {
     };
   }
 
-  spawn(id: string, position?: Readonly<Vec2>): boolean {
+  spawn(id: string, position?: Readonly<Vec2>, progress?: CharacterProgress): boolean {
     if (this.players.has(id)) return false;
     const occupied = new Set([...this.players.values()].map(({ spawnSlot }) => spawnSlot));
     let slot = 0;
     while (occupied.has(slot)) slot++;
     if (slot >= MAX_PLAYERS) return false;
 
-    const { x, y } = position ?? playerSpawn(slot);
+    const { x, y } = this.forest && position && !validWorldPosition(JADE_FOREST, position)
+      ? this.spawnPosition(slot) : position ?? this.spawnPosition(slot);
+    const player = new Player(x, y);
+    if (progress) this.applyStats(player, progress, true);
     this.players.set(id, {
-      player: new Player(x, y),
+      player,
+      progress,
+      nextResourceNotice: 0,
       spawnSlot: slot,
       inputTime: 0,
       lastInputSeq: -1,
@@ -112,6 +137,33 @@ export class GameWorld {
       resetRemaining: 0,
     });
     return true;
+  }
+
+  private spawnPosition(slot: number) {
+    if (!this.forest) return playerSpawn(slot);
+    return { x: JADE_FOREST.spawn.x + (slot % SPAWN_COLUMNS - 3.5) * 8,
+      y: JADE_FOREST.spawn.y + (Math.floor(slot / SPAWN_COLUMNS) - 3.5) * 8 };
+  }
+
+  private applyStats(player: Player, progress: CharacterProgress, refill: boolean) {
+    const stats = progress.effective;
+    player.maxHp = stats.maxHp;
+    player.maxMp = stats.maxMp;
+    player.maxSpeed = stats.moveSpeed;
+    player.hp = refill ? player.maxHp : Math.min(player.hp, player.maxHp);
+    player.mp = refill ? player.maxMp : Math.min(player.mp, player.maxMp);
+  }
+
+  progression(id: string) { return this.players.get(id)?.progress; }
+
+  updateProgress(id: string, progress: Progress) {
+    const entry = this.players.get(id);
+    if (!entry?.progress) return;
+    entry.progress = { ...entry.progress, ...progress,
+      nextLevelExp: requiredExperience(progress.level)?.toString() ?? null,
+      effective: effectiveStats(entry.progress.base, progress.level) };
+    this.applyStats(entry.player, entry.progress, false);
+    return entry.progress;
   }
 
   position(id: string): Readonly<Vec2> | undefined { return this.players.get(id)?.player.pos; }
@@ -128,6 +180,10 @@ export class GameWorld {
     entry.player.bufferedAction = null;
     entry.player.bufferTimer = 0;
     entry.neutral = true;
+    if (this.forest) {
+      if (isAttackPhase(entry.player.state) || entry.player.state === 'SKILL_CAST') entry.player.state = 'IDLE';
+      this.projectiles = this.projectiles.filter(shot => shot.ownerId !== id);
+    }
   }
 
   resetControllerSequence(id: string) {
@@ -178,7 +234,7 @@ export class GameWorld {
       if (counts) counts.actionsAccepted++;
       const pending = {
         ...action, seq: input.seq, receivedAt: now,
-        aim: { x: input.aim.x * WORLD_SIZE.width, y: input.aim.y * WORLD_SIZE.height },
+        aim: { x: input.aim.x * this.bounds.width, y: input.aim.y * this.bounds.height },
       };
       entry.actions.push(pending);
       this.trace?.action('accepted', this.tick, id, pending);
@@ -204,8 +260,9 @@ export class GameWorld {
         }
         continue;
       }
+      if (entry.progress) player.mp = Math.min(player.maxMp, player.mp + RPG_PROFILE.mpPerSecond * dt);
       if (!input && !entry.neutral) {
-        if (player.state === 'STAGGER') player.updateMovement(dt, ZERO_MOVE, player.pos, WORLD_SIZE);
+        if (player.state === 'STAGGER') player.updateMovement(dt, ZERO_MOVE, player.pos, this.bounds);
         continue;
       }
       const fresh = input !== undefined && now - entry.inputTime <= INPUT_TIMEOUT_MS;
@@ -235,10 +292,18 @@ export class GameWorld {
       const buffered = player.bufferedAction ? entry.bufferedAction : undefined;
       let executed = false;
       const aim = input ? {
-        x: input.aim.x * WORLD_SIZE.width,
-        y: input.aim.y * WORLD_SIZE.height,
+        x: input.aim.x * this.bounds.width,
+        y: input.aim.y * this.bounds.height,
       } : player.pos;
-      player.updateMovement(dt, fresh ? input.move : ZERO_MOVE, aim, WORLD_SIZE, {
+      player.updateMovement(dt, fresh ? input.move : ZERO_MOVE, aim, this.bounds, {
+        canStartVolley: this.forest && entry.progress ? () => {
+          if (player.mp >= RPG_PROFILE.swordVolleyCost) return true;
+          if (now >= entry.nextResourceNotice) {
+            this.options.onInsufficientMp?.(id);
+            entry.nextResourceNotice = now + 1000;
+          }
+          return false;
+        } : undefined,
         keepFacing: !input,
         actionAim: entry.bufferedAction?.aim,
         onAction: trace && buffered ? (type) => {
@@ -251,7 +316,8 @@ export class GameWorld {
           }
         } : undefined,
         onActive: () => {
-          if (pvp) {
+          if (this.forest) this.hitEnemy(id, entry);
+          else if (pvp) {
             if (!player.hasHitCurrentSwing) activeSwings.push(id);
           } else {
             player.hitDummy(this.dummy, (damage) => this.recordHit(id, this.dummyId, damage, this.dummy.pos));
@@ -264,6 +330,7 @@ export class GameWorld {
             if (counts) counts.projectileCapRejections++;
             return;
           }
+          if (this.forest && entry.progress) player.mp = Math.max(0, player.mp - RPG_PROFILE.swordVolleyCost);
           if (cast && origin) cast.resolved = true;
           for (const shot of shots) {
             const projectileId = this.nextProjectileId++;
@@ -294,12 +361,16 @@ export class GameWorld {
       }
     }
 
-    if (this.dummy.hp > 0) this.updateDummy(dt);
+    if (this.forest) {
+      const targets = Array.from(this.players, ([id, entry]) => [id, entry.player] as const);
+      for (const enemy of this.enemies) enemy.step(dt, targets, ([id, player]) => this.enemyAttack(enemy, id, player));
+    } else if (this.dummy.hp > 0) this.updateDummy(dt);
     // Match offline ordering: new shots move on their spawn tick, newest first, after Dummy.
     const projectileStart = metrics && this.projectiles.length ? performance.now() : undefined;
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       const { id, ownerId, shot, origin } = this.projectiles[i];
-      if (pvp) this.resolveProjectile(dt, id, ownerId, shot, origin);
+      if (this.forest) this.hitEnemyProjectile(dt, id, ownerId, shot, origin);
+      else if (pvp) this.resolveProjectile(dt, id, ownerId, shot, origin);
       else this.recordProjectileHit(id, ownerId, this.dummyId, shot, shot.update(dt, WORLD_SIZE, this.dummy, undefined, true), origin);
       if (!shot.alive) {
         if (trace && origin) trace.action('projectileEnded', this.tick, ownerId, origin, { projectileId: id });
@@ -318,7 +389,7 @@ export class GameWorld {
     }
     if (projectileStart !== undefined) metrics?.observe('projectileStepMs', performance.now() - projectileStart);
     for (const entry of respawning) this.respawn(entry);
-    if (this.dummy.hp > 0) return;
+    if (this.forest || this.dummy.hp > 0) return;
     if (!wasDefeated) {
       this.dummyTargetId = undefined;
       this.dummyResetRemaining = DUMMY_RESET_SECONDS;
@@ -330,8 +401,9 @@ export class GameWorld {
 
   private respawn(entry: WorldPlayer) {
     if (this.metrics) this.metrics.counts.playerRespawns++;
-    const { x, y } = playerSpawn(entry.spawnSlot);
+    const { x, y } = this.spawnPosition(entry.spawnSlot);
     entry.player = new Player(x, y);
+    if (entry.progress) this.applyStats(entry.player, entry.progress, true);
   }
 
   private clearTracedInputs(id: string, entry: WorldPlayer) {
@@ -425,6 +497,67 @@ export class GameWorld {
       : shot.damageDummy(this.dummy);
     this.recordProjectileHit(id, ownerId, targetId, shot, damage, origin);
     if (target?.player.hp === 0) this.defeatPlayer(targetId, target);
+  }
+
+  private hitEnemy(id: string, entry: WorldPlayer) {
+    const { player } = entry;
+    if (entry.neutral) return;
+    let target: Enemy | undefined;
+    let closest = Infinity;
+    for (const enemy of this.enemies) {
+      const gap = Math.hypot(player.pos.x - enemy.pos.x, player.pos.y - enemy.pos.y);
+      if (gap >= closest || !player.canContact(enemy) || obstacleTime(JADE_FOREST, player.pos, enemy.pos) < Infinity) continue;
+      closest = gap;
+      target = enemy;
+    }
+    if (!target) return;
+    player.hasHitCurrentSwing = true;
+    player.sustainAerialHit();
+    const damage = this.damageEnemy(id, target, player.currentAttackData.damage);
+    this.recordHit(id, target.id, damage, target.pos);
+  }
+
+  private hitEnemyProjectile(dt: number, id: number, ownerId: string, shot: Projectile, origin?: ActionOrigin) {
+    const start = shot.advance(dt, this.bounds);
+    if (!start) return;
+    let time = obstacleTime(JADE_FOREST, start, shot.pos);
+    let target: Enemy | undefined;
+    for (const enemy of this.enemies) {
+      const contact = shot.contactTime(start, enemy);
+      if (contact === undefined || contact >= time) continue;
+      time = contact;
+      target = enemy;
+    }
+    if (time === Infinity) return;
+    shot.stopAt(start, time);
+    if (target) {
+      const damage = this.damageEnemy(ownerId, target, shot.damage);
+      this.recordProjectileHit(id, ownerId, target.id, shot, damage, origin);
+    }
+  }
+
+  private damageEnemy(id: string, target: Enemy, baseDamage: number) {
+    const entry = this.players.get(id);
+    if (!entry || entry.neutral) return 0;
+    // Apply RPG modifiers only to Forest encounters.
+    const progress = entry.progress;
+    const attackBonus = (progress?.effective.attack ?? 10) - 10;
+    const critical = progress && Math.random() < progress.base.criticalRate ? progress.base.criticalDamage : 1;
+    const damage = target.hit(Math.max(1, baseDamage + attackBonus) * critical);
+    if (damage > 0 && target.hp === 0) this.options.onDefeat?.(id, target.generation, target.definition.experience);
+    return damage;
+  }
+
+  private enemyAttack(enemy: Enemy, id: string, player: Player) {
+    const entry = this.players.get(id)!;
+    const defense = entry.progress?.effective.defense ?? 5;
+    const before = player.hp;
+    const angle = Math.atan2(player.pos.y - enemy.pos.y, player.pos.x - enemy.pos.x);
+    const result = player.receiveMeleeHit(Math.max(1, enemy.definition.attack - defense), 140, angle, () => {}, false);
+    if (result === 'PARRIED') this.recordEvent({ type: 'PARRY_SUCCESS', attackerId: enemy.id, targetId: id, ...enemy.pos });
+    if (result !== 'HIT') return;
+    this.recordHit(enemy.id, id, before - player.hp, player.pos);
+    if (!player.hp) this.defeatPlayer(id, entry);
   }
 
   private recordProjectileHit(id: number, ownerId: string, targetId: string, shot: Projectile, damage: number, origin?: ActionOrigin) {
@@ -550,7 +683,7 @@ export class GameWorld {
       tick: this.tick,
       serverTime,
       combatMode: this.combatMode,
-      players: Array.from(this.players, ([id, { player, lastProcessedSeq }]) => {
+      players: Array.from(this.players, ([id, { player, lastProcessedSeq, progress }]) => {
         let attack: PlayerSnapshot['attack'];
         if (isAttackPhase(player.state)) {
           const airIndex = AIR_COMBO.indexOf(player.currentAttackData);
@@ -560,6 +693,7 @@ export class GameWorld {
         }
         return {
           id,
+          ...(progress ? { rpg: { level: progress.level, mp: Math.floor(player.mp), maxMp: player.maxMp } } : {}),
           x: player.pos.x,
           y: player.pos.y,
           facingAngle: player.facingAngle,
@@ -578,7 +712,7 @@ export class GameWorld {
       projectiles: this.projectiles.map(({ id, ownerId, shot }) => ({
         id, ownerId, ...shot.pos, z: shot.z, angle: normalizeAngle(shot.angle), life: shot.lifeTimer,
       })),
-      dummy: {
+      ...(this.forest ? { enemies: this.enemies.map(enemy => enemy.snapshot()) } : { dummy: {
         id: this.dummyId, x: this.dummy.pos.x, y: this.dummy.pos.y, z: this.dummy.z,
         hp: this.dummy.hp, maxHp: this.dummy.maxHp,
         facingAngle: this.dummy.facingAngle,
@@ -588,7 +722,7 @@ export class GameWorld {
           { groundSlam: this.dummy.groundSlamEffectTimer } : {}),
         state: this.dummy.hp === 0 ? 'DEFEATED' :
           this.dummy.state === 'AIRBORNE' || this.dummy.state === 'STAGGER' ? this.dummy.state : 'IDLE',
-      },
+      } }),
     };
   }
 }

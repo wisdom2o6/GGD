@@ -67,13 +67,14 @@ function rosterPanel(body: HTMLElement, actions: HTMLElement, flow: CharacterFlo
     if (flow.model.selectedId) void flow.select(flow.model.selectedId);
   }, 'text-button', signal);
   const enter = button('Vào thế giới', () => void application.enterWorld(), 'button primary', signal);
+  const forest = button('Vào Bích Lâm', () => void application.enterWorld('JADE_FOREST'), 'button secondary', signal);
   const create = button('Tạo nhân vật', () => flow.openCreation(), 'button secondary', signal);
   const refresh = button('Tải lại danh sách', () => void flow.reload(), 'button secondary', signal);
   roster.append(count, list, empty, quota);
   details.append(detailStatus, detailError, detailContent, retryDetail);
   grid.append(roster, details);
   body.append(grid);
-  actions.append(enter, create, refresh);
+  actions.append(enter, forest, create, refresh);
   let renderedRows: CharacterSummary[] | undefined;
   let renderedDetail: CharacterDetails | undefined;
   let choices = new Map<string, HTMLButtonElement>();
@@ -82,6 +83,7 @@ function rosterPanel(body: HTMLElement, actions: HTMLElement, flow: CharacterFlo
     const limit = view.roster?.quota;
     const full = limit !== undefined && (rows?.length ?? 0) >= limit;
     enter.disabled = blocked || !flow.selection;
+    forest.disabled = enter.disabled;
     count.textContent = 'Nhân vật · ' + (rows?.length ?? 0) + (limit === undefined ? '' : '/' + limit);
     empty.hidden = !rows || rows.length > 0;
     quota.hidden = !full;

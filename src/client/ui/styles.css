@@ -1,4 +1,4 @@
-﻿:root {
+:root {
   color-scheme: dark;
   --background: #080d17;
   --panel: #111c2c;
@@ -358,3 +358,26 @@ fieldset > .button { margin-top: var(--space-1); }
 .world-controls summary { cursor: pointer; }
 .world-controls ul { margin-bottom: 0; padding-left: var(--space-4); }
 .game #gameCanvas:focus-visible { outline-offset: -3px; }
+.rpg-hud {
+  position: fixed;
+  inset: auto 1rem 1rem;
+  width: min(21rem, calc(100% - 2rem));
+  max-height: 68vh;
+  overflow: auto;
+  padding: .9rem 1rem;
+  color: #edf4f3;
+  background: #111d2df5;
+  border: 1px solid #32565c;
+  border-radius: .65rem;
+  font: .85rem/1.4 var(--font);
+}
+.rpg-hud p { margin: .2rem 0; }
+.rpg-location { color: #95c7b5; }
+.rpg-meter { display: grid; gap: .2rem; margin: .4rem 0; }
+.rpg-meter progress { width: 100%; height: .65rem; accent-color: #4ec794; }
+.rpg-meter:nth-of-type(2) progress { accent-color: #64c2f5; }
+.rpg-meter:nth-of-type(3) progress { accent-color: #e3b66d; }
+.rpg-hud summary { cursor: pointer; color: #a5d5f0; width: fit-content; }
+.rpg-hud dl { display: grid; grid-template-columns: 1fr auto; gap: .15rem .75rem; margin: .35rem 0 0; }
+.rpg-hud dd { margin: 0; font-variant-numeric: tabular-nums; }
+.rpg-notice { color: #f7d797; min-height: 1.25em; }

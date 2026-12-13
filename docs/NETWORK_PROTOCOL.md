@@ -194,3 +194,13 @@ Khi chuyển focus từ gameplay xác thực sang điều khiển DOM, hoặc c�
 ## Quan sát lỗi WebSocket
 
 Backend phát JSON Lines process-local khi lỗi admission, thu hồi controller hoặc từ chối message. Event dùng UUID nội bộ của transport khi có, giữ nguyên frame và mã lỗi trên đường truyền. [Schema, tương quan và giới hạn](security/SECURITY_OBSERVABILITY.md)
+
+
+## Phase 4.1 + Phase 5.1A
+
+- `/play` nhận JOIN hiện hành hoặc JOIN có thêm `destination: "JADE_FOREST"`. Server đối chiếu map đang hoạt động trong catalog. `welcome.map` là `"JADE_FOREST"` khi vào Bích Lâm. Aim vẫn trong [0,1] theo kích thước từ `welcome.world`.
+- Bích Lâm và Đấu trường có roster, phi kiếm và timeline sự kiện riêng. Trong Bích Lâm, sự kiện melee, parry và phi kiếm có thể tham chiếu ID runtime của quái. Khi quái hồi sinh, ID runtime đi cùng UUID thế hệ mới.
+- Legacy thêm `players[].rpg = { level, mp, maxMp }` khi có dữ liệu RPG, cùng `enemies` trong Bích Lâm. Compact giữ tuple `p` dài 14 và bổ sung khóa tùy chọn `b` với tuple `[playerIndex, level, mp, maxMp]`. Khóa `e` mang tối đa bốn enemy object `{id, generation, definition, x, y, hp, maxHp, state}`. Snapshot có roster tối đa 64, phi kiếm và combat event giữ trần hiện hành.
+- Sau ACK của Bích Lâm và mỗi lần cấp thưởng đã xác nhận, server gửi `character_progress` với projection chủ nhân gồm tên, level, cảnh giới, tầng, chỉ số gốc/hiệu dụng và EXP hiện có/ngưỡng kế tiếp. Giá trị EXP dùng chuỗi thập phân, ngưỡng là null tại cap. `gained` có mặt khi thông báo EXP. `skill_rejected` báo `INSUFFICIENT_MP` có giới hạn tần suất.
+- Khi bấm về danh sách ở Bích Lâm, client gửi `{ version: 1, type: "leave_world" }`. Server chấp nhận từ controller đã ACK của lượt vào Bích Lâm và giải phóng thực thể theo quy trình sở hữu. Mất transport vẫn đi theo retention/resume và yêu cầu ACK mới. Lượt resume dùng cùng lựa chọn đích.
+- Client vào Đấu trường bằng JOIN cũ vẫn dùng subprotocol và control frame cũ. Client gửi input hành động, aim và sequence. EXP, cấp và thuộc tính lấy từ server.

@@ -5,11 +5,13 @@ import type { SelectedCharacter } from './CharacterFlow.ts';
 export interface WorldEntry extends SelectedCharacter {
   name: string;
   accountGeneration: number;
+  destination?: 'JADE_FOREST';
 }
 
 export type WorldScreen = 'WORLD_LOADING' | 'IN_WORLD' | 'RECONNECTING' | 'WORLD_FAILED';
 export interface WorldView {
   screen: WorldScreen;
+  destination?: WorldEntry['destination'];
   name: string;
   status: string;
   menu: boolean;
@@ -81,7 +83,7 @@ export class WorldFlow {
     if (this.view) return;
     const attempt = new AbortController();
     this.attempt = attempt;
-    this.view = { screen: 'WORLD_LOADING', name: entry.name, status: 'Đang chuẩn bị tài nguyên gameplay…', menu: false };
+    this.view = { screen: 'WORLD_LOADING', ...(entry.destination ? { destination: entry.destination } : {}), name: entry.name, status: 'Đang chuẩn bị tài nguyên gameplay…', menu: false };
     this.changed();
     try {
       if (attempt.signal.aborted) return;

@@ -3,7 +3,9 @@ import {
   AIR_COMBO, BASIC_COMBO, DUMMY_GROUND_SLAM_SECONDS, PROJECTILE_CONFIG, isAttackPhase, isParryPhase,
   type AttackPhase, type ParryPhase,
 } from './combat.ts';
-import { MAX_ACTIVE_PROJECTILES, type CombatMode } from './config.ts';
+import { validLevel } from './rpg.ts';
+import { ENEMY_DEFINITIONS, ENEMY_STATES, JADE_FOREST, type EnemyDefinitionId, type EnemyState } from './worldMap.ts';
+import { MAX_PLAYERS, MAX_ACTIVE_PROJECTILES, type CombatMode } from './config.ts';
 import type { OnlineAction } from './Player.ts';
 
 export const PROTOCOL_VERSION = 1;
@@ -21,11 +23,17 @@ export interface PlayerSnapshot {
   dashing?: boolean;
   hp?: number;
   maxHp?: number;
+  rpg?: { level: number; mp: number; maxMp: number };
   reaction?: 'STAGGER' | 'DEFEATED';
   attack?: { phase: AttackPhase; air: boolean; stage?: number };
   parry?: ParryPhase;
   casting?: true;
   lastProcessedSeq: number;
+}
+
+export interface EnemySnapshot extends Vec2 {
+  id: string; generation: string; definition: EnemyDefinitionId;
+  hp: number; maxHp: number; state: EnemyState;
 }
 
 export interface ActionRequest {
@@ -94,10 +102,12 @@ export type ServerMessage = Versioned & (
     tickRate: number; snapshotRate: number; movementAbilities?: true; meleeCombat?: true; meleeParry?: true; projectileCombat?: true;
     combatMode?: CombatMode;
     admission?: 'fresh' | 'resumed';
+    map?: typeof JADE_FOREST.code;
   }
   | {
     type: 'snapshot'; tick: number; serverTime: number; players: PlayerSnapshot[]; dummy?: DummySnapshot;
     combatMode?: CombatMode;
+    enemies?: EnemySnapshot[];
     combatEvents?: CombatHit[]; counterattackEvents?: CombatHit[]; parryEvents?: ParrySuccess[];
     projectiles?: ProjectileSnapshot[]; projectileEvents?: ProjectileHit[];
   }
@@ -184,6 +194,8 @@ function isPlayerSnapshot(value: unknown): value is PlayerSnapshot {
     (value.z === undefined || isInRange(value.z, 0, Number.MAX_SAFE_INTEGER)) &&
     (value.dashing === undefined || typeof value.dashing === 'boolean') &&
     ((value.hp === undefined && value.maxHp === undefined) || isHealth(value.hp, value.maxHp)) &&
+    (value.rpg === undefined || (isObject(value.rpg) && validLevel(value.rpg.level) &&
+      isCounter(value.rpg.maxMp) && isInRange(value.rpg.mp, 0, value.rpg.maxMp))) &&
     (value.reaction === undefined ||
       (value.reaction === 'STAGGER' && typeof value.hp === 'number' && value.hp > 0) ||
       (value.reaction === 'DEFEATED' && value.hp === 0 && value.attack === undefined && value.dashing !== true)) &&
@@ -193,6 +205,15 @@ function isPlayerSnapshot(value: unknown): value is PlayerSnapshot {
     (value.casting === undefined || (value.casting === true && value.hp !== 0 && value.reaction === undefined &&
       value.dashing !== true && value.attack === undefined && value.parry === undefined)) &&
     (value.lastProcessedSeq === -1 || isCounter(value.lastProcessedSeq));
+}
+
+function isEnemy(value: unknown): value is EnemySnapshot {
+  return isObject(value) && typeof value.id === 'string' && value.id.length <= 64 &&
+    typeof value.generation === 'string' && /^[a-f0-9-]{36}$/.test(value.generation) &&
+    typeof value.definition === 'string' && Object.hasOwn(ENEMY_DEFINITIONS, value.definition) &&
+    isInRange(value.x, 0, JADE_FOREST.width) && isInRange(value.y, 0, JADE_FOREST.height) &&
+    isHealth(value.hp, value.maxHp) && ENEMY_STATES.includes(value.state as EnemyState) &&
+    ((value.state === 'DEFEATED' || value.state === 'RESPAWNING') === (value.hp === 0));
 }
 
 function isPlayerAttack(value: unknown): boolean {
@@ -263,18 +284,20 @@ export function parseServerObject(data: Record<string, unknown>): ServerMessage 
   if (!isCombatMode(combatMode)) return;
   switch (data.type) {
     case 'welcome': {
-      const { playerId, world, tickRate, snapshotRate, movementAbilities, meleeCombat, meleeParry, projectileCombat, admission } = data;
+      const { playerId, world, tickRate, snapshotRate, movementAbilities, meleeCombat, meleeParry, projectileCombat, admission, map } = data;
       if (typeof playerId === 'string' && isObject(world) && isInRange(world.width, 1, Number.MAX_SAFE_INTEGER) &&
         isInRange(world.height, 1, Number.MAX_SAFE_INTEGER) && isCounter(tickRate) &&
         isCounter(snapshotRate) && snapshotRate > 0 && tickRate >= snapshotRate &&
         (movementAbilities === undefined || movementAbilities === true) && (meleeCombat === undefined || meleeCombat === true) &&
         (meleeParry === undefined || meleeParry === true) && (projectileCombat === undefined || projectileCombat === true) &&
+        (map === undefined || (map === JADE_FOREST.code && world.width === JADE_FOREST.width && world.height === JADE_FOREST.height)) &&
         (admission === undefined || admission === 'fresh' || admission === 'resumed')) {
         return {
           version, type: 'welcome', playerId, world: { width: world.width, height: world.height },
           tickRate, snapshotRate, movementAbilities, meleeCombat, meleeParry, projectileCombat,
           ...(combatMode === undefined ? {} : { combatMode }),
           ...(admission === undefined ? {} : { admission }),
+          ...(map === undefined ? {} : { map }),
         };
       }
       break;
@@ -296,35 +319,39 @@ export function validateSnapshot(data: Record<string, unknown>): SnapshotMessage
   const { combatMode } = data;
   if (!isCombatMode(combatMode)) return;
   const version = PROTOCOL_VERSION;
-  const { tick, serverTime, players, dummy, combatEvents, counterattackEvents, parryEvents, projectiles, projectileEvents } = data;
+  const { tick, serverTime, players, dummy, enemies, combatEvents, counterattackEvents, parryEvents, projectiles, projectileEvents } = data;
   const pvp = combatMode === 'PVP';
-  if (!isCounter(tick) || !isCounter(serverTime) || !Array.isArray(players) || !players.every(isPlayerSnapshot)) return;
+  if (!isCounter(tick) || !isCounter(serverTime) || !Array.isArray(players) || players.length > MAX_PLAYERS || !players.every(isPlayerSnapshot)) return;
   if (dummy !== undefined && !isDummySnapshot(dummy)) return;
-  if (combatEvents !== undefined && (!dummy || !Array.isArray(combatEvents) || combatEvents.length > MAX_COMBAT_EVENTS ||
+  if (enemies !== undefined && (dummy || !Array.isArray(enemies) || enemies.length > JADE_FOREST.enemies.length ||
+    !enemies.every(isEnemy) || new Set(enemies.map(enemy => enemy.id)).size !== enemies.length)) return;
+  const isEnemyId = (id: string) => id === dummy?.id || !!enemies?.some(enemy => enemy.id === id);
+  if (combatEvents !== undefined && ((!dummy && !enemies) || !Array.isArray(combatEvents) || combatEvents.length > MAX_COMBAT_EVENTS ||
     !combatEvents.every((event) => isCombatHit(event) && event.tick <= tick &&
-      event.attackerId !== dummy.id && (event.targetId === dummy.id || pvp)))) return;
-  if (counterattackEvents !== undefined && (!dummy || !Array.isArray(counterattackEvents) ||
+      !isEnemyId(event.attackerId) && (isEnemyId(event.targetId) || pvp)))) return;
+  if (counterattackEvents !== undefined && ((!dummy && !enemies) || !Array.isArray(counterattackEvents) ||
     counterattackEvents.length + (combatEvents?.length ?? 0) > MAX_COMBAT_EVENTS ||
     !counterattackEvents.every((event) => isCombatHit(event) && event.tick <= tick &&
-      event.attackerId === dummy.id && event.targetId !== dummy.id))) return;
-  if (parryEvents !== undefined && (!dummy || !Array.isArray(parryEvents) ||
+      isEnemyId(event.attackerId) && !isEnemyId(event.targetId)))) return;
+  if (parryEvents !== undefined && ((!dummy && !enemies) || !Array.isArray(parryEvents) ||
     parryEvents.length + (combatEvents?.length ?? 0) + (counterattackEvents?.length ?? 0) > MAX_COMBAT_EVENTS ||
     !parryEvents.every((event) => isParrySuccess(event) && event.tick <= tick &&
-      (event.attackerId === dummy.id || pvp) && event.targetId !== dummy.id))) return;
+      (isEnemyId(event.attackerId) || pvp) && !isEnemyId(event.targetId)))) return;
   if (projectiles !== undefined) {
     if (!Array.isArray(projectiles) || projectiles.length > MAX_ACTIVE_PROJECTILES || !projectiles.every(isProjectile)) return;
     const owners = new Set(players.map((player) => player.id));
     if (new Set(projectiles.map((shot) => shot.id)).size !== projectiles.length ||
       !projectiles.every((shot) => owners.has(shot.ownerId))) return;
   }
-  if (projectileEvents !== undefined && (!dummy || !Array.isArray(projectileEvents) ||
+  if (projectileEvents !== undefined && ((!dummy && !enemies) || !Array.isArray(projectileEvents) ||
     projectileEvents.length + (combatEvents?.length ?? 0) + (counterattackEvents?.length ?? 0) +
       (parryEvents?.length ?? 0) > MAX_COMBAT_EVENTS ||
     !projectileEvents.every((event) => isProjectileHit(event) && event.tick <= tick &&
-      event.attackerId !== dummy.id && (event.targetId === dummy.id || pvp)))) return;
+      !isEnemyId(event.attackerId) && (isEnemyId(event.targetId) || pvp)))) return;
   const snapshot: SnapshotMessage = { version, type: 'snapshot', tick, serverTime, players };
   if (combatMode) snapshot.combatMode = combatMode;
   if (dummy) snapshot.dummy = dummy;
+  if (enemies) snapshot.enemies = enemies;
   if (combatEvents) snapshot.combatEvents = combatEvents;
   if (counterattackEvents) snapshot.counterattackEvents = counterattackEvents;
   if (parryEvents) snapshot.parryEvents = parryEvents;

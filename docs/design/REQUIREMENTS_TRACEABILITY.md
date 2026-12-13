@@ -1,5 +1,7 @@
 # Ma trận truy vết Phase 3
 
+Các bảng chính ghi mốc Phase 2–3. Bằng chứng cho chỉ số runtime, MP, EXP và thế giới Bích Lâm nằm ở [cập nhật Phase 4.1 + Phase 5.1A](#phase-41--phase-51a).
+
 ID giữ nguyên từ Chương 2. [Danh mục nguồn](ACADEMIC_SOURCE_REFERENCE.md) có đủ 79 FR và 60 BR. Ma trận dưới đây rà soát từng ID ưu tiên và các sai khác tác động đến kiến trúc hoặc hành vi Phase 2. Cột kiểm thử mô tả bằng chứng cần có khi triển khai. Cột pha đích ghi phần đã triển khai hoặc pha dự kiến cho phần còn mở.
 
 **Cập nhật Phase 3.1.** [Nền PostgreSQL](POSTGRESQL_FOUNDATION.md) bổ sung bằng chứng tầng dữ liệu cho FR01–FR04 và BR01/BR07–BR10, gồm tạo dữ liệu account/session, kiểm unique, FK, stats trong giao dịch và đọc theo account. FR06–FR10 có projection, seed và CAS nội bộ dùng ở pha sau. Các biên HTTP/WS, UI, chỉ số sản phẩm và nối lưu trữ vào gameplay tiếp tục theo cột khoảng cách.
@@ -126,3 +128,17 @@ FR01–FR05 và BR01–BR06 có thông báo đăng ký chung, hồi quy refresh 
 | FR18 | HUD có trạng thái kết nối. RTT của benchmark chưa thành chức năng RTT đầy đủ cho người chơi. |
 
 Đối chiếu định nghĩa với [danh mục Chương 2](ACADEMIC_SOURCE_REFERENCE.md). Cột kết quả chạy nằm tại [Phase 3.7C](../security/INTEGRATED_SECURITY_TESTING.md).
+
+
+## Phase 4.1 + Phase 5.1A
+
+| Yêu cầu | Lát cắt triển khai | Giới hạn |
+| --- | --- | --- |
+| FR08, FR21, FR42, FR55, BR42 | Thuộc tính Kiếm Tu, HP/MP, tiêu hao khi phi kiếm phát thành công, HUD lấy dữ liệu server | HP/MP runtime. Công thức tạm thời và riêng Bích Lâm đối với tiêu hao |
+| FR09–FR10, FR26–FR31, FR45, BR13, BR16 | Map Bích Lâm 2.400 × 2.400, spawn an toàn, quét va chạm và kiểm điểm lưu | Nhân vật tham quan giữ checkpoint Đấu trường. Chưa có dịch chuyển bản đồ bền vững qua UI |
+| FR46–FR50, BR45–BR49 | Bốn Linh Thú, lãnh địa, vòng đời và EXP một lần mỗi UUID thế hệ | Chỉ thưởng đòn kết liễu hợp lệ. Loot, nhóm và tiền hoãn |
+| FR51–FR54, FR56–FR57 | Camera bám, chỉnh viewport, đổi hệ tọa độ aim, Canvas địa hình và HUD | Minimap và xác minh accessibility mở rộng còn lại |
+| FR58–FR62 | Đường cong EXP BIGINT, lên nhiều cấp và tăng chỉ số hiệu dụng | Đột phá và kinh mạch hoãn |
+| FR11–FR18, BR55–BR60 | AUTH/JOIN/ACK, controller và resume, bề mặt giao thức mở rộng theo lựa chọn Bích Lâm | BR58 vẫn trong retention và Phase 3 vẫn chấp nhận có điều kiện |
+
+[Thiết kế, cách chạy và kết quả](RPG_WORLD_FOUNDATION.md)

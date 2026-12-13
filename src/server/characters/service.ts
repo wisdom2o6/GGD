@@ -4,7 +4,9 @@ import { PLAYER_GROUND_MAX_SPEED, WORLD_SIZE } from '../../shared/config.ts';
 import { AuthError, unauthorized } from '../auth/policy.ts';
 import type { AccessIdentity, SessionAuthorization } from '../auth/service.ts';
 import { DatabaseError, type Database } from '../db/database.ts';
-import { isArenaPosition, type CharacterLoad } from './persistence.ts';
+import { JADE_FOREST } from '../../shared/worldMap.ts';
+import { effectiveStats, requiredExperience, validBaseStats, validExperience, validLevel } from '../../shared/rpg.ts';
+import { validSavedPosition, type CharacterLoad } from './persistence.ts';
 import {
   createAccountRepository, createAuthSessionRepository, createCatalogRepository, createCharacterRepository,
   type CharacterRow, type CharacterStatsRow,
@@ -61,7 +63,7 @@ function isArena(map: { code: string | null; map_type: string; is_active: boolea
 }
 
 const missing = () => new AuthError(404, 'CHARACTER_NOT_FOUND');
-export type CharacterSelection = (identity: AccessIdentity, id: string) => Promise<CharacterLoad>;
+export type CharacterSelection = (identity: AccessIdentity, id: string, worldVisit?: boolean) => Promise<CharacterLoad>;
 export type CharacterResumeAuthorization = (identity: AccessIdentity, id: string, mapId: string) => Promise<void>;
 
 export function createCharacterService(database: Database, authorization: SessionAuthorization, profileEnabled = false) {
@@ -150,30 +152,42 @@ export function createCharacterService(database: Database, authorization: Sessio
         throw error;
       }
     },
-    select: (identity: AccessIdentity, id: string) => run(async () => {
+    select: (identity: AccessIdentity, id: string, worldVisit = false) => run(async () => {
       if (!isCharacterId(id)) throw missing();
       const row = await characters.findAdmission(id, identity.accountId, identity.sessionId);
       if (!row) throw missing();
-      if (row.class_code !== swordClass || !row.stats || !Number.isInteger(row.realm_stage) ||
+      const nativeWorld = row.map_id === JADE_FOREST.id && row.map_code === JADE_FOREST.code &&
+        row.map_type === 'WORLD' && row.is_active && row.width === JADE_FOREST.width && row.height === JADE_FOREST.height;
+      if (worldVisit && !nativeWorld) {
+        const map = await catalogs.findMapByCode(JADE_FOREST.code);
+        if (!map || map.id !== JADE_FOREST.id || map.map_type !== 'WORLD' || !map.is_active ||
+            map.width !== JADE_FOREST.width || map.height !== JADE_FOREST.height) {
+          throw new AuthError(409, 'CHARACTER_UNAVAILABLE');
+        }
+      }
+      if ((nativeWorld && !worldVisit) || row.class_code !== swordClass || !row.stats || !Number.isInteger(row.realm_stage) ||
           row.realm_stage < 1 || row.realm_stage > row.max_stage ||
-          !isArena({ ...row, code: row.map_code })) {
+          (!nativeWorld && !isArena({ ...row, code: row.map_code }))) {
         throw new AuthError(409, 'CHARACTER_UNAVAILABLE');
       }
       const { version, level, experience, stats } = row;
-      const integers = [level, version, stats.base_hp, stats.base_mp, stats.base_attack, stats.base_defense];
-      const rate = Number(stats.critical_rate);
-      const damage = Number(stats.critical_damage);
-      if (!integers.every(value => Number.isSafeInteger(value) && value >= 0) || level < 1 || stats.base_hp < 1 ||
-          typeof experience !== 'string' || !/^\d+$/.test(experience) ||
-          !Number.isFinite(stats.move_speed) || stats.move_speed <= 0 ||
-          typeof stats.critical_rate !== 'string' || typeof stats.critical_damage !== 'string' ||
-          !(rate >= 0 && rate <= 1) || !(damage >= 1 && damage <= 999.999)) {
+      const base = {
+        baseHp: stats.base_hp, baseMp: stats.base_mp, baseAttack: stats.base_attack, baseDefense: stats.base_defense,
+        criticalRate: Number(stats.critical_rate), criticalDamage: Number(stats.critical_damage), moveSpeed: stats.move_speed,
+      };
+      if (!Number.isSafeInteger(version) || version < 0 || !validLevel(level) || !validExperience(experience) ||
+          !validBaseStats(base) || typeof stats.critical_rate !== 'string' || typeof stats.critical_damage !== 'string' ||
+          typeof row.name !== 'string' || !row.name || typeof row.realm_name !== 'string' || !row.realm_name) {
         throw new AuthError(409, 'CHARACTER_UNAVAILABLE');
       }
       return Object.freeze({
         id, accountId: identity.accountId, mapId: row.map_id, version, level, experience,
         realmId: row.realm_id, realmStage: row.realm_stage, stats: Object.freeze(stats),
-        position: isArenaPosition(row.saved_x, row.saved_y) ? Object.freeze({ x: row.saved_x, y: row.saved_y }) : undefined,
+        worldVisit: worldVisit || nativeWorld,
+        progress: { name: row.name, realm: row.realm_name, realmStage: row.realm_stage, level, experience,
+          nextLevelExp: requiredExperience(level)?.toString() ?? null, base, effective: effectiveStats(base, level) },
+        position: validSavedPosition(row.map_id, row.saved_x, row.saved_y)
+          ? Object.freeze({ x: row.saved_x, y: row.saved_y }) : undefined,
       });
     }),
     verifyResume: (identity: AccessIdentity, id: string, mapId: string) => run(async () => {

@@ -30,6 +30,7 @@ interface Entity {
   characterId: string;
   playerId: string;
   mapId: string;
+  worldVisitRequested: boolean;
   controller?: Controller;
   lostAt?: number;
   lastDamageAt?: number;
@@ -327,7 +328,7 @@ export function createGameplayAuth(options: GameplayAuthOptions, hooks: {
     }
   }
 
-  async function claim(socket: WebSocket, characterId: string) {
+  async function claim(socket: WebSocket, characterId: string, worldVisit = false) {
     const connection = connections.get(socket);
     const context = connection?.context;
     const started = performance.now();
@@ -352,8 +353,13 @@ export function createGameplayAuth(options: GameplayAuthOptions, hooks: {
     const hadController = !!observed?.controller;
     try {
       let character: CharacterLoad | undefined;
-      if (candidate) await options.verifyResume(context, characterId, candidate.mapId);
-      else character = await options.selectCharacter(context, characterId);
+      if (candidate) {
+        await options.verifyResume(context, characterId, candidate.mapId);
+        if (candidate.worldVisitRequested !== worldVisit) {
+          end(socket, 'CHARACTER_SAVE_PENDING', undefined, true);
+          return;
+        }
+      } else character = await options.selectCharacter(context, characterId, worldVisit);
       if (connection.context !== context || !enforce(socket, connection, performance.now(), Date.now())) return;
       expireRetention();
       if (candidate && characters.get(characterId) !== candidate) {
@@ -380,7 +386,7 @@ export function createGameplayAuth(options: GameplayAuthOptions, hooks: {
         end(socket, 'CHARACTER_SAVE_PENDING', undefined, true);
         return;
       }
-      const entity: Entity = candidate ?? { accountId: context.accountId, characterId, playerId: randomUUID(), mapId: character!.mapId };
+      const entity: Entity = candidate ?? { accountId: context.accountId, characterId, playerId: randomUUID(), mapId: character!.mapId, worldVisitRequested: worldVisit };
       const controller = { socket, entity, resumed: !!candidate, reservedAt: performance.now() };
       connection.controller = entity.controller = controller;
       if (!candidate) {
@@ -437,6 +443,18 @@ export function createGameplayAuth(options: GameplayAuthOptions, hooks: {
       return !!connection && enforce(socket, connection, performance.now(), Date.now());
     },
     inWorld(socket: WebSocket) { return connections.get(socket)?.phase === 'IN_WORLD'; },
+    hasActiveController(playerId: string) {
+      const controller = players.get(playerId)?.controller;
+      if (!controller) return false;
+      const connection = connections.get(controller.socket);
+      const context = connection?.context;
+      if (!context || connection.phase !== 'IN_WORLD' || connection.controller !== controller ||
+          controller.socket.readyState !== controller.socket.OPEN) return false;
+      const now = performance.now();
+      const wall = Date.now();
+      return now < context.tokenDeadline && now < context.sessionDeadline && now < context.leaseDeadline &&
+        wall < context.accessExpiresAt && wall < context.sessionExpiresAt;
+    },
     canSave(playerId: string) {
       const entity = players.get(playerId);
       return !!entity && (!retaining.has(entity) || retentionNow() < retentionDeadline(entity));
@@ -464,6 +482,14 @@ export function createGameplayAuth(options: GameplayAuthOptions, hooks: {
     handle(socket: WebSocket, message: AuthClientMessage) {
       const connection = connections.get(socket);
       if (!connection) return false;
+      if (message.type === 'leave_world') {
+        if (connection.phase !== 'IN_WORLD' || !connection.controller?.entity.worldVisitRequested ||
+            !enforce(socket, connection, performance.now(), Date.now())) return false;
+        destroy(connection.controller.entity);
+        connections.delete(socket);
+        hooks.close(socket, 1000, 'Left world');
+        return false;
+      }
       if (message.type === 'sync_ack') {
         if (connection.phase !== 'INITIAL_SYNC' || connection.sync?.syncId !== message.syncId ||
             connection.sync.tick !== message.tick) {

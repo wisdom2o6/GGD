@@ -1,5 +1,7 @@
 import { DEFAULT_SERVER_PORT, INPUT_HZ } from '../shared/config';
 import { clamp, type Vec2 } from '../shared/math';
+import { screenToWorld } from './camera';
+import { createRpgHud } from './ui/rpgHud';
 import { Input } from './Input';
 import { Renderer } from './Renderer';
 import { NetworkClient } from './network/NetworkClient';
@@ -40,18 +42,16 @@ function mountArena(root: HTMLElement) {
   };
 }
 
-function mountOnline(arena: ReturnType<typeof mountArena>, network: NetworkClient, vitals?: HTMLElement) {
+function mountOnline(arena: ReturnType<typeof mountArena>, network: NetworkClient, vitals?: HTMLElement, hud?: ReturnType<typeof createRpgHud>) {
   const { canvas, renderer } = arena;
   let enabled = true;
 
   function getWorldAim(pointer: Vec2) {
     const { world } = network;
-    const viewport = renderer.getArenaViewport(world);
+    const viewport = renderer.onlineViewport(world, network.forest);
     if (viewport.scale <= 0) return;
-    return {
-      x: clamp((pointer.x - viewport.x) / (world.width * viewport.scale), 0, 1),
-      y: clamp((pointer.y - viewport.y) / (world.height * viewport.scale), 0, 1),
-    };
+    const aim = screenToWorld(pointer, viewport);
+    return { x: clamp(aim.x / world.width, 0, 1), y: clamp(aim.y / world.height, 0, 1) };
   }
   const input = new Input(canvas, (action, aim) => {
     const normalizedAim = aim && getWorldAim(aim);
@@ -72,11 +72,13 @@ function mountOnline(arena: ReturnType<typeof mountArena>, network: NetworkClien
 
   function loop(now: number) {
     const received = network.getRenderFrame(now);
-    renderer.renderOnline(received, network.playerId, network.world, now);
+    renderer.renderOnline(received, network.playerId, network.world, now, network.forest);
+    const own = received.players.find(player => player.id === network.playerId);
+    if (hud) hud.render(network.progress, own, network.notice, now);
     if (vitals) {
-      const own = received.players.find(player => player.id === network.playerId);
       const hp = own?.hp !== undefined && own.maxHp !== undefined ? `Sinh lực ${own.hp}/${own.maxHp}` : '';
-      if (vitals.textContent !== hp) vitals.textContent = hp;
+      const text = hud ? '' : hp;
+      if (vitals.textContent !== text) vitals.textContent = text;
     }
     frame = requestAnimationFrame(loop);
   }
@@ -163,7 +165,9 @@ export function mountAuthenticatedWorld(root: HTMLElement, auth: AuthClient, cha
             const vitals = document.createElement('p');
             vitals.className = 'world-vitals';
             root.append(vitals);
-            online = mountOnline(arena, network!, vitals);
+            const hud = network!.forest ? createRpgHud(entry.name) : undefined;
+            if (hud) root.append(hud.element);
+            online = mountOnline(arena, network!, vitals, hud);
           }
           online.enable(true);
         } catch {
@@ -177,7 +181,7 @@ export function mountAuthenticatedWorld(root: HTMLElement, auth: AuthClient, cha
         arena?.renderer.resetOnline();
       }
       observe(event);
-    });
+    }, entry.destination);
   } catch (error) {
     stop();
     throw error;

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { createServer, type IncomingMessage, type RequestListener } from 'node:http';
 import { WebSocket, WebSocketServer, type RawData } from 'ws';
-import { DEFAULT_SERVER_PORT, MAX_PLAYERS, SIMULATION_HZ, SNAPSHOT_HZ, WORLD_SIZE, type CombatMode } from '../shared/config.ts';
+import { DEFAULT_SERVER_PORT, MAX_PLAYERS, SIMULATION_HZ, SNAPSHOT_HZ, type CombatMode } from '../shared/config.ts';
 import { requestClientAddress } from './auth/proxy.ts';
 import {
   MAX_CLIENT_MESSAGE_BYTES, parseClientObject, readObject, PROTOCOL_VERSION, PVP_SUBPROTOCOL,
@@ -12,6 +12,10 @@ import {
   AUTH_COMPACT_PROTOCOL, AUTH_LEGACY_PROTOCOL, AUTH_PATH, MAX_AUTH_MESSAGE_BYTES, parseAuthClient, parseCharacterJoin,
   type AuthServerMessage,
 } from '../shared/authProtocol.ts';
+import { JADE_FOREST } from '../shared/worldMap.ts';
+import type { Progress } from '../shared/rpg.ts';
+import type { ExperienceReward } from './db/repositories.ts';
+import { createRewardQueue } from './characters/rewards.ts';
 import { GameWorld } from './GameWorld.ts';
 import { createGameplayAuth, type GameplayAuthOptions } from './auth/gameplay.ts';
 import { isLoopback } from './auth/config.ts';
@@ -21,6 +25,7 @@ import type { ReportSecurityEvent, SecurityEventCategory } from './securityEvent
 import { createPositionPersistence, SHUTDOWN_DRAIN_MS, type CharacterLoad, type PersistenceOptions } from './characters/persistence.ts';
 
 interface ClientSession {
+  world?: GameWorld;
   playerId?: string;
   joinedTick?: number;
   alive: boolean;
@@ -45,6 +50,7 @@ interface ServerOptions {
   httpListener?: RequestListener;
   authenticated?: GameplayAuthOptions;
   persistence?: PersistenceOptions;
+  grantExperience?: (input: ExperienceReward, signal: AbortSignal) => Promise<Progress | null>;
   persistenceMetrics?: ServerMetrics;
   securityEvent?: ReportSecurityEvent;
 }
@@ -76,6 +82,7 @@ export async function startGameServer({
   authenticated,
   persistence,
   persistenceMetrics,
+  grantExperience,
   securityEvent,
 }: ServerOptions = {}) {
   if (!Number.isSafeInteger(tickRate) || !Number.isSafeInteger(snapshotRate) ||
@@ -90,8 +97,41 @@ export async function startGameServer({
   let auth: ReturnType<typeof createGameplayAuth> | undefined;
   const world = new GameWorld(combatMode, metrics, trace, authenticated
     ? (attacker, target) => auth?.damaged(attacker, target) : undefined);
+  const activeSockets = new Map<string, WebSocket>();
+  const forestOwners = new Map<string, CharacterLoad>();
+  const rewards = authenticated && grantExperience && createRewardQueue(grantExperience, log);
+  const forest = rewards ? new GameWorld('PVE', metrics, undefined, (attacker, target) => auth?.damaged(attacker, target), {
+    forest: true,
+    onDefeat(playerId, eventId, amount) {
+      const scope = forestOwners.get(playerId);
+      const socket = activeSockets.get(playerId);
+      const progress = forest?.progression(playerId);
+      if (!scope || !socket || !auth?.hasActiveController(playerId) || !progress) return;
+      rewards.enqueue({
+        characterId: scope.id, accountId: scope.accountId, mapId: scope.mapId, progress,
+        committed(result, gained) {
+          const projection = forest?.updateProgress(playerId, result);
+          const recipient = activeSockets.get(playerId);
+          if (projection && recipient && auth?.inWorld(recipient) && auth.alive(recipient)) {
+            reply(recipient, { version: PROTOCOL_VERSION, type: 'character_progress', progress: projection, ...(gained === '0' ? {} : { gained }) });
+          }
+        },
+      }, { eventId, amount });
+    },
+    onInsufficientMp(playerId) {
+      const socket = activeSockets.get(playerId);
+      if (!socket) return;
+      queueMicrotask(() => {
+        if (activeSockets.get(playerId) === socket && auth?.hasActiveController(playerId)) {
+          reply(socket, { version: PROTOCOL_VERSION, type: 'skill_rejected', reason: 'INSUFFICIENT_MP' });
+        }
+      });
+    },
+  }) : undefined;
+  const worlds = forest ? [world, forest] : [world];
   const saves = authenticated && persistence &&
-    createPositionPersistence(persistence, id => world.position(id), persistenceMetrics ?? metrics);
+    createPositionPersistence(persistence, id => (forestOwners.has(id) ? forest?.position(id) : world.position(id)),
+      persistenceMetrics ?? metrics);
   const sessions = new Map<WebSocket, ClientSession>();
   let shuttingDown = false;
   let pendingHandshakes = 0;
@@ -109,12 +149,16 @@ export async function startGameServer({
   auth = authenticated && createGameplayAuth(authenticated, {
     reply, error: rejectMessage, close: closeSocket, join: joinWorld,
     controllerEnded: (socket, code) => reportSocket(socket, 'controller_revoked', code),
-    neutralize: id => world.revokeController(id),
+    neutralize: id => {
+      activeSockets.delete(id);
+      (forestOwners.has(id) ? forest : world)?.revokeController(id);
+    },
     despawn: id => {
       saves?.remove(id);
-      world.despawn(id);
+      if (forestOwners.delete(id)) forest?.despawn(id);
+      else world.despawn(id);
     },
-    blocksLoad: (id, accountId) => saves?.blocksLoad(id, accountId) ?? false,
+    blocksLoad: (id, accountId) => (saves?.blocksLoad(id, accountId) ?? false) || (rewards ? rewards.blocks(id, accountId) : false),
     hasPersistenceCapacity: () => saves?.hasCapacity() ?? true,
   }, metrics);
   const http = httpListener && createServer({
@@ -273,32 +317,44 @@ export async function startGameServer({
     const session = sessions.get(socket);
     if (shuttingDown || !session || socket.readyState !== WebSocket.OPEN) return;
     const resumed = !!auth && !character;
-    if (!(resumed ? world.position(playerId) : world.spawn(playerId, character?.position))) {
+    const forestAdmission = resumed ? forestOwners.has(playerId) : character?.worldVisit === true;
+    const currentWorld = forestAdmission ? forest : world;
+    const visit = forestAdmission && character?.mapId !== JADE_FOREST.id;
+    if (!currentWorld) {
+      rejectMessage(socket, 'CHARACTER_UNAVAILABLE');
+      closeSocket(socket, 1013, 'World unavailable');
+      return;
+    }
+    if (!(resumed ? currentWorld.position(playerId) :
+      currentWorld.spawn(playerId, visit ? undefined : character?.position, character?.progress))) {
       rejectMessage(socket, 'SERVER_FULL');
       closeSocket(socket, 1013, 'World is full');
       return;
     }
     session.playerId = playerId;
+    session.world = currentWorld;
     pendingHandshakes--;
-    if (resumed) world.resetControllerSequence(playerId);
+    if (resumed) currentWorld.resetControllerSequence(playerId);
+    if (forestAdmission && character) forestOwners.set(playerId, character);
     if (character) {
-      if (saves && !saves.attach(playerId, character, world.spawnSlot(playerId)!, world.position(playerId)!,
+      if (!visit && saves && !saves.attach(playerId, character, currentWorld.spawnSlot(playerId)!, currentWorld.position(playerId)!,
           () => !!auth?.canSave(playerId))) {
         rejectMessage(socket, 'CHARACTER_SAVE_PENDING');
         closeSocket(socket, 1013, 'Previous save pending');
         return;
       }
-      if (!character.position) {
+      if (!visit && !character.position) {
         if (metrics) metrics.counts.positionFallbacks++;
-        log('Invalid saved arena position; used slot spawn');
+        log(currentWorld.forest ? 'Invalid saved forest position; used map spawn' : 'Invalid saved arena position; used slot spawn');
       }
     }
     if (metrics) metrics.counts.connectionsJoined++;
-    session.joinedTick = world.currentTick;
+    session.joinedTick = currentWorld.currentTick;
     metrics?.observe('joinAdmissionMs', performance.now() - session.connectedAt);
     if (!auth) clearTimeout(session.joinTimeout);
     reply(socket, {
-      version: PROTOCOL_VERSION, type: 'welcome', playerId, world: WORLD_SIZE, tickRate, snapshotRate, combatMode,
+      version: PROTOCOL_VERSION, type: 'welcome', playerId, world: { width: currentWorld.bounds.width, height: currentWorld.bounds.height }, tickRate, snapshotRate,
+      combatMode: currentWorld.combatMode, ...(forestAdmission ? { map: JADE_FOREST.code } : {}),
       movementAbilities: true, meleeCombat: true, meleeParry: true, projectileCombat: true,
       admission: auth ? (resumed ? 'resumed' : 'fresh') : undefined,
     });
@@ -339,7 +395,15 @@ export async function startGameServer({
       if (control) {
         if (auth.handle(socket, control)) {
           clearTimeout(session.joinTimeout);
-          if (session.playerId) saves?.activate(session.playerId);
+          if (session.playerId) {
+            const id = session.playerId;
+            saves?.activate(id);
+            if (session.world?.forest) {
+              activeSockets.set(id, socket);
+              const progress = session.world.progression(id);
+              if (progress) reply(socket, { version: PROTOCOL_VERSION, type: 'character_progress', progress });
+            }
+          }
           metrics?.observe('authSyncMs', performance.now() - session.connectedAt);
         }
         return;
@@ -354,7 +418,7 @@ export async function startGameServer({
       }
       if (object?.type === 'join' && object.version === PROTOCOL_VERSION) {
         const join = parseCharacterJoin(object);
-        if (join) void auth.claim(socket, join.characterId);
+        if (join) void auth.claim(socket, join.characterId, join.destination === JADE_FOREST.code);
         else rejectMessage(socket, object.characterId === undefined ? 'CHARACTER_REQUIRED' : 'INVALID_CHARACTER_JOIN');
         return;
       }
@@ -396,7 +460,7 @@ export async function startGameServer({
         trace.record('received', world.currentTick, fields, now);
         trace.record('validated', world.currentTick, fields);
       }
-      world.setInput(session.playerId, message, now);
+      session.world?.setInput(session.playerId, message, now);
     }
     else reply(socket, { version: PROTOCOL_VERSION, type: 'pong', nonce: message.nonce, serverTime: Date.now() });
   }
@@ -484,7 +548,7 @@ export async function startGameServer({
         stepStarted = performance.now();
         metrics.observe('schedulingDelayMs', accumulatedMs - stepMs + (elapsed - admitted) + (stepStarted - now));
       }
-      world.step(stepMs / 1000, now);
+      for (const currentWorld of worlds) currentWorld.step(stepMs / 1000, now);
       saves?.observe();
       if (metrics) metrics.observe('simulationMs', performance.now() - stepStarted);
       steps++;
@@ -500,14 +564,18 @@ export async function startGameServer({
       metrics.counts.ticks += steps;
       metrics.counts.catchUpSteps += Math.max(0, steps - 1);
     }
-    if (broadcast) {
+    if (broadcast) for (const currentWorld of worlds) {
+      if (currentWorld.forest && !forestOwners.size) {
+        currentWorld.drainCombatEvents();
+        continue;
+      }
       const started = metrics ? performance.now() : 0;
-      const snapshot = world.snapshot(Date.now());
-      trace?.record('snapshot', snapshot.tick);
+      const snapshot = currentWorld.snapshot(Date.now());
+      if (!currentWorld.forest) trace?.record('snapshot', snapshot.tick);
       if (metrics) {
         metrics.counts.snapshots++;
         metrics.observe('snapshotCreateMs', performance.now() - started);
-        const state = world.getResourceCounts();
+        const state = currentWorld.getResourceCounts();
         metrics.observe('players', state.players);
         metrics.observe('livingDummies', state.livingDummies);
         metrics.observe('projectiles', state.projectiles);
@@ -515,7 +583,8 @@ export async function startGameServer({
         metrics.observe('bufferedActions', state.bufferedActions);
         metrics.observe('queuedEvents', state.queuedEvents);
       }
-      const events = world.drainCombatEvents();
+      const events = currentWorld.drainCombatEvents();
+      const enemyIds = new Set(snapshot.enemies?.map(enemy => enemy.id));
       function encode(eventStart: number, compact: boolean) {
         const encodeStart = metrics ? performance.now() : 0;
         const combatEvents: CombatHit[] = [];
@@ -526,7 +595,7 @@ export async function startGameServer({
           const event = events[index];
           if (event.type === 'PARRY_SUCCESS') parryEvents.push(event);
           else if (event.type === 'PROJECTILE_HIT') projectileEvents.push(event);
-          else if (event.attackerId === snapshot.dummy?.id) counterattackEvents.push(event);
+          else if (event.attackerId === snapshot.dummy?.id || enemyIds.has(event.attackerId)) counterattackEvents.push(event);
           else combatEvents.push(event);
         }
         const canonical = {
@@ -558,7 +627,7 @@ export async function startGameServer({
       let recipients = 0;
       for (const [socket, session] of sessions) {
         const joinedTick = session.joinedTick;
-        if (joinedTick === undefined) continue;
+        if (joinedTick === undefined || session.world !== currentWorld) continue;
         let eventStart = 0;
         while (eventStart < events.length && events[eventStart].tick <= joinedTick) eventStart++;
         if (auth && !auth.alive(socket)) continue;
@@ -584,7 +653,7 @@ export async function startGameServer({
       }
       if (metrics) {
         metrics.observe('recipientsPerSnapshot', recipients);
-        fanoutMs = performance.now() - fanoutStart - encodingTime;
+        fanoutMs += performance.now() - fanoutStart - encodingTime;
         metrics.observe('broadcastFanoutMs', fanoutMs);
         metrics.observe('snapshotPipelineMs', performance.now() - started);
       }
@@ -627,8 +696,18 @@ export async function startGameServer({
       sendQueueBytes += socket.bufferedAmount;
       maxSocketQueueBytes = Math.max(maxSocketQueueBytes, socket.bufferedAmount);
     }
+    const state = world.getResourceCounts();
+    const forestState = forest?.getResourceCounts();
+    if (forestState) {
+      state.players += forestState.players;
+      state.projectiles += forestState.projectiles;
+      state.pendingActions += forestState.pendingActions;
+      state.bufferedActions += forestState.bufferedActions;
+      state.queuedEvents += forestState.queuedEvents;
+    }
     return {
-      ...world.getResourceCounts(), activeConnections: server.clients.size, sessionCount: sessions.size,
+      ...state, forestPlayers: forestState?.players ?? 0, pendingRewards: rewards ? rewards.size : 0,
+      activeConnections: server.clients.size, sessionCount: sessions.size,
       pendingHandshakes, closingSockets: server.clients.size - sessions.size,
       tick: world.currentTick, sendQueueBytes, maxSocketQueueBytes,
       ...auth?.resources(),
@@ -649,8 +728,8 @@ export async function startGameServer({
       clearInterval(heartbeat);
       saves?.prepareShutdown(deadline);
       auth?.stop();
-      world.drainCombatEvents();
-      closing = Promise.allSettled([saves?.close(), new Promise<void>((resolve, reject) => {
+      for (const currentWorld of worlds) currentWorld.drainCombatEvents();
+      closing = Promise.allSettled([saves?.close(), rewards ? rewards.close(deadline) : undefined, new Promise<void>((resolve, reject) => {
         const sockets = [...server.clients];
         const socketsClosed = Promise.all(sockets.map((socket) => new Promise<void>((done) => {
           socket.once('close', () => done());

@@ -82,7 +82,7 @@ try {
   const persistenceMetrics = persistence ? new ServerMetrics() : undefined;
   persistenceMetrics?.reset();
   const server = await startGameServer({ host, port, combatMode, httpListener, authenticated, persistence, persistenceMetrics,
-    securityEvent: security?.report });
+    grantExperience: characters?.grantExperience, securityEvent: security?.report });
   revokeSession = server.revokeAuthSession;
   console.log(`Game server listening on ${host}:${server.port} (${combatMode})`);
 

@@ -17,6 +17,7 @@ import { type Vec2, checkArcHit, clamp, normalize } from './math.ts';
 import { Projectile } from './Projectile.ts';
 
 export interface ArenaBounds {
+  resolveMovement?: (position: Vec2, delta: Vec2, radius: number) => Vec2;
   width: number;
   height: number;
 }
@@ -63,6 +64,8 @@ export class Player {
 
   hp: number = 100;
   maxHp: number = 100;
+  mp = 0;
+  maxMp = 0;
 
   // Di chuyển
   maxSpeed: number = PLAYER_GROUND_MAX_SPEED;
@@ -450,7 +453,7 @@ export class Player {
   updateMovement(
     dt: number, moveInput: Vec2, aimPos: Vec2, arena: ArenaBounds,
     combat?: { actionAim?: Vec2; keepFacing?: boolean; onActive: () => void; spawnVolley?: (...shots: Projectile[]) => void;
-      onAction?: (action: OnlineAction) => void },
+      canStartVolley?: () => boolean; onAction?: (action: OnlineAction) => void },
   ) {
     this.dashCooldownTimer = Math.max(0, this.dashCooldownTimer - dt);
     this.parryCooldownTimer = Math.max(0, this.parryCooldownTimer - dt);
@@ -463,7 +466,7 @@ export class Player {
 
     if (combat) {
       const actionAim = combat.actionAim ?? aimPos;
-      if (combat.spawnVolley && this.trySwordVolley(actionAim)) combat.onAction?.('SKILL_2');
+      if (combat.spawnVolley && this.trySwordVolley(actionAim, combat.canStartVolley)) combat.onAction?.('SKILL_2');
       if (this.tryParry(actionAim)) combat.onAction?.('PARRY');
       else if (this.bufferedAction === 'ATTACK' && this.canActFreely()) {
         this.startBasicAttack(actionAim);
@@ -487,9 +490,10 @@ export class Player {
     this.integratePosition(dt, arena);
   }
 
-  private trySwordVolley(aimPos: Vec2): boolean {
+  private trySwordVolley(aimPos: Vec2, canStart?: () => boolean): boolean {
     if (this.bufferedAction === 'SKILL_2' && (this.canActFreely() || this.canAnimationCancel()) && this.skill2CooldownTimer <= 0) {
       this.bufferedAction = null;
+      if (canStart?.() === false) return false;
       this.facingAngle = Math.atan2(aimPos.y - this.pos.y, aimPos.x - this.pos.x);
       this.state = 'SKILL_CAST';
       this.stateTimer = SKILL_CONFIG.swordVolley.startup + SKILL_CONFIG.swordVolley.recovery;
@@ -663,6 +667,14 @@ export class Player {
   }
 
   private integratePosition(dt: number, arena: ArenaBounds) {
+    if (arena.resolveMovement) {
+      const delta = { x: this.vel.x * dt, y: this.vel.y * dt };
+      const next = arena.resolveMovement(this.pos, delta, this.radius);
+      if (Math.abs(next.x - this.pos.x - delta.x) > 1e-7) this.vel.x = 0;
+      if (Math.abs(next.y - this.pos.y - delta.y) > 1e-7) this.vel.y = 0;
+      this.pos = next;
+      return;
+    }
     this.pos.x = clamp(this.pos.x + this.vel.x * dt, this.radius, arena.width - this.radius);
     this.pos.y = clamp(this.pos.y + this.vel.y * dt, this.radius, arena.height - this.radius);
   }

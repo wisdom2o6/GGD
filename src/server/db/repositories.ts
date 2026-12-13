@@ -2,6 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { DatabaseError } from './database.ts';
 import type { Database, SqlExecutor, TransactionOptions } from './database.ts';
 
+import { awardExperience, type Progress } from '../../shared/rpg.ts';
+
+export interface ExperienceReward {
+  eventId: string; characterId: string; accountId: string; mapId: string; amount: bigint; expected: Progress;
+}
+
 export interface AccountRow {
   id: string;
   username: string;
@@ -261,9 +267,9 @@ export function createCharacterRepository(database: Database) {
           'SELECT id FROM characters WHERE id = $1 AND account_id = $2 FOR SHARE', [id, accountId]);
         if (!locked) return null;
         return find<Pick<CharacterRow, 'map_id' | 'saved_x' | 'saved_y' | 'version' | 'level' | 'experience' | 'realm_id' | 'realm_stage'> &
-          { class_code: string; map_code: string; map_type: string; is_active: boolean;
+          { name: string; realm_name: string; class_code: string; map_code: string; map_type: string; is_active: boolean;
             width: number; height: number; max_stage: number; stats: Omit<CharacterStatsRow, 'character_id'> | null }>(client, `
-        SELECT cl.code AS class_code, m.code AS map_code, m.map_type, m.is_active, m.width, m.height,
+        SELECT c.name, r.name AS realm_name, cl.code AS class_code, m.code AS map_code, m.map_type, m.is_active, m.width, m.height,
           c.map_id, c.saved_x, c.saved_y, c.version, c.level, c.experience, c.realm_id, c.realm_stage, r.max_stage,
           CASE WHEN st.character_id IS NOT NULL THEN json_build_object(
             'base_hp', st.base_hp, 'base_mp', st.base_mp, 'base_attack', st.base_attack, 'base_defense', st.base_defense,
@@ -308,6 +314,31 @@ export function createCharacterRepository(database: Database) {
       });
     },
     updatePosition,
+    grantExperience(input: ExperienceReward, signal?: AbortSignal) {
+      return database.transaction(async client => {
+        const scope = [input.characterId, input.accountId, input.mapId];
+        const row = await find<Progress>(client, `SELECT level, experience FROM characters
+          WHERE id = $1 AND account_id = $2 AND map_id = $3 FOR NO KEY UPDATE`, scope);
+        if (!row) return null;
+        const previous = await find<{ character_id: string; experience_awarded: string }>(client,
+          'SELECT character_id, experience_awarded FROM character_experience_rewards WHERE event_id = $1', [input.eventId]);
+        if (previous) {
+          return previous.character_id === input.characterId && previous.experience_awarded === input.amount.toString()
+            ? row : null;
+        }
+        if (row.level !== input.expected.level || row.experience !== input.expected.experience) return null;
+        const next = awardExperience(row, input.amount);
+        const { rowCount } = await client.query(`INSERT INTO character_experience_rewards
+          (event_id, character_id, experience_awarded) VALUES ($1, $2, $3) ON CONFLICT (event_id) DO NOTHING`,
+        [input.eventId, input.characterId, input.amount.toString()]);
+        if (!rowCount) return null;
+        const update = await client.query(`UPDATE characters SET level = $4, experience = $5, updated_at = NOW()
+          WHERE id = $1 AND account_id = $2 AND map_id = $3 AND level = $6 AND experience = $7`,
+        [...scope, next.level, next.experience, row.level, row.experience]);
+        if (update.rowCount !== 1) throw new DatabaseError('REWARD_CONFLICT');
+        return next;
+      }, { background: true, signal, uncertainCommitCode: 'REWARD_COMMIT_UNKNOWN' });
+    },
     savePosition(input: PositionUpdate & { mapId: string }, signal?: AbortSignal, observe?: TransactionOptions['observe']) {
       return database.transaction(async client => {
         const result = await updatePosition(input, client);

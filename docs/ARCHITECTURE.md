@@ -430,3 +430,12 @@ Server đọc ledger migration theo runtime role khi bật auth. CLI migrate dù
 ## Sự kiện bảo mật
 
 Backend gửi JSON Lines qua một worker stderr. HTTP gắn request ID, WebSocket gắn ID transport riêng khi có lỗi, còn persistence báo CAS/COMMIT/finalization theo mã nội bộ. Giới hạn batch và cơ chế bỏ bản ghi giúp tick tiếp tục khi sink chậm. [Schema và ranh giới](security/SECURITY_OBSERVABILITY.md)
+
+
+## Phase 4.1 + Phase 5.1A
+
+Đấu trường và Bích Lâm chạy trên hai GameWorld trong cùng một scheduler 60 Hz. Controller xác thực được gắn vào đúng thực thể và bản đồ xuyên suốt ACK và resume. Snapshot 20 Hz được mã hóa theo bản đồ, codec và phần sự kiện kể từ lần JOIN. Dữ liệu cảnh giới, ngưỡng EXP và chỉ số chi tiết gửi qua control frame sau ACK hoặc khi ghi EXP thành công.
+
+Bản đồ dùng chung hình học từ `src/shared/worldMap.ts`. Player và quái dùng quét theo từng trục, còn vật cản che melee, tầm nhìn và đường bay. Renderer cắt vùng nhìn, kẹp camera vào biên và đổi hệ tọa độ con trỏ trước khi chuẩn hóa aim.
+
+Hàng đợi EXP chạy ngoài tick. PostgreSQL khóa bản ghi nhân vật theo phạm vi chủ và bản đồ, so sánh projection level/EXP trong giao dịch cấp thưởng. Autosave vẫn dùng version CAS riêng cho vị trí. Bản đồ lưu của khách tham quan vẫn là Đấu trường. [Công thức, giao dịch và kiểm thử](design/RPG_WORLD_FOUNDATION.md)
