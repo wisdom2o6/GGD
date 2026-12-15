@@ -1,3 +1,4 @@
+import { isRealmCode } from '../../shared/cultivation.ts';
 import { checkCharacterName, isCharacterId } from '../../shared/characters.ts';
 import type { CharacterDetails, CharacterSummary } from '../../shared/characters.ts';
 import { PLAYER_GROUND_MAX_SPEED, WORLD_SIZE } from '../../shared/config.ts';
@@ -185,6 +186,7 @@ export function createCharacterService(database: Database, authorization: Sessio
         realmId: row.realm_id, realmStage: row.realm_stage, stats: Object.freeze(stats),
         worldVisit: worldVisit || nativeWorld,
         progress: { name: row.name, realm: row.realm_name, realmStage: row.realm_stage, level, experience,
+          ...(isRealmCode(row.realm_code) && row.max_stage === 9 ? { realmCode: row.realm_code } : {}),
           nextLevelExp: requiredExperience(level)?.toString() ?? null, base, effective: effectiveStats(base, level) },
         position: validSavedPosition(row.map_id, row.saved_x, row.saved_y)
           ? Object.freeze({ x: row.saved_x, y: row.saved_y }) : undefined,

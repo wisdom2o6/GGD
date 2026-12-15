@@ -3,6 +3,8 @@ import { clamp, type Vec2 } from '../shared/math';
 import { screenToWorld } from './camera';
 import { createInventoryUi } from './ui/inventoryUi';
 import { createQuestUi } from './ui/questUi';
+import { createShopUi } from './ui/shopUi';
+import { createCultivationUi } from './ui/cultivationUi';
 import { createRpgHud } from './ui/rpgHud';
 import { Input } from './Input';
 import { Renderer } from './Renderer';
@@ -44,10 +46,11 @@ function mountArena(root: HTMLElement) {
   };
 }
 
-function mountOnline(arena: ReturnType<typeof mountArena>, network: NetworkClient, vitals?: HTMLElement, hud?: ReturnType<typeof createRpgHud>, root?: HTMLElement) {
+function mountOnline(arena: ReturnType<typeof mountArena>, network: NetworkClient, vitals?: HTMLElement,
+  hud?: ReturnType<typeof createRpgHud>, root?: HTMLElement, characterId?: string) {
   const { canvas, renderer } = arena;
   let enabled = true;
-  const panels = new Set<'quest' | 'inventory'>();
+  const panels = new Set<'quest' | 'inventory' | 'shop' | 'cultivation'>();
 
   function getWorldAim(pointer: Vec2) {
     const { world } = network;
@@ -68,18 +71,36 @@ function mountOnline(arena: ReturnType<typeof mountArena>, network: NetworkClien
   }, vitals ? () => network.neutralize(getWorldAim(input.mousePos) ?? { x: .5, y: .5 }) : undefined);
   if (vitals) input.setEnabled(true);
   const neutral = () => network.neutralize(getWorldAim(input.mousePos) ?? { x: .5, y: .5 });
-  function setPanel(panel: 'quest' | 'inventory', open: boolean) {
+  function setPanel(panel: 'quest' | 'inventory' | 'shop' | 'cultivation', open: boolean) {
     if (open) panels.add(panel);
     else panels.delete(panel);
     input.setEnabled(enabled && panels.size === 0);
     if (open) neutral();
   }
+  const shopUi = root && characterId && network.inventoryEnabled ? createShopUi(root, canvas, characterId,
+    action => network.sendShop(action), open => setPanel('shop', open)) : undefined;
+  const cultivationUi = root && characterId && network.inventoryEnabled ? createCultivationUi(root, canvas, characterId,
+    action => network.sendCultivation(action), open => setPanel('cultivation', open), () => network.progress?.level) : undefined;
   const questUi = root && network.questEnabled ? createQuestUi(root, canvas, action => network.sendQuest(action),
-    open => setPanel('quest', open)) : undefined;
+    open => setPanel('quest', open), shopUi?.open, cultivationUi?.open) : undefined;
   const inventoryUi = root && network.inventoryEnabled ? createInventoryUi(root, canvas,
     (id, action) => network.sendInventory(id, action), open => setPanel('inventory', open)) : undefined;
-  if (questUi) network.onQuest = questUi.receive;
-  if (inventoryUi) network.onInventory = inventoryUi.receive;
+  if (questUi) network.onQuest = message => {
+    questUi.receive(message);
+    if (message.type === 'quest_state') cultivationUi?.setQuest(message.journal.some(entry => entry.id === 'Q003' && entry.state === 'COMPLETED'));
+  };
+  if (inventoryUi) network.onInventory = message => {
+    inventoryUi.receive(message);
+    if (message.type === 'inventory_state') {
+      shopUi?.updateBalance(message.inventory.balance);
+      cultivationUi?.setInventory(message.inventory);
+    }
+  };
+  if (shopUi) network.onShop = shopUi.receive;
+  if (cultivationUi) {
+    network.onCultivation = cultivationUi.receive;
+    network.onProgress = cultivationUi.refresh;
+  }
 
   const interval = window.setInterval(() => {
     const aim = getWorldAim(input.mousePos);
@@ -106,6 +127,8 @@ function mountOnline(arena: ReturnType<typeof mountArena>, network: NetworkClien
       enabled = next;
       questUi?.enable(next);
       inventoryUi?.enable(next);
+      shopUi?.enable(next);
+      cultivationUi?.enable(next);
       input.setEnabled(next && panels.size === 0);
       if (neutralize) neutral();
     },
@@ -114,6 +137,11 @@ function mountOnline(arena: ReturnType<typeof mountArena>, network: NetworkClien
       clearInterval(interval);
       network.onQuest = undefined;
       network.onInventory = undefined;
+      network.onShop = undefined;
+      network.onCultivation = undefined;
+      network.onProgress = undefined;
+      cultivationUi?.stop();
+      shopUi?.stop();
       inventoryUi?.stop();
       questUi?.stop();
       input.dispose();
@@ -191,7 +219,7 @@ export function mountAuthenticatedWorld(root: HTMLElement, auth: AuthClient, cha
             root.append(vitals);
             const hud = network!.forest ? createRpgHud(entry.name) : undefined;
             if (hud) root.append(hud.element);
-            online = mountOnline(arena, network!, vitals, hud, root);
+            online = mountOnline(arena, network!, vitals, hud, root, entry.characterId);
           }
           online.enable(true);
         } catch {

@@ -122,7 +122,7 @@ test('PostgreSQL inventory upgrade, loot and runtime settlement', { timeout: 200
         if (++calls === 1) throw new DatabaseError('INVENTORY_COMMIT_UNKNOWN');
         return result;
       } }, queue, {
-        owner: () => ({ ...a, progress }), alive: () => true, starter: () => true, pickup: () => true,
+        owner: () => ({ ...a, progress }), alive: () => true, starter: () => true, shopRange: () => true, pickup: () => true,
         prepareUse: () => () => { applied++; }, send() {}, equipped() {},
       });
       runtime.act('one', use, () => true);

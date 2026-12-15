@@ -15,26 +15,36 @@ function installProbe() {
         const pkt = JSON.parse(event.data);
         if (pkt.type === 'welcome') q.welcomes.push(pkt);
         if (pkt.type === 'quest_state') { q.journal = pkt.journal; q.journals++; }
+        if (pkt.type === 'inventory_state') q.inventory = pkt.inventory;
+        if (pkt.type === 'cultivation_state') q.cultivation = pkt.view;
+        if (pkt.type === 'cultivation_result' && pkt.status === 'committed' && q.dropResult) {
+          q.dropResult = false;
+          event.stopImmediatePropagation();
+          this.close(4002, 'Cultivation fixture lost response');
+        }
         if (pkt.type === 'character_progress') {
           q.progress = pkt.progress;
           if (pkt.gained) q.rewards.push(pkt.gained);
         }
         if (pkt.t !== 's1' || !pkt.e) return;
-        const row = pkt.p.find(row => row[0] === q.welcomes.at(-1)?.playerId);
-        if (row) q.p = { x: row[1], y: row[2], hp: row[8], enemies: pkt.e };
+        const index = pkt.p.findIndex(row => row[0] === q.welcomes.at(-1)?.playerId);
+        const row = pkt.p[index];
+        if (row) q.p = { x: row[1], y: row[2], hp: row[8], maxHp: row[9],
+          maxMp: pkt.b?.find(entry => entry[0] === index)?.[3], enemies: pkt.e };
       });
     }
     send(data) {
       if (q.socket === this) {
         const pkt = JSON.parse(data);
         if (pkt.type === 'input') q.inputs.push({ move: pkt.move, action: pkt.action });
-        if (pkt.type === 'quest_action') q.actions.push(pkt);
+        if (pkt.type === 'quest_action' || pkt.type.startsWith('cultivation_')) q.actions.push(pkt);
       }
       super.send(data);
     }
   };
 }
 
+const cultivate = process.argv.includes('--cultivation');
 await runUiBrowser(process.argv[2] ?? 'benchmarks/results/quest-world/browser', async browser => {
   const { result, fixture, appOrigin, until, pass, send, evaluate, screen, click, navigate, size, screenshot, login, key, stopBackend, restartBackend } = browser;
   const started = performance.now();
@@ -154,6 +164,17 @@ await runUiBrowser(process.argv[2] ?? 'benchmarks/results/quest-world/browser', 
     }
     await quest('Q002', count === 3 ? 'READY' : 'ACTIVE', count);
     if (count === 1) {
+      if (cultivate) {
+        await until(() => evaluate("questProbe.inventory?.drops.some(d => d.code === 'LINH_THACH')"), 'private coin drop');
+        await walk('KeyD', 'd', 'questProbe.inventory.drops[0].x - questProbe.p.x < 70', 'move into pickup range');
+        await until(() => evaluate("document.querySelector('.loot-prompt:not([hidden])')"), 'visible loot prompt');
+        for (let i = 0; i < 4 && !await evaluate("questProbe.inventory.balance === '5' && questProbe.inventory.items.some(item => item.code === 'LINH_THAO')"); i++) {
+          const remaining = await evaluate('questProbe.inventory.drops.length');
+          await tap('KeyG', 'g');
+          await until(() => evaluate('questProbe.inventory.drops.length < ' + remaining), 'committed drop pickup');
+        }
+        assert(await evaluate("questProbe.inventory.balance === '5' && questProbe.inventory.items.some(item => item.code === 'LINH_THAO' && item.quantity === 1)"));
+      }
       await screenshot('forest-quest-tracker');
       const playerId = await evaluate('questProbe.welcomes.at(-1).playerId');
       const beforeResume = await evaluate('questProbe.journals');
@@ -188,11 +209,59 @@ await runUiBrowser(process.argv[2] ?? 'benchmarks/results/quest-world/browser', 
   await until(() => evaluate('questProbe.progress.level === 5 && questProbe.progress.experience === "75"'), 'all EXP committed');
   assert.deepEqual(await read(), { ...original, level: 5, experience: '75' });
   await tap('Escape', 'Escape');
+  if (cultivate) {
+    await walk('KeyD', 'd', 'questProbe.p.x > 1233', 'return to the altar trail');
+    await walk('KeyS', 's', 'questProbe.p.y > 553', 'approach Linh Đài for cultivation');
+    const openCultivation = async () => {
+      await evaluate("document.querySelector('#gameCanvas').focus()");
+      await talk('Linh Đài');
+      await click('Tu luyện tại Linh Đài');
+      await until(() => evaluate(`document.querySelector('.cultivation-panel[open] button.primary:not([hidden])') ||
+        document.querySelector('.cultivation-panel[open] .quest-feedback')?.textContent.includes('Đã tu luyện')`), 'cultivation panel confirmed');
+    };
+    const before = await evaluate('questProbe.progress.effective');
+    await openCultivation();
+    await screenshot('cultivation-requirements');
+    const frameIndex = await evaluate('questProbe.inputs.length');
+    await tap('KeyD', 'd');
+    await tap('Digit2', '2');
+    await delay(200);
+    assert(await evaluate(`questProbe.inputs.slice(${frameIndex}).every(i => !i.action && i.move.x === 0 && i.move.y === 0)`));
+    const generation = await evaluate('questProbe.welcomes.length');
+    await evaluate('questProbe.dropResult = true');
+    await click('Tu luyện', '.cultivation-panel button.primary');
+    await until(() => evaluate('questProbe.welcomes.length > ' + generation), 'reconnect after lost cultivation result');
+    await screen('IN_WORLD');
+    await until(() => evaluate(`questProbe.progress.realmStage === 2 && questProbe.p.maxHp === ${before.maxHp + 3} &&
+      questProbe.p.maxMp === ${before.maxMp + 2} && questProbe.inventory.balance === '0' &&
+      !questProbe.inventory.items.some(i => i.code === 'LINH_THAO')`), 'committed resources and actual simulation maxima');
+    await openCultivation();
+    const operations = await evaluate("questProbe.actions.filter(a => a.type === 'cultivation_advance' || a.type === 'cultivation_status')");
+    assert.deepEqual(operations.map(a => a.type), ['cultivation_advance', 'cultivation_status']);
+    assert.equal(operations[0].requestId, operations[1].requestId);
+    await screenshot('cultivation-receipt-recovered');
+    await click('Tu luyện', '.cultivation-panel button.primary');
+    await until(() => evaluate("document.querySelector('.cultivation-panel .quest-feedback').textContent.includes('Không đủ Linh Thạch')"), 'insufficient funds feedback');
+    assert(await evaluate("questProbe.progress.realmStage === 2 && questProbe.inventory.balance === '0'"));
+    await screenshot('cultivation-insufficient-funds');
+    await tap('Escape', 'Escape');
+    assert.equal(await evaluate('document.activeElement.id'), 'gameCanvas');
+    pass('Actual Q001–Q003, monster pickup, cultivation from stage one, server HP/MP maxima, response loss and exact deductions');
+  }
   await tap('Escape', 'Escape');
   await click('Về danh sách nhân vật');
   await screen('CHARACTER_SELECT');
   const priorPlayer = await evaluate('questProbe.welcomes.at(-1).playerId');
   const beforeRestart = await evaluate('questProbe.journals');
+  if (cultivate) {
+    await enter();
+    await until(() => evaluate("questProbe.welcomes.at(-1).playerId !== " + JSON.stringify(priorPlayer) +
+      " && questProbe.progress.realmStage === 2"), 'roster re-entry restores cultivation');
+    await tap('Escape', 'Escape');
+    await click('Về danh sách nhân vật');
+    await screen('CHARACTER_SELECT');
+    await evaluate("questProbe.cultivation = undefined");
+  }
   await stopBackend();
   await restartBackend();
   await enter();
@@ -211,6 +280,20 @@ await runUiBrowser(process.argv[2] ?? 'benchmarks/results/quest-world/browser', 
   const kills = await fixture.query(`SELECT count(*)::int AS count FROM character_experience_rewards
     WHERE character_id = $1 AND substring(event_id::text, 15, 1) = '4'`, [id]);
   assert.equal(kills.rows[0].count, 3);
+  if (cultivate) {
+    await until(() => evaluate(`questProbe.cultivation?.current.stage === 2 && questProbe.progress.realmStage === 2 &&
+      questProbe.inventory.balance === '0'`), 'cultivation state after backend restart');
+    const { rows: [state] } = await fixture.query(`SELECT r.code, c.realm_stage, w.linh_thach,
+      (SELECT count(*)::int FROM inventory_items WHERE character_id = c.id AND item_code = 'LINH_THAO') AS herbs
+      FROM characters c JOIN realms r ON r.id = c.realm_id JOIN character_wallets w ON w.character_id = c.id WHERE c.id = $1`, [id]);
+    const { rows: receipts } = await fixture.query(`SELECT request_id, fingerprint FROM character_inventory_operations
+      WHERE character_id = $1 AND fingerprint LIKE 'cultivation:%'`, [id]);
+    const requestId = await evaluate("questProbe.actions.find(a => a.type === 'cultivation_advance').requestId");
+    assert.deepEqual(state, { code: 'QI_REFINING', realm_stage: 2, linh_thach: '0', herbs: 0 });
+    assert.deepEqual(receipts, [{ request_id: requestId, fingerprint: 'cultivation:1:QI_REFINING:1' }]);
+    result.cultivation = { ...state, receipts };
+    pass('PostgreSQL independently confirmed stage, wallet, consumed herb and exactly one receipt after restart');
+  }
   result.quests = { workflowSeconds: (performance.now() - started) / 1000, ledger: ledger.rows, kills: kills.rows[0].count, level: 5, exp: '75', arenaCheckpoint: [original.saved_x, original.saved_y] };
   pass('Linh Đài, Q003 turn-in, level 5, three quest rewards and three monster rewards restored after backend restart and fresh admission');
 }, { backend: { CHARACTER_GRACE_MS: '6500', CHARACTER_COMBAT_LIMIT_MS: '10000', CHARACTER_COMBAT_QUIET_MS: '1500' } });

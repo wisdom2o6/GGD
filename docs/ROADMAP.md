@@ -113,4 +113,12 @@ Phase 3 vẫn **CONDITIONALLY ACCEPTED** theo các hạng mục 3.7D ghi ở tr�
 
 Bích Lâm có chiến lợi phẩm riêng cho người kết liễu, túi 30 ô, ví Linh Thạch và ba ô trang bị. Hành trang một lần từ Mộc Linh mở đường thử kiếm, giáp, ngọc và đan. [Gameplay, lưu trữ và kiểm chứng](design/LOOT_INVENTORY_EQUIPMENT.md)
 
-Phase 3 giữ trạng thái **CONDITIONALLY ACCEPTED** và các hạng mục 3.7D ở trên. Gói tiếp theo đề xuất thử một nguồn tiêu Linh Thạch với danh mục nhỏ và kiểm cân bằng qua playtest trước khi mở rộng kinh tế.
+Phase 3 giữ trạng thái **CONDITIONALLY ACCEPTED** và các hạng mục 3.7D ở trên.
+
+## Accelerated Package 03B · Cửa hàng Mộc Linh
+
+Đã thêm sáu mặt hàng bán bằng Linh Thạch, kiểm phạm vi và controller ở server, ghi ví/túi/biên nhận trong một giao dịch, và phục hồi lượt mua chưa rõ kết quả. Giá dùng cho phát triển. Cân bằng qua người chơi thật, Q004 và tách stack vẫn còn mở. [Thiết kế và kiểm chứng](design/NPC_SHOP_ECONOMY.md)
+
+## Accelerated Package 04 · Tu luyện và cảnh giới
+
+Linh Đài mở tu luyện sau Q003. Luyện Khí, Trúc Cơ và Kim Đan có chín tầng mỗi cảnh giới. Cảnh giới cộng chỉ số vào chiến đấu Bích Lâm và mở các mốc kinh mạch. Cân bằng phát triển và hệ phân bổ kinh mạch độc lập còn trong roadmap. [Thiết kế và kiểm chứng](design/CULTIVATION_REALM_PROGRESSION.md)

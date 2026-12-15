@@ -93,11 +93,11 @@ ID giữ nguyên từ Chương 2. [Danh mục nguồn](ACADEMIC_SOURCE_REFERENCE
 | FR46–FR49, BR45–BR47, BR50 | Enemy/spawn/AI authoritative, dừng đánh khi chết và respawn | Dummy tại server, phản đòn và tự reset, chưa có spawn catalog/AI open-world đầy đủ | Một phần | Enemy definitions/spawns và truy đuổi/quay về | Thế giới và AI | Target, aggro, cooldown, chết và respawn | AI, vị trí và chu kỳ |
 | FR50, BR48–BR49 | Thưởng/EXP authoritative một lần cho sự kiện hợp lệ | Có hit/defeat runtime, chưa cấp thưởng bền vững | Hoãn | Event key, grant và update inventory/wallet | Phần thưởng | Sự kiện trùng, rollback, chống cấp hai lần | Điều kiện, pool và khóa idempotency |
 | FR51–FR54, FR56–FR57 | Canvas, camera/minimap, biểu diễn Z, hiệu ứng cảnh báo và phản hồi | Canvas, hiển thị Z, telegraph, hiệu ứng hiện hành; arena cố định khác camera bám của world | Một phần | Camera, minimap và hoàn thiện hiệu ứng | Thế giới/UI | Viewport, camera biên, minimap, hiệu ứng không chặn tick | UX theo map và mode |
-| FR58–FR62 | EXP/level, ba realm, kinh mạch, đột phá và tăng stats | Chưa có progression bền vững | Thiếu/hoãn | Seed realm ở Phase 3, cơ chế tăng trưởng sau | Phase 3 danh mục → tu luyện | 9 tầng, điều kiện và atomic breakthrough | Công thức, tài nguyên, xác suất |
+| FR58–FR62 | EXP/level, ba cảnh giới, kinh mạch, đột phá và chỉ số | EXP và cảnh giới bền vững, mốc kinh mạch dẫn xuất | FR60 và FR62 một phần | Level riêng, 9 tầng mỗi cảnh giới, chi phí và chỉ số server | Linh Đài và HUD Bích Lâm | Điều kiện Q003, cấp, nguyên liệu, ví, đột phá và recovery | Phân bổ kinh mạch, hình thái và cân bằng |
 | FR63–FR67 | Inventory, sử dụng/equip, tính lại stats, cường hóa | Chưa có inventory bền vững | Hoãn | Bảng vật phẩm, giao dịch equip/enhance | Túi đồ và trang bị | Owner, slot, rollback, cập nhật stats đúng | Quy tắc item/slot/cường hóa |
 | FR68–FR71 | Chat, mời/tham gia/rời nhóm và phối hợp | Có nhiều người trong arena, chưa có party/channel | Hoãn | Membership, ACL, chat và hỗ trợ đồng đội | Tổ đội và liên lạc | Quyền kênh, lời mời hết hạn, không trùng membership | Vai trò và nhóm/kênh |
 | FR72–FR75 | Raid nhiều giai đoạn, 1v1/3v3, mùa giải và cân bằng | Có PvP thử nghiệm, chưa có raid, matchmaking hoặc rating | Hoãn | Raid/season/match/rating và công bằng | Raid và PvP xếp hạng | Contribution, team, result/rating một lần | Match rules, balance và season |
-| FR76–FR77 | Chợ và lịch sử/toàn vẹn giao dịch | Chưa có chợ | Hoãn | Escrow, lịch sử giá, transaction mua bán | Chợ | Đồng thời, retry, ví/item nhất quán | Thuế, giá và idempotency |
+| FR76–FR77 | Chợ và lịch sử/toàn vẹn giao dịch | Shop NPC có biên nhận giao dịch | FR77 một phần, FR76 hoãn | Ví, túi và biên nhận mua NPC cùng commit | Cửa hàng Mộc Linh | Đồng thời, retry, ví/item nhất quán | Chợ người chơi, escrow, lịch sử giá và thuế |
 | FR78–FR79 | Bang hội và công thành | Chưa có | Hoãn | Thành viên, lãnh thổ, siege | Bang hội/công thành | Quyền hội, một kết quả, cập nhật lãnh thổ | Quy tắc hội và siege |
 
 Dùng [lộ trình DB](DATABASE_IMPLEMENTATION_ROADMAP.md) khi mở các nhóm hoãn. BR58 cần chính sách riêng cho kết nối lại trong chiến đấu để kết quả server vẫn có hiệu lực khi socket đã mất.
@@ -165,3 +165,24 @@ Chuỗi nhiệm vụ là nội dung gameplay bổ sung cho phạm vi FR/BR hiệ
 | FR63–FR67 | Lát cắt stack, đổi ô, trang bị, tháo và dùng đan. Chỉ số hiệu dụng được dùng trong chiến đấu Bích Lâm. Nâng cấp trang bị nằm ngoài lát cắt. |
 
 [Thiết kế và kết quả](LOOT_INVENTORY_EQUIPMENT.md)
+
+## Accelerated Package 03B
+
+| Yêu cầu hiện có | Bằng chứng bổ sung |
+| --- | --- |
+| FR11–FR17, BR10–BR15, BR55–BR60 | Shop kiểm chủ, controller, ACK, lease và vị trí server. Loopback kiểm phạm vi, đọc biên nhận đúng chủ và resume. |
+| FR63–FR66 | Gộp stack và giữ giới hạn túi 30 ô khi mua. Chrome mua đan và trang bị kiếm từ hành trang, công hiệu dụng 12 → 17. |
+| FR76–FR77 | FR77 có bằng chứng cho giao dịch NPC với giá server, ví BIGINT và biên nhận chống ghi lặp. FR76 và chợ người chơi vẫn hoãn. |
+
+[Thiết kế và bằng chứng](NPC_SHOP_ECONOMY.md)
+
+## Accelerated Package 04
+
+| Yêu cầu | Bằng chứng bổ sung |
+| --- | --- |
+| FR58–FR59, FR61 | EXP và level độc lập với Luyện Khí, Trúc Cơ và Kim Đan. SQL thử Q003, điều kiện tài nguyên, đột phá hai ranh giới, trần và chống lặp. |
+| FR60 | ID nút, điều kiện nút trước, mốc tầng và trạng thái mở do server chiếu. Phân bổ và nâng cấp từng nút còn mở. |
+| FR62 | Trần HP/MP và sát thương Bích Lâm dùng cộng điểm tu luyện. Hình thái riêng theo tiến trình còn mở. |
+| BR10–BR15, BR55–BR60 | Scope nhân vật, controller và ACK, phạm vi Linh Đài, CAS vị trí, khôi phục sau mất phản hồi và khởi động lại. Các giới hạn Phase 3 giữ theo báo cáo. |
+
+[Thiết kế và bằng chứng](CULTIVATION_REALM_PROGRESSION.md)

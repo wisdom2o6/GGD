@@ -1,5 +1,6 @@
 import type { PlayerSnapshot } from '../../shared/protocol.ts';
 import type { CharacterProgress } from '../../shared/rpg.ts';
+import { MERIDIANS, cultivationBonus, isCultivationPosition, unlockedMeridians } from '../../shared/cultivation.ts';
 import { JADE_FOREST } from '../../shared/worldMap.ts';
 import { node } from './dom.ts';
 
@@ -62,6 +63,15 @@ export function createRpgHud(name: string) {
       exp.set(required ? progress.experience + '/' + required : progress.experience + ' · Cấp tối đa',
         required ? Number(available < required ? available : required) / Number(required) : 1);
       const { base, effective } = progress;
+      const cultivation = { realm: progress.realmCode, stage: progress.realmStage };
+      const cultivationRows = [];
+      if (isCultivationPosition(cultivation)) {
+        const bonus = cultivationBonus(cultivation);
+        cultivationRows.push(
+          ['Tu luyện', '+' + bonus.maxHp + ' HP · +' + bonus.maxMp + ' MP · +' + bonus.attack + ' Công · +' + bonus.defense + ' Thủ'],
+          ['Mốc kinh mạch', unlockedMeridians(cultivation).length + '/' + MERIDIANS.length],
+        );
+      }
       list.replaceChildren(...[
         ['Sinh lực gốc / tối đa', base.baseHp + ' / ' + effective.maxHp],
         ['Linh lực gốc / tối đa', base.baseMp + ' / ' + effective.maxMp],
@@ -70,6 +80,7 @@ export function createRpgHud(name: string) {
         ['Tỷ lệ chí mạng', (base.criticalRate * 100).toLocaleString('vi-VN') + '%'],
         ['Hệ số chí mạng', base.criticalDamage.toLocaleString('vi-VN') + '×'],
         ['Tốc độ hiệu dụng', effective.moveSpeed.toLocaleString('vi-VN')],
+        ...cultivationRows,
       ].flatMap(([label, value]) => [node('dt', undefined, label), node('dd', undefined, value)]));
     },
   };

@@ -15,6 +15,14 @@ function installProbe() {
         const pkt = JSON.parse(event.data);
         if (pkt.type === 'welcome') p.welcomes.push(pkt);
         if (pkt.type === 'inventory_state') { p.inventory = pkt.inventory; p.inventoryFrames++; }
+        if (pkt.type === 'shop_result') {
+          p.shopResult = pkt;
+          if (p.dropShopResult && pkt.status === 'committed') {
+            p.dropShopResult = false;
+            event.stopImmediatePropagation();
+            this.close(4002, 'Shop fixture lost response');
+          }
+        }
         if (pkt.type === 'character_progress') p.progress = pkt.progress;
         if (pkt.t !== 's1' || !pkt.e) return;
         const index = pkt.p.findIndex(row => row[0] === p.welcomes.at(-1)?.playerId);
@@ -28,6 +36,7 @@ function installProbe() {
       if (p.socket === this) {
         const pkt = JSON.parse(data);
         if (pkt.type === 'inventory_action') p.sent.push(pkt);
+        if (pkt.type.startsWith('shop_')) p.sent.push(pkt);
         if (pkt.type === 'input') p.inputs.push({ move: pkt.move, action: pkt.action });
       }
       super.send(data);
@@ -35,6 +44,7 @@ function installProbe() {
   };
 }
 
+const shopMode = process.argv.includes('--shop');
 await runUiBrowser(process.argv[2] ?? 'benchmarks/results/inventory/browser', async browser => {
   const { result, fixture, appOrigin, until, pass, send, evaluate, screen, click, navigate, size, screenshot, login, key, stopBackend, restartBackend } = browser;
   const started = performance.now();
@@ -146,6 +156,51 @@ await runUiBrowser(process.argv[2] ?? 'benchmarks/results/inventory/browser', as
   await click('Nhận hành trang từ Mộc Linh');
   await ready("bagProbe.inventory.starterClaimed && bagProbe.inventory.items.some(r => r.code === 'THANH_PHONG_KIEM')", 'starter supplies committed');
   await screenshot('inventory-30-slots');
+  if (shopMode) {
+    await tap('Escape', 'Escape');
+    const openShop = async () => {
+      await tap('KeyF', 'f');
+      await ready("document.querySelector('.quest-panel[open] .quest-list button')?.textContent === 'Cửa hàng Mộc Linh'",
+        'Mộc Linh dialogue with shop option');
+      await click('Cửa hàng Mộc Linh');
+      await ready("document.querySelectorAll('.shop-product').length === 6", 'catalog over WebSocket');
+    };
+    await openShop();
+    const moveMark = await evaluate('bagProbe.inputs.length');
+    await tap('KeyD', 'd');
+    await tap('Digit2', '2');
+    await delay(200);
+    assert(await evaluate(`bagProbe.inputs.slice(${moveMark}).every(i => !i.action && i.move.x === 0 && i.move.y === 0)`));
+    const before = await evaluate("bagProbe.inventory.items.find(item => item.code === 'HOI_LINH_DAN').quantity");
+    await click('Hồi Linh Đan', '.shop-product button');
+    await click('Xem lại đơn mua');
+    await screenshot('shop-confirmation');
+    const admissionCount = await evaluate('bagProbe.welcomes.length');
+    await evaluate('bagProbe.dropShopResult = true');
+    await click('Xác nhận mua');
+    await ready('bagProbe.welcomes.length > ' + admissionCount, 'reconnect after lost purchase result');
+    await screen('IN_WORLD');
+    await ready(`bagProbe.inventory.balance === '0' && bagProbe.inventory.items.find(item => item.code === 'HOI_LINH_DAN').quantity === ${before + 1}`,
+      'exact debit and merged consumable after reconnect');
+    await openShop();
+    await ready("document.querySelector('.shop-panel .quest-feedback').textContent.includes('Đã mua')", 'same transaction confirmed by receipt');
+    const requests = await evaluate("bagProbe.sent.filter(p => p.type === 'shop_buy' || p.type === 'shop_status')");
+    assert.deepEqual(requests.map(p => p.type), ['shop_buy', 'shop_status']);
+    assert.equal(requests[0].requestId, requests[1].requestId);
+    await screenshot('shop-recovered-purchase');
+    const settled = await evaluate('bagProbe.inventory.items');
+    await click('Thanh Mộc Y', '.shop-product button');
+    await click('Xem lại đơn mua');
+    await click('Xác nhận mua');
+    await ready("document.querySelector('.shop-panel .quest-feedback').textContent.includes('Không đủ Linh Thạch')", 'authoritative insufficient funds');
+    assert.equal(await evaluate('bagProbe.inventory.balance'), '0');
+    assert.deepEqual(await evaluate('bagProbe.inventory.items'), settled);
+    await screenshot('shop-insufficient-funds');
+    await tap('Escape', 'Escape');
+    assert(await evaluate("document.activeElement.id === 'gameCanvas' && !document.querySelector('dialog[open]')"));
+    await tap('KeyB', 'b');
+    pass('Chrome confirmed a five-stone purchase after a lost response, merged the consumable, rejected unaffordable equipment and restored focus');
+  }
   await evaluate("document.querySelector('[data-item=THANH_PHONG_KIEM]').click()");
   await click('Trang bị', '[data-inventory-focus=equip]');
   await ready("bagProbe.progress.effective.attack === 17 && bagProbe.inventory.items.some(r => r.equipped === 'WEAPON')", 'effective attack 17');
@@ -176,24 +231,32 @@ await runUiBrowser(process.argv[2] ?? 'benchmarks/results/inventory/browser', as
 
   await leave();
   await enter();
-  await ready("bagProbe.inventory.balance === '5' && bagProbe.progress.effective.attack === 17", 'fresh admission');
+  const expectedBalance = shopMode ? '0' : '5';
+  await ready(`bagProbe.inventory.balance === '${expectedBalance}' && bagProbe.progress.effective.attack === 17`, 'fresh admission');
   await leave();
   await stopBackend();
   await restartBackend();
   await enter();
-  await ready("bagProbe.inventory.balance === '5' && bagProbe.progress.effective.attack === 17 && bagProbe.inventory.items.some(r => r.equipped === 'WEAPON')",
+  await ready(`bagProbe.inventory.balance === '${expectedBalance}' && bagProbe.progress.effective.attack === 17 && bagProbe.inventory.items.some(r => r.equipped === 'WEAPON')`,
     'restart restored wallet, inventory and equipment');
   await tap('KeyC', 'c');
   await screenshot('equipment-restored');
 
   const { rows: [wallet] } = await fixture.query('SELECT linh_thach,starter_claimed FROM character_wallets WHERE character_id = $1', [id]);
-  assert.deepEqual(wallet, { linh_thach: '5', starter_claimed: true });
+  assert.deepEqual(wallet, { linh_thach: expectedBalance, starter_claimed: true });
   const { rows: items } = await fixture.query('SELECT item_code, quantity, equipped_slot FROM inventory_items WHERE character_id = $1 ORDER BY item_code', [id]);
   assert(items.some(item => item.item_code === 'LINH_THAO' && item.quantity === 1));
   assert(items.some(item => item.item_code === 'THANH_PHONG_KIEM' && item.equipped_slot === 'WEAPON'));
   assert.equal(items.filter(row => row.item_code === 'HOI_LINH_DAN').reduce((s, r) => s + r.quantity, 0), bottles - 1);
   const { rows: [effects] } = await fixture.query('SELECT count(*)::int AS count FROM character_inventory_operations WHERE character_id = $1 AND effect IS NOT NULL', [id]);
   assert.equal(effects.count, 1);
+  if (shopMode) {
+    const { rows: receipts } = await fixture.query(`SELECT request_id, fingerprint FROM character_inventory_operations
+      WHERE character_id = $1 AND fingerprint LIKE 'purchase:%'`, [id]);
+    const requestId = await evaluate("bagProbe.sent.find(p => p.type === 'shop_buy').requestId");
+    assert.deepEqual(receipts, [{ request_id: requestId, fingerprint: 'purchase:moc-linh-supplies:HOI_LINH_DAN:1:5' }]);
+    result.shop = { receipts, restoredBalance: wallet.linh_thach, purchased: 'HOI_LINH_DAN', added: 1 };
+  }
   assert.deepEqual(await readCharacter(), { ...initial, level: 2, experience: '5' });
   result.inventory = { seconds: (performance.now() - started) / 1000, wallet, items, effectReceipts: effects.count };
   pass('Fresh admission and backend restart restored weapon, materials and wallet, independent PostgreSQL check passed');

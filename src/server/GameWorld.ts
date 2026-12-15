@@ -1,3 +1,4 @@
+import { CULTIVATION_QUIET_MS, isCultivationPosition, type CultivationPosition } from '../shared/cultivation.ts';
 import { randomUUID } from 'node:crypto';
 import { AIR_COMBO, BASIC_COMBO, DUMMY_ATTACK, isAttackPhase, isParryPhase } from '../shared/combat.ts';
 import {
@@ -57,6 +58,7 @@ interface WorldPlayer {
   progress?: CharacterProgress;
   equipment?: Partial<EffectiveStats>;
   nextConsumableAt?: number;
+  lastCombatAt?: number;
   nextResourceNotice: number;
 }
 
@@ -130,7 +132,7 @@ export class GameWorld {
     const { x, y } = this.forest && position && !validWorldPosition(JADE_FOREST, position)
       ? this.spawnPosition(slot) : position ?? this.spawnPosition(slot);
     const player = new Player(x, y);
-    if (progress && equipment && this.forest) progress = { ...progress, effective: effectiveStats(progress.base, progress.level, equipment) };
+    if (progress && this.forest) progress = { ...progress, effective: this.deriveStats(progress, equipment) };
     if (progress) this.applyStats(player, progress, true);
     this.players.set(id, {
       player,
@@ -165,12 +167,18 @@ export class GameWorld {
 
   progression(id: string) { return this.players.get(id)?.progress; }
 
+  private deriveStats(progress: CharacterProgress, equipment?: Partial<EffectiveStats>) {
+    const position = { realm: progress.realmCode, stage: progress.realmStage };
+    return effectiveStats(progress.base, progress.level, equipment,
+      this.forest && isCultivationPosition(position) ? position : undefined);
+  }
+
   updateProgress(id: string, progress: Progress) {
     const entry = this.players.get(id);
     if (!entry?.progress) return;
     entry.progress = { ...entry.progress, ...progress,
       nextLevelExp: requiredExperience(progress.level)?.toString() ?? null,
-      effective: effectiveStats(entry.progress.base, progress.level, entry.equipment) };
+      effective: this.deriveStats({ ...entry.progress, ...progress }, entry.equipment) };
     this.applyStats(entry.player, entry.progress, false);
     return entry.progress;
   }
@@ -180,6 +188,20 @@ export class GameWorld {
     if (!this.forest || !entry?.progress) return;
     entry.equipment = equipment;
     return this.updateProgress(id, entry.progress);
+  }
+
+  updateCultivation(id: string, position: CultivationPosition, name: string) {
+    const entry = this.players.get(id);
+    if (!this.forest || !entry?.progress) return;
+    entry.progress = { ...entry.progress, realm: name, realmCode: position.realm, realmStage: position.stage };
+    return this.updateProgress(id, entry.progress);
+  }
+
+  canCultivate(id: string) {
+    const entry = this.players.get(id);
+    return !!entry && this.canInteract(id, 'spirit-altar') &&
+      (entry.player.state === 'IDLE' || entry.player.state === 'MOVE') &&
+      performance.now() - (entry.lastCombatAt ?? -Infinity) >= CULTIVATION_QUIET_MS;
   }
 
   canManageInventory(id: string) { return this.forest && (this.players.get(id)?.player.hp ?? 0) > 0; }
@@ -207,9 +229,9 @@ export class GameWorld {
     };
   }
 
-  canInteract(id: string, target: TargetId) {
+  canInteract(id: string, target: TargetId, mapId = JADE_FOREST.id) {
     const player = this.players.get(id)?.player;
-    return this.forest && !!player && withinInteraction(JADE_FOREST.code, target,
+    return this.forest && mapId === JADE_FOREST.id && !!player && withinInteraction(JADE_FOREST.code, target,
       { ...player.pos, hp: player.hp, z: player.z });
   }
 
@@ -684,7 +706,16 @@ export class GameWorld {
 
   private recordEvent(event: Omit<CombatHit, 'id' | 'tick'> | Omit<ParrySuccess, 'id' | 'tick'> | Omit<ProjectileHit, 'id' | 'tick'>,
     projectileOrigin?: ActionOrigin) {
-    if (event.type !== 'PARRY_SUCCESS' && event.damage > 0) this.onDamage?.(event.attackerId, event.targetId);
+    if (event.type !== 'PARRY_SUCCESS' && event.damage > 0) {
+      if (this.forest) {
+        const now = performance.now();
+        const attacker = this.players.get(event.attackerId);
+        const target = this.players.get(event.targetId);
+        if (attacker) attacker.lastCombatAt = now;
+        if (target) target.lastCombatAt = now;
+      }
+      this.onDamage?.(event.attackerId, event.targetId);
+    }
     const counts = this.metrics?.counts;
     if (counts) {
       if (event.type === 'MELEE_HIT') counts.meleeHits++;

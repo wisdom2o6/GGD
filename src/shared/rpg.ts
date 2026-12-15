@@ -1,3 +1,4 @@
+import { cultivationBonus, type CultivationPosition, type RealmCode } from './cultivation.ts';
 export const RPG_PROFILE = {
   levelCap: 100,
   firstLevelExp: 40n,
@@ -20,6 +21,7 @@ export interface CharacterProgress extends Progress {
   name: string;
   realm: string;
   realmStage: number;
+  realmCode?: RealmCode;
   nextLevelExp: string | null;
   base: BaseStats;
   effective: EffectiveStats;
@@ -69,13 +71,15 @@ export function experienceDifference(before: Progress, after: Progress): bigint 
   return difference;
 }
 
-export function effectiveStats(base: BaseStats, level: number, bonus: Partial<EffectiveStats> = {}): EffectiveStats {
+export function effectiveStats(base: BaseStats, level: number, bonus: Partial<EffectiveStats> = {},
+  cultivation?: CultivationPosition): EffectiveStats {
   const growth = Math.min(level, RPG_PROFILE.levelCap) - 1;
+  const realm = cultivation ? cultivationBonus(cultivation) : undefined;
   return {
-    maxHp: Math.max(1, Math.round(base.baseHp + growth * RPG_PROFILE.hpPerLevel + (bonus.maxHp ?? 0))),
-    maxMp: Math.max(0, Math.round(base.baseMp + growth * RPG_PROFILE.mpPerLevel + (bonus.maxMp ?? 0))),
-    attack: Math.max(0, base.baseAttack + growth * RPG_PROFILE.attackPerLevel + (bonus.attack ?? 0)),
-    defense: Math.max(0, base.baseDefense + growth * RPG_PROFILE.defensePerLevel + (bonus.defense ?? 0)),
+    maxHp: Math.max(1, Math.round(base.baseHp + growth * RPG_PROFILE.hpPerLevel + (bonus.maxHp ?? 0) + (realm?.maxHp ?? 0))),
+    maxMp: Math.max(0, Math.round(base.baseMp + growth * RPG_PROFILE.mpPerLevel + (bonus.maxMp ?? 0) + (realm?.maxMp ?? 0))),
+    attack: Math.max(0, base.baseAttack + growth * RPG_PROFILE.attackPerLevel + (bonus.attack ?? 0) + (realm?.attack ?? 0)),
+    defense: Math.max(0, base.baseDefense + growth * RPG_PROFILE.defensePerLevel + (bonus.defense ?? 0) + (realm?.defense ?? 0)),
     moveSpeed: Math.max(1, Math.min(900, base.moveSpeed + (bonus.moveSpeed ?? 0))),
   };
 }

@@ -4,6 +4,8 @@ import { COMPACT_SUBPROTOCOL, decodeServerObject } from '../../src/shared/snapsh
 import { AUTH_COMPACT_PROTOCOL, AUTH_LEGACY_PROTOCOL, AUTH_PATH, parseAuthServer } from '../../src/shared/authProtocol.ts';
 import { AUTH_INVENTORY_PROTOCOL, parseInventoryState } from '../../src/shared/inventoryProtocol.ts';
 import { AUTH_QUEST_PROTOCOL, parseQuestServer } from '../../src/shared/questProtocol.ts';
+import { parseShopServer } from '../../src/shared/shopProtocol.ts';
+import { parseCultivationServer } from '../../src/shared/cultivationProtocol.ts';
 import { Samples } from '../../src/server/metrics/ServerMetrics.ts';
 
 // Delay complete JSON messages in FIFO order at the load client boundary.
@@ -144,6 +146,27 @@ export class LoadClient {
               if (this.inventoryReplies.size >= 16) this.inventoryReplies.delete(this.inventoryReplies.keys().next().value);
               this.inventoryReplies.set(inventory.requestId, inventory.type);
             }
+            return;
+          }
+          const shop = auth?.inventory && parseShopServer(object);
+          if (shop) {
+            if (shop.type === 'shop_result') {
+              this.shopReplies ??= [];
+              if (this.shopReplies.length === 16) this.shopReplies.shift();
+              this.shopReplies.push(shop);
+            } else this.shopAccess = shop;
+            return;
+          }
+          const cultivation = auth?.inventory && parseCultivationServer(object);
+          if (cultivation) {
+            if (cultivation.type === 'cultivation_result') {
+              this.cultivationReplies ??= [];
+              if (this.cultivationReplies.length === 16) this.cultivationReplies.shift();
+              this.cultivationReplies.push(cultivation);
+            } else if (cultivation.type === 'cultivation_state') {
+              this.cultivation = cultivation.view;
+              if (cultivation.opened) this.altarOpen = true;
+            } else this.altarOpen = false;
             return;
           }
           const quest = (auth?.quests || auth?.inventory) && parseQuestServer(object);

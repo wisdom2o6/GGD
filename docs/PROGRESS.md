@@ -200,3 +200,14 @@ Xem kết quả quyền runtime, browser, dependency audit và compact PvP tại
 - Migration 009 thêm kho đồ, ví, sổ loot và biên nhận thao tác. Loot đi cùng giao dịch cấp EXP quái. Scope nhân vật và khóa dòng dùng chung với tiến trình, còn vị trí vẫn ghi CAS riêng.
 - Chrome headless kiểm loot trên mặt đất, túi 30 ô, linh lực đã tiêu rồi hồi bằng đan, công 12 → 17, tháo/lắp, resume, vào mới và backend restart. PostgreSQL đối chiếu ví, vật phẩm, kiếm đang đeo và một biên nhận dùng đan. [Chi tiết](design/LOOT_INVENTORY_EQUIPMENT.md)
 - Typecheck/build, 194/194 test thường, 68/68 DB/WebSocket đạt. Các lượt 2/8/64 client chạy 15,079–15,101 giây, qua kiểm chủ loot, nhặt đồng thời và resume, với 0 lỗi frame và 0 ngắt ngoài dự kiến.
+
+## Accelerated Package 03B · Cửa hàng Mộc Linh
+
+- Hoàn thành vòng hạ Linh Thú, nhặt Linh Thạch, mua đan, dùng đan và trang bị. Biên nhận trên schema 009 cho phép phục hồi lượt mua sau mất phản hồi, reconnect và khởi động lại backend. Ví, túi và biên nhận được đối chiếu bằng SQL trên fixture.
+- Typecheck/build đạt, 196/196 test thường và 74/74 DB/WebSocket đạt. Chrome headless và loopback 2/8/64 client đạt. Phase 3 vẫn **CONDITIONALLY ACCEPTED** với các hạng mục 3.7D còn mở. [Báo cáo và lệnh tái lập](design/NPC_SHOP_ECONOMY.md)
+
+## Accelerated Package 04 · Tu luyện và cảnh giới
+
+- Tu luyện tại Linh Đài sau Q003, ba cảnh giới chín tầng, hai lần đột phá và sáu mốc kinh mạch. PostgreSQL ghi cảnh giới, trừ ví/vật liệu và ghi biên nhận cùng giao dịch trên schema 009.
+- Typecheck/build, 199/199 test thường và 80/80 DB/WebSocket đạt. Chrome đi qua Q001–Q003, thu thập trong gameplay, lên Luyện Khí 2, khôi phục biên nhận sau mất phản hồi và xác minh trạng thái sau restart. Phase 3 giữ **CONDITIONALLY ACCEPTED** với các hạng mục 3.7D đang mở. [Báo cáo và bằng chứng](design/CULTIVATION_REALM_PROGRESSION.md)
+- Các lượt loopback 2/8/64 client chạy khoảng 30 giây, có kiểm tu luyện trong lúc các socket gửi input. Cả ba lượt có 0 lỗi frame và 0 ngắt ngoài dự kiến.

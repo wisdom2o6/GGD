@@ -69,3 +69,11 @@ Giao dịch cấp EXP quái cập nhật mục tiêu qua chính khóa UUID đờ
 Migration 009 bổ sung lát cắt `item_definitions`, `inventory_items`, `character_wallets`, `character_loot_drops` và `character_inventory_operations`. Catalog runtime giữ mô tả, đan, cấp/hệ phái và modifier. Catalog PostgreSQL giữ code, giới hạn stack và ô trang bị để ràng buộc bản ghi sở hữu. Lát cắt dùng đúng một vị trí túi hoặc ô trang bị trên mỗi dòng. Ví có một cột BIGINT Linh Thạch trong pha một loại tiền. Schema học thuật đầy đủ và các bảng catalog mở rộng giữ trong roadmap.
 
 Loot ghi dưới khóa nhân vật cùng ledger EXP quái và tiến độ mục tiêu. Nhặt đối chiếu chủ, map, expiry, vị trí server, sức chứa và biên nhận. CAS vị trí giữ cột version hiện tại. Fixture nâng cấp từ 008 kiểm khóa ngoại, rollback, COMMIT chưa rõ và cập nhật đồng thời. `ggd_dev` ở 006 sẽ cần 007–009 sau khi có danh tính migration và đợt nâng cấp được duyệt. [Chi tiết giao dịch](LOOT_INVENTORY_EQUIPMENT.md)
+
+## Accelerated Package 03B
+
+Mua cửa hàng NPC dùng cùng khóa dòng của nhân vật và cùng biên nhận `character_inventory_operations` từ 009. Fingerprint mua lưu shop, item, số lượng và tổng tiền đã trừ. Ví BIGINT, vật phẩm và biên nhận nằm trong cùng giao dịch. Kiểm upgrade hiện hành giữ nguyên checksum và tiếp tục dùng fixture cô lập. Migration mới cho cửa hàng chưa cần thiết. [Giao dịch, lưu giữ và kiểm chứng](NPC_SHOP_ECONOMY.md)
+
+## Accelerated Package 04
+
+Tu luyện dùng catalog `realms`, `characters.realm_id`, `realm_stage`, sổ nhiệm vụ 008 và ví/túi/biên nhận 009. Khóa dòng nhân vật tuần tự hóa mọi thay đổi tài nguyên. CAS vị trí ghi riêng phiên bản và tọa độ. Các mốc kinh mạch được chiếu từ cảnh giới, giữ bảng học thuật cho cấp nút và phân bổ tài nguyên trong roadmap. [Transaction và kiểm chứng](CULTIVATION_REALM_PROGRESSION.md)

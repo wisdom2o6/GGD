@@ -162,7 +162,7 @@ export async function runUiBrowser(destination, verify, options = {}) {
     const response = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
     if (response.exceptionDetails) {
       if (/context|navigat/i.test(response.exceptionDetails.text)) return undefined;
-      throw Error('Browser evaluation failed: ' + response.exceptionDetails.text);
+      throw Error('Browser evaluation failed: ' + (response.exceptionDetails.exception?.description ?? response.exceptionDetails.text));
     }
     return response.result.value;
   }

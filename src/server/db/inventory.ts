@@ -2,8 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { INVENTORY_CAPACITY, ITEMS, LOOT_CAPACITY, type EquipmentSlot, type GroundDrop, type InventoryView,
   type ItemCode, type LootCode, type OwnedItem, type Resource } from '../../shared/items.ts';
 import type { InventoryAction, InventoryFailure } from '../../shared/inventoryProtocol.ts';
+import type { Purchase, ShopFailure } from '../../shared/shopProtocol.ts';
 import { JADE_FOREST } from '../../shared/worldMap.ts';
 import { LOOT_RULES, STARTER_SUPPLIES, type LootOutcome } from '../characters/loot.ts';
+import { SHOP, purchaseTerms } from '../characters/shop.ts';
 import { DatabaseError, type Database, type SqlExecutor } from './database.ts';
 import { lockExperienceCharacter, scopeParameters, type CharacterScope } from './experience.ts';
 
@@ -13,11 +15,17 @@ interface Wallet { linh_thach: string; starter_claimed: boolean }
 const toDrop = (row: DropRow): GroundDrop => ({ id: row.id, code: row.item_code ?? 'LINH_THACH', quantity: row.quantity,
   x: row.x, y: row.y, expiresAt: row.expires_at.getTime() });
 
-async function readItems(sql: SqlExecutor, characterId: string) {
+export async function readItems(sql: SqlExecutor, characterId: string) {
   const { rows } = await sql.query<ItemRow>(`SELECT id,item_code,quantity,inventory_slot,equipped_slot
     FROM inventory_items WHERE character_id = $1 ORDER BY inventory_slot NULLS LAST, equipped_slot`, [characterId]);
   return rows.map((row): OwnedItem => ({ id: row.id, code: row.item_code, quantity: row.quantity,
     slot: row.inventory_slot, equipped: row.equipped_slot }));
+}
+
+export async function debitWallet(sql: SqlExecutor, characterId: string, total: string) {
+  const debit = await sql.query(`UPDATE character_wallets SET linh_thach = linh_thach - $2::bigint
+    WHERE character_id = $1 AND linh_thach >= $2::bigint`, [characterId, total]);
+  if (debit.rowCount !== 1) throw new DatabaseError('WALLET_CHANGED');
 }
 
 export async function readInventory(sql: SqlExecutor, characterId: string): Promise<InventoryView> {
@@ -86,6 +94,7 @@ async function addItems(sql: SqlExecutor, characterId: string, current: OwnedIte
 
 type ActResult = { inventory: InventoryView; replay: boolean; effect?: Resource; acquired?: { code: LootCode; quantity: number } } |
   { reason: InventoryFailure };
+type PurchaseResult = { inventory: InventoryView; replay: boolean; total: string } | { reason: ShopFailure };
 
 interface Authorization {
   active: () => boolean;
@@ -109,6 +118,42 @@ export function createInventoryRepository(db: Database) {
           scopeParameters(scope));
         return rowCount ? readInventory(sql, scope.characterId) : undefined;
       }, { background: true, signal });
+    },
+
+    purchase(scope: CharacterScope, purchase: Purchase, authorized: () => boolean, signal: AbortSignal, receiptOnly = false) {
+      return db.transaction(async (sql): Promise<PurchaseResult> => {
+        if (purchase.shop !== SHOP.id) return { reason: 'DENIED' };
+        // The same scoped row lock serializes all inventory and reward mutations.
+        const progress = await lockExperienceCharacter(sql, scope);
+        if (!progress) return { reason: 'DENIED' };
+        const id = scope.characterId;
+        const key = ['purchase', purchase.shop, purchase.item, purchase.quantity, ''].join(':');
+        const { rows: [receipt] } = await sql.query<{ fingerprint: string }>(
+          'SELECT fingerprint FROM character_inventory_operations WHERE character_id = $1 AND request_id = $2',
+          [id, purchase.requestId]);
+        if (receipt) {
+          if (!receipt.fingerprint.startsWith(key)) return { reason: 'CONFLICT' };
+          return { inventory: await readInventory(sql, id), replay: true, total: receipt.fingerprint.slice(key.length) };
+        }
+        if (receiptOnly) return { reason: 'NO_RECEIPT' };
+        if (!SHOP.available || !authorized()) return { reason: 'DENIED' };
+        const terms = purchaseTerms(purchase.item, purchase.quantity);
+        if (terms.reason) return { reason: terms.reason };
+        if (progress.level < terms.minLevel) return { reason: 'LEVEL_REQUIRED' };
+        const { rows: [wallet] } = await sql.query<Wallet>(
+          'SELECT linh_thach,starter_claimed FROM character_wallets WHERE character_id = $1', [id]);
+        if (!wallet || BigInt(wallet.linh_thach) < terms.total) return { reason: 'FUNDS' };
+        const items = await readItems(sql, id);
+        if (!authorized()) return { reason: 'DENIED' };
+        if (!await addItems(sql, id, items, [{ code: purchase.item, quantity: purchase.quantity }])) return { reason: 'FULL' };
+        const total = terms.total.toString();
+        await debitWallet(sql, id, total);
+        await sql.query(`INSERT INTO character_inventory_operations(character_id,request_id,fingerprint)
+          VALUES($1,$2,$3)`, [id, purchase.requestId, key + total]);
+        const inventory = await readInventory(sql, id);
+        if (!authorized()) throw new DatabaseError('SHOP_AUTHORITY_ENDED');
+        return { inventory, replay: false, total };
+      }, { signal, background: true, uncertainCommitCode: 'SHOP_COMMIT_UNKNOWN' });
     },
 
     act(scope: CharacterScope, action: InventoryAction, auth: Authorization, signal: AbortSignal) {

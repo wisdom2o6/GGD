@@ -1,5 +1,5 @@
 import { EQUIPMENT_SLOTS, INVENTORY_CAPACITY, ITEMS, PICKUP_RADIUS, itemIcon, lootName,
-  type GroundDrop, type InventoryView, type OwnedItem } from '../../shared/items.ts';
+  type GroundDrop, type InventoryView, type ItemCode, type OwnedItem } from '../../shared/items.ts';
 import type { InventoryOperation, InventoryServerMessage } from '../../shared/inventoryProtocol.ts';
 import type { PlayerSnapshot } from '../../shared/protocol.ts';
 import type { CharacterProgress } from '../../shared/rpg.ts';
@@ -8,19 +8,19 @@ import { withinInteraction } from '../../shared/quests.ts';
 import { button, node } from './dom.ts';
 
 const slotLabels = { WEAPON: 'Vũ khí', ARMOR: 'Áo giáp', ACCESSORY: 'Phụ kiện' };
-const rarity = { COMMON: 'Phổ thông', UNCOMMON: 'Không phổ thông', RARE: 'Hiếm', EPIC: 'Sử thi' };
+export const rarity = { COMMON: 'Phổ thông', UNCOMMON: 'Không phổ thông', RARE: 'Hiếm', EPIC: 'Sử thi' };
 const feedbackText = { DENIED: 'Thao tác không hợp lệ hoặc đã hết hạn.', FULL: 'Túi đồ đầy.',
   COOLDOWN: 'Đan dược đang hồi.', FULL_RESOURCE: 'Chỉ số này đang đầy.', BUSY: 'Đang lưu. Hãy thử lại.',
   UNAVAILABLE: 'Chưa xác nhận được thao tác. Có thể thử lại.' };
 type Mode = 'bag' | 'equipment';
 type Request = { id: string; operation: InventoryOperation };
 
-function icon(item: OwnedItem) {
+export function inventoryIcon(code: ItemCode) {
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   svg.setAttribute('viewBox', '0 0 24 24');
   svg.setAttribute('aria-hidden', 'true');
   const shape = document.createElementNS('http://www.w3.org/2000/svg', 'use');
-  shape.setAttribute('href', itemIcon(item.code));
+  shape.setAttribute('href', itemIcon(code));
   svg.append(shape);
   return svg;
 }
@@ -157,7 +157,7 @@ export function createInventoryUi(root: HTMLElement, canvas: HTMLCanvasElement,
         cell.setAttribute('aria-pressed', String(!!item && item.id === selected));
         if (item) {
           cell.dataset.item = item.code;
-          cell.append(icon(item), node('span', undefined, String(item.quantity)));
+          cell.append(inventoryIcon(item.code), node('span', undefined, String(item.quantity)));
         }
         grid.append(cell);
       }
@@ -174,7 +174,7 @@ export function createInventoryUi(root: HTMLElement, canvas: HTMLCanvasElement,
         const item = view.items.find(candidate => candidate.equipped === slot);
         const row = action(slotLabels[slot] + ' · ' + (item ? ITEMS[item.code].name : 'Trống'), () => select(item), slot);
         row.dataset.equipped = slot;
-        if (item) row.prepend(icon(item));
+        if (item) row.prepend(inventoryIcon(item.code));
         equipment.append(row);
       }
       contents.append(equipment);

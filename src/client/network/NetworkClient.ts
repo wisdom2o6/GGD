@@ -23,6 +23,9 @@ import type { CharacterClient } from './CharacterClient.ts';
 import type { CharacterProgress } from '../../shared/rpg.ts';
 import { JADE_FOREST } from '../../shared/worldMap.ts';
 import { AUTH_INVENTORY_PROTOCOL, parseInventoryState, type InventoryAction, type InventoryOperation, type InventoryServerMessage } from '../../shared/inventoryProtocol.ts';
+import { parseShopServer, type ShopAction, type ShopClientMessage, type ShopServerMessage } from '../../shared/shopProtocol.ts';
+import { parseCultivationServer, type CultivationAction, type CultivationClientMessage,
+  type CultivationServerMessage } from '../../shared/cultivationProtocol.ts';
 import { AUTH_QUEST_PROTOCOL, parseQuestServer, type QuestClientMessage, type QuestOperation, type QuestServerMessage } from '../../shared/questProtocol.ts';
 import { CombatFeedback } from './CombatFeedback.ts';
 import type { ConnectionEvent } from './connectionEvents.ts';
@@ -55,6 +58,9 @@ export class NetworkClient {
   questEnabled = false;
   inventoryEnabled = false;
   onInventory?: (message: InventoryServerMessage) => void;
+  onShop?: (message: ShopServerMessage) => void;
+  onCultivation?: (message: CultivationServerMessage) => void;
+  onProgress?: () => void;
   onQuest?: (message: QuestServerMessage) => void;
   progress?: CharacterProgress;
   notice?: { text: string; expiresAt: number };
@@ -238,6 +244,10 @@ export class NetworkClient {
       if (this.synchronized && this.inventoryEnabled) {
         const inventory = parseInventoryState(object);
         if (inventory) { this.onInventory?.(inventory); return; }
+        const shop = parseShopServer(object);
+        if (shop) { this.onShop?.(shop); return; }
+        const cultivation = parseCultivationServer(object);
+        if (cultivation) { this.onCultivation?.(cultivation); return; }
       }
       if (this.synchronized && this.questEnabled) {
         const quest = parseQuestServer(object);
@@ -261,6 +271,7 @@ export class NetworkClient {
           } else socket.close(4002, 'Synchronization unavailable');
         } else if (control.type === 'character_progress' && this.synchronized && this.forest) {
           this.progress = control.progress;
+          this.onProgress?.();
           if (control.gained) this.notice = { text: '+' + control.gained + ' EXP', expiresAt: performance.now() + 3000 };
         } else if (control.type === 'skill_rejected' && this.synchronized && this.forest) {
           this.notice = { text: 'Không đủ linh lực', expiresAt: performance.now() + 1500 };
@@ -474,7 +485,16 @@ export class NetworkClient {
     return this.inventoryEnabled && this.synchronized && this.send({ version: PROTOCOL_VERSION, type: 'inventory_action', requestId, ...action });
   }
 
-  private send(message: ClientMessage | AuthClientMessage | CharacterJoin | QuestClientMessage | InventoryAction) {
+  sendShop(action: ShopAction) {
+    return this.inventoryEnabled && this.synchronized && this.send({ version: PROTOCOL_VERSION, ...action });
+  }
+
+  sendCultivation(action: CultivationAction) {
+    return this.inventoryEnabled && this.synchronized && this.send({ version: PROTOCOL_VERSION, ...action });
+  }
+
+  private send(message: ClientMessage | AuthClientMessage | CharacterJoin | QuestClientMessage |
+    InventoryAction | ShopClientMessage | CultivationClientMessage) {
     if (this.socket?.readyState === WebSocket.OPEN && this.socket.bufferedAmount < MAX_BACKLOG) {
       this.socket.send(JSON.stringify(message));
       return true;

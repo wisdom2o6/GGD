@@ -419,6 +419,27 @@ fieldset > .button { margin-top: var(--space-1); }
 .loot-prompt { font: .85rem var(--font); }
 .loot-toast { bottom: 7rem; background: var(--panel); color: #f5dda8; padding: .45rem .7rem; border-radius: .35rem; }
 .inventory-panel { width: min(36rem, calc(100% - 2rem)); }
+.shop-panel { width: min(46rem, calc(100% - 2rem)); }
+.shop-products { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: var(--space-2); }
+.shop-product button { display: flex; gap: .4rem; align-items: center; text-align: left; width: 100%; }
+.shop-product button[aria-pressed="true"] { outline: 2px solid var(--jade); outline-offset: -2px; }
+.shop-product svg { width: 1.5rem; height: 1.5rem; flex: 0 0 auto; }
+.shop-order:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); margin-top: var(--space-3); }
+.shop-order input { margin-inline-start: .5rem; width: 4.5rem; }
+.shop-toast { bottom: 9.5rem; }
+.cultivation-panel { width: min(39rem, calc(100% - 2rem)); }
+.cultivation-panel h3 { margin: var(--space-2) 0 var(--space-1); }
+.cultivation-stages, .cultivation-meridians, .cultivation-requirements { list-style: none; padding: 0; }
+.cultivation-stages { display: grid; grid-template-columns: repeat(9, 1fr); gap: .25rem; }
+.cultivation-stages li { text-align: center; border: 1px solid var(--line); border-radius: .25rem; padding: .2rem; }
+.cultivation-stages [data-reached], .cultivation-meridians [data-unlocked="true"] { color: var(--jade); }
+.cultivation-stages [aria-current] { border-color: var(--jade); background: var(--field); }
+.cultivation-requirements { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: .35rem; }
+.cultivation-requirements li { display: flex; align-items: center; gap: .35rem; }
+.cultivation-requirements svg { width: 1rem; height: 1rem; }
+.cultivation-meridians { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); gap: .5rem; }
+.cultivation-meridians li { border-inline-start: 2px solid; padding-inline-start: .5rem; font-size: .875rem; }
+.cultivation-meridians small { display: block; color: var(--muted); }
 .inventory-wallet { color: #f5dda8; }
 .inventory-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: .35rem; margin-block: .5rem; }
 .inventory-cell { position: relative; display: grid; place-items: center; min-width: 0; min-height: 2.35rem; aspect-ratio: 1.25;

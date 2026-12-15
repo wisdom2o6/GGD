@@ -264,9 +264,9 @@ export function createCharacterRepository(database: Database) {
           'SELECT id FROM characters WHERE id = $1 AND account_id = $2 FOR SHARE', [id, accountId]);
         if (!locked) return null;
         return find<Pick<CharacterRow, 'map_id' | 'saved_x' | 'saved_y' | 'version' | 'level' | 'experience' | 'realm_id' | 'realm_stage'> &
-          { name: string; realm_name: string; class_code: string; map_code: string; map_type: string; is_active: boolean;
+          { name: string; realm_name: string; realm_code: string; class_code: string; map_code: string; map_type: string; is_active: boolean;
             width: number; height: number; max_stage: number; stats: Omit<CharacterStatsRow, 'character_id'> | null }>(client, `
-        SELECT c.name, r.name AS realm_name, cl.code AS class_code, m.code AS map_code, m.map_type, m.is_active, m.width, m.height,
+        SELECT c.name, r.name AS realm_name, r.code AS realm_code, cl.code AS class_code, m.code AS map_code, m.map_type, m.is_active, m.width, m.height,
           c.map_id, c.saved_x, c.saved_y, c.version, c.level, c.experience, c.realm_id, c.realm_stage, r.max_stage,
           CASE WHEN st.character_id IS NOT NULL THEN json_build_object(
             'base_hp', st.base_hp, 'base_mp', st.base_mp, 'base_attack', st.base_attack, 'base_defense', st.base_defense,

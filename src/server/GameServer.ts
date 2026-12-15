@@ -1,3 +1,6 @@
+import { parseCultivationClient, type CultivationServerMessage } from '../shared/cultivationProtocol.ts';
+import { createCultivationGameplay } from './characters/cultivationGameplay.ts';
+import type { CultivationRepository } from './db/cultivation.ts';
 import { randomUUID } from 'node:crypto';
 import { createServer, type IncomingMessage, type RequestListener } from 'node:http';
 import { WebSocket, WebSocketServer, type RawData } from 'ws';
@@ -17,6 +20,8 @@ import { equipmentBonuses } from '../shared/items.ts';
 import { DatabaseError } from './db/database.ts';
 import type { InventoryRepository } from './db/inventory.ts';
 import { createInventoryGameplay } from './characters/inventoryGameplay.ts';
+import { SHOP } from './characters/shop.ts';
+import { parseShopClient, type ShopServerMessage } from '../shared/shopProtocol.ts';
 import { JADE_FOREST } from '../shared/worldMap.ts';
 import type { Progress } from '../shared/rpg.ts';
 import type { ExperienceReward } from './db/repositories.ts';
@@ -60,6 +65,7 @@ interface ServerOptions {
   persistence?: PersistenceOptions;
   questRepository?: QuestRepository;
   inventoryRepository?: InventoryRepository;
+  cultivationRepository?: CultivationRepository;
   grantExperience?: (input: ExperienceReward, signal: AbortSignal) => Promise<Progress | null>;
   persistenceMetrics?: ServerMetrics;
   securityEvent?: ReportSecurityEvent;
@@ -95,6 +101,7 @@ export async function startGameServer({
   grantExperience,
   questRepository,
   inventoryRepository,
+  cultivationRepository,
   securityEvent,
 }: ServerOptions = {}) {
   if (!Number.isSafeInteger(tickRate) || !Number.isSafeInteger(snapshotRate) ||
@@ -157,6 +164,7 @@ export async function startGameServer({
     owner: forestOwner,
     alive: id => forest?.canManageInventory(id) === true,
     starter: id => forest?.canInteract(id, 'moc-linh') === true,
+    shopRange: id => forest?.canInteract(id, SHOP.npc, SHOP.mapId) === true,
     pickup: (id, drop) => forest?.canPickup(id, drop) === true,
     prepareUse: (id, resource) => forest?.prepareConsumable(id, resource) ?? 'DENIED',
     send(id, message) {
@@ -180,6 +188,21 @@ export async function startGameServer({
     publishProgress,
     publishInventory: inventory ? inventory.publish : undefined,
     log,
+  });
+  const cultivation = cultivationRepository && inventory && rewards && createCultivationGameplay(cultivationRepository, rewards, {
+    owner: forestOwner,
+    inRange: id => forest?.canInteract(id, 'spirit-altar') === true,
+    safe: id => forest?.canCultivate(id) === true,
+    send(id, frame) {
+      const socket = activeSockets.get(id);
+      if (socket?.protocol === AUTH_INVENTORY_PROTOCOL && auth?.hasActiveController(id)) reply(socket, frame);
+    },
+    apply(id, position, name, view, notify) {
+      const progress = forest?.updateCultivation(id, position, name);
+      inventory.publish(id, view, notify);
+      const socket = activeSockets.get(id);
+      if (notify && progress && socket) reply(socket, { version: PROTOCOL_VERSION, type: 'character_progress', progress });
+    },
   });
 
   const worlds = forest ? [world, forest] : [world];
@@ -215,12 +238,15 @@ export async function startGameServer({
     controllerEnded: (socket, code) => reportSocket(socket, 'controller_revoked', code),
     neutralize: id => {
       activeSockets.delete(id);
+      if (inventory) inventory.closeShop(id);
+      if (cultivation) cultivation.close(id);
       (forestOwners.has(id) ? forest : world)?.revokeController(id);
     },
     despawn: id => {
       saves?.remove(id);
       if (quests) quests.remove(id);
       if (inventory) inventory.remove(id);
+      if (cultivation) cultivation.close(id);
       if (forestOwners.delete(id)) forest?.despawn(id);
       else world.despawn(id);
     },
@@ -360,7 +386,8 @@ export async function startGameServer({
     return true;
   }
 
-  function reply(socket: WebSocket, message: ServerMessage | AuthServerMessage | QuestServerMessage | InventoryServerMessage) {
+  function reply(socket: WebSocket, message: ServerMessage | AuthServerMessage | QuestServerMessage |
+    InventoryServerMessage | ShopServerMessage | CultivationServerMessage) {
     return send(socket, JSON.stringify(message));
   }
 
@@ -463,19 +490,32 @@ export async function startGameServer({
     const text = data.toString();
     const object = readObject(text);
     if (auth) {
+      const cultivationAction = parseCultivationClient(object);
+      if (cultivationAction !== undefined) {
+        if (bytes > MAX_CLIENT_MESSAGE_BYTES) { closeSocket(socket, 1009, 'Gameplay message too large'); return; }
+        const id = session.playerId;
+        const ownsController = () => !!id && activeSockets.get(id) === socket && auth.hasActiveController(id);
+        if (!cultivationAction || !cultivation || socket.protocol !== AUTH_INVENTORY_PROTOCOL || !session.world?.forest ||
+            !id || !ownsController()) { rejectMessage(socket, 'INVALID_CULTIVATION_ACTION'); return; }
+        cultivation.act(id, cultivationAction, ownsController);
+        return;
+      }
+      const shopAction = parseShopClient(object);
       const bagAction = parseInventoryAction(object);
-      if (bagAction !== undefined) {
+      if (bagAction !== undefined || shopAction !== undefined) {
         if (bytes > MAX_CLIENT_MESSAGE_BYTES) {
           closeSocket(socket, 1009, 'Gameplay message too large');
           return;
         }
         const id = session.playerId;
-        if (!bagAction || !inventory || socket.protocol !== AUTH_INVENTORY_PROTOCOL || !id || !session.world?.forest ||
+        if ((!bagAction && !shopAction) || !inventory || socket.protocol !== AUTH_INVENTORY_PROTOCOL || !id || !session.world?.forest ||
             activeSockets.get(id) !== socket || !auth.hasActiveController(id)) {
-          rejectMessage(socket, 'INVALID_INVENTORY_ACTION');
+          rejectMessage(socket, shopAction !== undefined ? 'INVALID_SHOP_ACTION' : 'INVALID_INVENTORY_ACTION');
           return;
         }
-        inventory.act(id, bagAction, () => activeSockets.get(id) === socket && !!auth?.hasActiveController(id));
+        const ownsController = () => activeSockets.get(id) === socket && !!auth.hasActiveController(id);
+        if (shopAction) inventory.shop(id, shopAction, ownsController);
+        else if (bagAction) inventory.act(id, bagAction, ownsController);
         return;
       }
       const quest = parseQuestClient(object);
@@ -502,6 +542,7 @@ export async function startGameServer({
               if (progress) reply(socket, { version: PROTOCOL_VERSION, type: 'character_progress', progress });
               if (quests) quests.sync(id);
               if (inventory) inventory.sync(id);
+              if (cultivation) cultivation.sync(id);
             }
           }
           metrics?.observe('authSyncMs', performance.now() - session.connectedAt);
@@ -649,6 +690,8 @@ export async function startGameServer({
         metrics.observe('schedulingDelayMs', accumulatedMs - stepMs + (elapsed - admitted) + (stepStarted - now));
       }
       for (const currentWorld of worlds) currentWorld.step(stepMs / 1000, now);
+      if (inventory) inventory.closeOutOfRange();
+      if (cultivation) cultivation.closeOutOfRange();
       saves?.observe();
       if (metrics) metrics.observe('simulationMs', performance.now() - stepStarted);
       steps++;
@@ -819,6 +862,7 @@ export async function startGameServer({
   return {
     port: (server.address() as { port: number }).port,
     readResources,
+    readEconomy: () => inventory ? inventory.readEconomy() : undefined,
     revokeAuthSession: (sessionId: string) => auth?.revoke(sessionId),
     readShutdownPersistence: () => saves ? saves.getShutdownSummary() : undefined,
     close(deadline = performance.now() + SHUTDOWN_DRAIN_MS) {

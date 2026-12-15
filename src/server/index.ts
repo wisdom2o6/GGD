@@ -1,3 +1,4 @@
+import { createCultivationRepository } from './db/cultivation.ts';
 import { startGameServer } from './GameServer.ts';
 import type { GameplayAuthOptions } from './auth/gameplay.ts';
 import { readAuthConfig } from './auth/config.ts';
@@ -85,7 +86,8 @@ try {
   persistenceMetrics?.reset();
   const server = await startGameServer({ host, port, combatMode, httpListener, authenticated, persistence, persistenceMetrics,
     grantExperience: characters?.grantExperience, questRepository: database ? createQuestRepository(database) : undefined,
-    inventoryRepository: database ? createInventoryRepository(database) : undefined, securityEvent: security?.report });
+    inventoryRepository: database ? createInventoryRepository(database) : undefined,
+    cultivationRepository: database ? createCultivationRepository(database) : undefined, securityEvent: security?.report });
   revokeSession = server.revokeAuthSession;
   console.log(`Game server listening on ${host}:${server.port} (${combatMode})`);
 
@@ -121,7 +123,7 @@ try {
       persistenceMetrics?.stop();
       const counters = metrics && Object.fromEntries(Object.entries(metrics.counters).filter(([name]) => /^(save|finalSave)/.test(name)));
       const report = JSON.stringify({ event: 'game_server_shutdown', durationMs: performance.now() - started,
-        persistence, counters, samples: metrics?.samples, database: db, resources: server.readResources() });
+        persistence, counters, samples: metrics?.samples, database: db, resources: server.readResources(), economy: server.readEconomy() });
       if (db && (db.admitted || db.connections || db.waiting)) security?.report('shutdown_incomplete', 'DATABASE_STILL_ACTIVE');
       await security?.drain(deadline);
       if (process.connected) process.disconnect?.();

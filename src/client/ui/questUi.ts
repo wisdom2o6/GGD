@@ -11,7 +11,7 @@ const errors = { DENIED: 'Tương tác không còn hợp lệ. Hãy kiểm tra k
   BUSY: 'Đang lưu tiến độ. Hãy thử lại.', UNAVAILABLE: 'Chưa xác nhận được dữ liệu nhiệm vụ. Hãy thử lại.' };
 
 export function createQuestUi(root: HTMLElement, canvas: HTMLCanvasElement, send: (action: QuestOperation) => number | undefined,
-  lockInput: (open: boolean) => void) {
+  lockInput: (open: boolean) => void, openShop?: () => void, openCultivation?: () => void) {
   const lifecycle = new AbortController();
   const { signal } = lifecycle;
   let enabled = true;
@@ -123,6 +123,22 @@ export function createQuestUi(root: HTMLElement, canvas: HTMLCanvasElement, send
       }
       return row;
     }));
+    if (target === 'moc-linh' && openShop) {
+      const shop = button('Cửa hàng Mộc Linh', () => {
+        hide(false);
+        openShop();
+      }, 'button secondary', panelButtons.signal);
+      shop.disabled = pending !== undefined;
+      list.prepend(shop);
+    }
+    if (target === 'spirit-altar' && openCultivation) {
+      const cultivate = button('Tu luyện tại Linh Đài', () => {
+        hide(false);
+        openCultivation();
+      }, 'button secondary', panelButtons.signal);
+      cultivate.disabled = pending !== undefined;
+      list.prepend(cultivate);
+    }
     if (focused) (list.querySelector<HTMLButtonElement>('[data-quest-action="' + focused + '"]') ?? close).focus();
   }
 
