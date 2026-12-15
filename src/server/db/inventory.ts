@@ -11,10 +11,11 @@ import { DatabaseError, type Database, type SqlExecutor } from './database.ts';
 import { lockExperienceCharacter, scopeParameters, type CharacterScope } from './experience.ts';
 
 interface ItemRow { id: string; item_code: ItemCode; quantity: number; inventory_slot: number | null; equipped_slot: EquipmentSlot | null }
-interface DropRow { id: string; item_code: ItemCode | null; quantity: number; x: number; y: number; expires_at: Date }
+interface DropRow { map_id: string; id: string; item_code: ItemCode | null; quantity: number; x: number; y: number; expires_at: Date }
 interface Wallet { linh_thach: string; starter_claimed: boolean }
 const toDrop = (row: DropRow): GroundDrop => ({ id: row.id, code: row.item_code ?? 'LINH_THACH', quantity: row.quantity,
-  x: row.x, y: row.y, expiresAt: row.expires_at.getTime() });
+  x: row.x, y: row.y, expiresAt: row.expires_at.getTime(),
+  ...(row.map_id === JADE_FOREST.id ? {} : { mapId: row.map_id }) });
 
 export async function readItems(sql: SqlExecutor, characterId: string) {
   const { rows } = await sql.query<ItemRow>(`SELECT id,item_code,quantity,inventory_slot,equipped_slot
@@ -33,9 +34,9 @@ export async function readInventory(sql: SqlExecutor, characterId: string): Prom
   const items = await readItems(sql, characterId);
   const { rows: [wallet] } = await sql.query<Wallet>(
     'SELECT linh_thach,starter_claimed FROM character_wallets WHERE character_id = $1', [characterId]);
-  const { rows } = await sql.query<DropRow>(`SELECT id,item_code,quantity,x,y,expires_at FROM character_loot_drops
-    WHERE character_id = $1 AND map_id = $2 AND claimed_at IS NULL AND expires_at > clock_timestamp()
-    ORDER BY expires_at,id LIMIT $3`, [characterId, JADE_FOREST.id, LOOT_CAPACITY]);
+  const { rows } = await sql.query<DropRow>(`SELECT id,map_id,item_code,quantity,x,y,expires_at FROM character_loot_drops
+    WHERE character_id = $1 AND claimed_at IS NULL AND expires_at > clock_timestamp()
+    ORDER BY expires_at,id LIMIT $2`, [characterId, LOOT_CAPACITY]);
   return { items, balance: wallet?.linh_thach ?? '0', starterClaimed: wallet?.starter_claimed ?? false, drops: rows.map(toDrop) };
 }
 
@@ -48,7 +49,7 @@ export async function insertDrops(sql: SqlExecutor, characterId: string, source:
     await sql.query(`INSERT INTO character_loot_drops
       (id,source_event_id,character_id,map_id,ordinal,item_code,quantity,x,y,expires_at)
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,clock_timestamp() + $10 * INTERVAL '1 millisecond')`,
-    [drop.id, source, characterId, JADE_FOREST.id, ordinal, drop.code === 'LINH_THACH' ? null : drop.code,
+    [drop.id, source, characterId, outcome.mapId ?? JADE_FOREST.id, ordinal, drop.code === 'LINH_THACH' ? null : drop.code,
       drop.quantity, x, y, LOOT_RULES.lifetimeMs]);
   }
 }
@@ -176,9 +177,9 @@ export function createInventoryRepository(db: Database) {
         let effect: Resource | undefined;
 
         if (action.operation === 'pickup') {
-          const { rows: [row] } = await sql.query<DropRow>(`SELECT id,item_code,quantity,x,y,expires_at
-            FROM character_loot_drops WHERE id = $1 AND character_id = $2 AND map_id = $3
-            AND claimed_at IS NULL AND expires_at > clock_timestamp()`, [action.dropId, id, JADE_FOREST.id]);
+          const { rows: [row] } = await sql.query<DropRow>(`SELECT id,map_id,item_code,quantity,x,y,expires_at
+            FROM character_loot_drops WHERE id = $1 AND character_id = $2
+            AND claimed_at IS NULL AND expires_at > clock_timestamp()`, [action.dropId, id]);
           if (!row || !auth.pickup(toDrop(row))) return { reason: 'DENIED' };
           if (row.item_code) {
             if (!await addItems(sql, id, items, [{ code: row.item_code, quantity: row.quantity }])) return { reason: 'FULL' };

@@ -24,12 +24,13 @@ function resource(label: string) {
   };
 }
 
-export function createRpgHud(name: string) {
+export function createRpgHud(name: string, expanded = false) {
   const element = node('aside', 'rpg-hud');
   element.setAttribute('aria-label', 'Chỉ số trong thế giới');
   const identity = node('strong', undefined, name);
   const realm = node('p');
   const location = node('p', 'rpg-location', JADE_FOREST.name);
+  location.hidden = expanded;
   const school = node('p', 'rpg-school');
   const skills = node('p', 'field-hint');
   const status = node('p', 'field-hint');
@@ -50,7 +51,7 @@ export function createRpgHud(name: string) {
   return {
     element,
     render(progress: CharacterProgress | undefined, player: PlayerSnapshot | undefined,
-      feedback: { expiresAt: number; text: string } | undefined, now: number, combat?: ClassCombatView['players'][number]) {
+      feedback: { expiresAt: number; text: string } | undefined, now: number, combat?: ClassCombatView['players'][number], safe = false) {
       text(notice, feedback && feedback.expiresAt > now ? feedback.text : '');
       if (player?.hp !== undefined && player.maxHp !== undefined) {
         hp.set(player.hp + '/' + player.maxHp, player.hp / player.maxHp);
@@ -65,6 +66,7 @@ export function createRpgHud(name: string) {
         const cost = code === 'SWORD_CULTIVATOR' ? RPG_PROFILE.swordVolleyCost : ADVANCED_SKILLS[CLASS_BINDINGS[code].SKILL_2].mp;
         const cooldown = (ms: number | undefined) => ms ? ' · ' + (Math.ceil(ms / 100) / 10).toLocaleString('vi-VN') + ' giây' : '';
         text(school, profile.name);
+        skills.hidden = safe;
         text(skills, 'Chuột trái · ' + profile.primary + cooldown(combat?.primaryMs) +
           ' | 2 · ' + profile.signature + ' · ' + cost + ' MP' + cooldown(combat?.skillMs));
         text(status, combat?.shielded ? 'Hộ Linh Trận đang giảm sát thương' : '');

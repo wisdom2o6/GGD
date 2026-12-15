@@ -9,7 +9,7 @@ import {
 } from '../shared/config.ts';
 import { Enemy } from './Enemy.ts';
 import { effectiveStats, requiredExperience, RPG_PROFILE, type CharacterProgress, type Progress } from '../shared/rpg.ts';
-import { JADE_FOREST, moveInWorld, obstacleTime, validWorldPosition, type EnemyDefinitionId } from '../shared/worldMap.ts';
+import { JADE_FOREST, TRAVEL_QUIET_MS, moveInWorld, obstacleTime, validWorldPosition, type EnemyDefinitionId, type WorldMap } from '../shared/worldMap.ts';
 import { ITEMS, PICKUP_RADIUS, type GroundDrop, type Resource } from '../shared/items.ts';
 import type { InventoryFailure } from '../shared/inventoryProtocol.ts';
 import type { EffectiveStats } from '../shared/rpg.ts';
@@ -34,7 +34,7 @@ const ZERO_MOVE: Vec2 = { x: 0, y: 0 };
 const DUMMY_SPAWN = { x: WORLD_SIZE.width * 0.65, y: WORLD_SIZE.height * 0.5 };
 const MAX_COOLDOWN_OWNERS = MAX_PLAYERS * 2;
 
-interface DepartedCooldowns {
+export interface DepartedCooldowns {
   dash: number; parry: number; sword: number;
   primary: number; signature: number; recovery: number; until: number;
 }
@@ -87,6 +87,10 @@ function playerSpawn(slot: number): Vec2 {
 
 interface WorldOptions {
   forest?: boolean;
+  map?: WorldMap;
+  sharedProjectiles?: () => number;
+  sharedPlayers?: () => number;
+  cooldowns?: Map<string, DepartedCooldowns>;
   onDefeat?: (playerId: string, generation: string, experience: bigint, definition: EnemyDefinitionId, position: Vec2) => void;
   onInsufficientMp?: (playerId: string) => void;
 }
@@ -95,7 +99,10 @@ export class GameWorld {
   readonly bounds: ArenaBounds;
   private readonly enemies: Enemy[];
   private readonly options: WorldOptions;
-  get forest() { return this.options.forest === true; }
+  readonly map?: WorldMap;
+  get forest() { return !!this.map; }
+  get playerCount() { return this.players.size; }
+  get projectileCount() { return this.projectiles.length; }
   private players = new Map<string, WorldPlayer>();
   private tick = 0;
   private elapsed = 0;
@@ -118,9 +125,11 @@ export class GameWorld {
   constructor(combatMode: CombatMode = 'PVE', metrics?: ServerMetrics, trace?: LatencyTrace,
     onDamage?: (attackerId: string, targetId: string) => void, options: WorldOptions = {}) {
     this.options = options;
-    this.bounds = this.forest ? { width: JADE_FOREST.width, height: JADE_FOREST.height,
-      resolveMovement: (pos, delta, radius) => moveInWorld(JADE_FOREST, pos, delta, radius) } : WORLD_SIZE;
-    this.enemies = this.forest ? JADE_FOREST.enemies.map(spawn => new Enemy(spawn)) : [];
+    this.map = options.map ?? (options.forest ? JADE_FOREST : undefined);
+    if (options.cooldowns) this.departedCooldowns = options.cooldowns;
+    this.bounds = this.map ? { width: this.map.width, height: this.map.height,
+      resolveMovement: (pos, delta, radius) => moveInWorld(this.map!, pos, delta, radius) } : WORLD_SIZE;
+    this.enemies = this.map?.enemies.map(spawn => new Enemy(spawn, this.map)) ?? [];
     this.combatMode = this.forest ? 'PVE' : combatMode;
     this.metrics = metrics;
     this.trace = trace;
@@ -137,7 +146,7 @@ export class GameWorld {
       if (player.bufferedAction) bufferedActions++;
     }
     return {
-      players: this.players.size, livingDummies: Number(this.dummy.hp > 0), formations: this.formations.size,
+      players: this.players.size, livingDummies: Number(!this.map && this.dummy.hp > 0), enemies: this.enemies.length, formations: this.formations.size,
       projectiles: this.projectiles.length, pendingActions, bufferedActions, queuedEvents: this.combatEvents.length,
     };
   }
@@ -150,13 +159,11 @@ export class GameWorld {
     if (advanced && !this.forest) return false;
     const cooldownOwner = this.forest ? characterId : undefined;
     const previous = cooldownOwner ? this.departedCooldowns.get(cooldownOwner) : undefined;
-    if (cooldownOwner && !previous && this.departedCooldowns.size + this.players.size >= MAX_COOLDOWN_OWNERS) return false;
-    const occupied = new Set([...this.players.values()].map(({ spawnSlot }) => spawnSlot));
-    let slot = 0;
-    while (occupied.has(slot)) slot++;
+    if (cooldownOwner && !previous && this.departedCooldowns.size + (this.options.sharedPlayers?.() ?? this.players.size) >= MAX_COOLDOWN_OWNERS) return false;
+    const slot = this.availableSlot();
     if (slot >= MAX_PLAYERS) return false;
 
-    const { x, y } = this.forest && position && !validWorldPosition(JADE_FOREST, position)
+    const { x, y } = this.forest && position && !validWorldPosition(this.map!, position)
       ? this.spawnPosition(slot) : position ?? this.spawnPosition(slot);
     const player = new Player(x, y);
     if (cooldownOwner && previous) {
@@ -186,10 +193,50 @@ export class GameWorld {
     return true;
   }
 
+  private availableSlot() {
+    const occupied = new Set(Array.from(this.players.values(), entry => entry.spawnSlot));
+    let slot = 0;
+    while (occupied.has(slot)) slot++;
+    return slot;
+  }
+
+  canTravel(id: string, portal: Vec2, radius: number, now: number) {
+    const entry = this.players.get(id);
+    if (!entry || !this.map) return false;
+    const { player, advanced } = entry;
+    return player.hp > 0 && player.z <= 1 && (player.state === 'IDLE' || player.state === 'MOVE') &&
+      !entry.actions.length && !player.bufferedAction && !advanced?.cast && (advanced?.recoveryEnd ?? 0) <= this.elapsed &&
+      !this.projectiles.some(shot => shot.ownerId === id) && !this.formations.has(id) &&
+      now - (entry.lastCombatAt ?? -Infinity) >= TRAVEL_QUIET_MS &&
+      Math.hypot(player.pos.x - portal.x, player.pos.y - portal.y) <= radius &&
+      obstacleTime(this.map, player.pos, portal) === Infinity;
+  }
+
+  transfer(id: string, destination: GameWorld, arrival: Vec2) {
+    const entry = this.players.get(id);
+    if (!entry || !destination.map || destination === this || destination.players.has(id) ||
+        !validWorldPosition(destination.map, arrival)) return false;
+    const slot = destination.availableSlot();
+    if (slot >= MAX_PLAYERS) return false;
+
+    this.revokeController(id);
+    this.players.delete(id);
+    entry.player.pos = { ...arrival };
+    entry.spawnSlot = slot;
+    if (entry.advanced) {
+      const offset = destination.elapsed - this.elapsed;
+      entry.advanced.primaryReady += offset;
+      entry.advanced.skillReady += offset;
+      entry.advanced.recoveryEnd += offset;
+    }
+    destination.players.set(id, entry);
+    return true;
+  }
+
   private spawnPosition(slot: number) {
     if (!this.forest) return playerSpawn(slot);
-    return { x: JADE_FOREST.spawn.x + (slot % SPAWN_COLUMNS - 3.5) * 8,
-      y: JADE_FOREST.spawn.y + (Math.floor(slot / SPAWN_COLUMNS) - 3.5) * 8 };
+    return { x: this.map!.spawn.x + (slot % SPAWN_COLUMNS - 3.5) * 8,
+      y: this.map!.spawn.y + (Math.floor(slot / SPAWN_COLUMNS) - 3.5) * 8 };
   }
 
   private applyStats(player: Player, progress: CharacterProgress, refill: boolean) {
@@ -244,9 +291,9 @@ export class GameWorld {
 
   canPickup(id: string, drop: GroundDrop) {
     const player = this.players.get(id)?.player;
-    return this.forest && !!player && player.hp > 0 && player.z <= 24 &&
+    return !!this.map && (drop.mapId ?? JADE_FOREST.id) === this.map.id && !!player && player.hp > 0 && player.z <= 24 &&
       Math.hypot(player.pos.x - drop.x, player.pos.y - drop.y) <= PICKUP_RADIUS &&
-      obstacleTime(JADE_FOREST, player.pos, drop) === Infinity;
+      obstacleTime(this.map!, player.pos, drop) === Infinity;
   }
 
   prepareConsumable(id: string, resource: Resource): InventoryFailure | (() => void) {
@@ -265,9 +312,9 @@ export class GameWorld {
     };
   }
 
-  canInteract(id: string, target: TargetId, mapId = JADE_FOREST.id) {
+  canInteract(id: string, target: TargetId) {
     const player = this.players.get(id)?.player;
-    return this.forest && mapId === JADE_FOREST.id && !!player && withinInteraction(JADE_FOREST.code, target,
+    return !!this.map && !!player && withinInteraction(this.map.code, target,
       { ...player.pos, hp: player.hp, z: player.z });
   }
 
@@ -346,6 +393,7 @@ export class GameWorld {
     entry.input = input;
     entry.inputTime = now;
     if (action) {
+      if (this.map?.combat === 'SAFE' && action.type !== 'JUMP' && action.type !== 'DASH') return;
       if (entry.actions.length === MAX_PENDING_ACTIONS) {
         const dropped = entry.actions.shift()!;
         this.trace?.action('replaced', this.tick, id, dropped);
@@ -408,6 +456,7 @@ export class GameWorld {
         entry.bufferedAction = undefined;
       }
       const action = entry.actions.shift();
+      if (action && action.type !== 'DASH' && action.type !== 'JUMP') entry.lastCombatAt = now;
       if (action) {
         if (entry.advanced && (action.type === 'ATTACK' || action.type === 'SKILL_2')) {
           this.beginClassCast(id, entry, action.type, action.aim, now);
@@ -459,7 +508,7 @@ export class GameWorld {
         spawnVolley: (...shots) => {
           const cast = entry.tracedCombat;
           const origin = cast?.origin.type === 'SKILL_2' ? cast.origin : undefined;
-          if (this.projectiles.length + shots.length > MAX_ACTIVE_PROJECTILES) {
+          if ((this.options.sharedProjectiles?.() ?? this.projectileCount) + shots.length > MAX_ACTIVE_PROJECTILES) {
             if (counts) counts.projectileCapRejections++;
             return;
           }
@@ -495,10 +544,10 @@ export class GameWorld {
       }
     }
 
-    if (this.forest) {
+    if (this.map?.combat === 'PVE') {
       const targets = Array.from(this.players, ([id, entry]) => [id, entry.player] as const);
       for (const enemy of this.enemies) enemy.step(dt, targets, ([id, player]) => this.enemyAttack(enemy, id, player));
-    } else if (this.dummy.hp > 0) this.updateDummy(dt);
+    } else if (!this.map && this.dummy.hp > 0) this.updateDummy(dt);
     // Match offline ordering: new shots move on their spawn tick, newest first, after Dummy.
     const projectileStart = metrics && this.projectiles.length ? performance.now() : undefined;
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
@@ -647,7 +696,7 @@ export class GameWorld {
     let closest = Infinity;
     for (const enemy of this.enemies) {
       const gap = Math.hypot(player.pos.x - enemy.pos.x, player.pos.y - enemy.pos.y);
-      if (gap >= closest || !player.canContact(enemy) || obstacleTime(JADE_FOREST, player.pos, enemy.pos) < Infinity) continue;
+      if (gap >= closest || !player.canContact(enemy) || obstacleTime(this.map!, player.pos, enemy.pos) < Infinity) continue;
       closest = gap;
       target = enemy;
     }
@@ -661,7 +710,7 @@ export class GameWorld {
   private hitEnemyProjectile(dt: number, id: number, ownerId: string, shot: Projectile, origin?: ActionOrigin) {
     const start = shot.advance(dt, this.bounds);
     if (!start) return;
-    let time = obstacleTime(JADE_FOREST, start, shot.pos);
+    let time = obstacleTime(this.map!, start, shot.pos);
     let target: Enemy | undefined;
     for (const enemy of this.enemies) {
       const contact = shot.contactTime(start, enemy);
@@ -725,7 +774,7 @@ export class GameWorld {
     switch (definition.kind) {
       case 'bolt':
       case 'blast': {
-        if (this.projectiles.length >= MAX_ACTIVE_PROJECTILES) {
+        if ((this.options.sharedProjectiles?.() ?? this.projectileCount) >= MAX_ACTIVE_PROJECTILES) {
           if (this.metrics) this.metrics.counts.projectileCapRejections++;
           return;
         }
@@ -746,7 +795,7 @@ export class GameWorld {
           const gap = Math.hypot(x, y);
           if (gap >= closest || gap > definition.range + enemy.radius ||
               Math.abs(normalizeAngle(Math.atan2(y, x) - angle)) > Math.PI * 65 / 180 ||
-              obstacleTime(JADE_FOREST, player.pos, enemy.pos) !== Infinity) continue;
+              obstacleTime(this.map!, player.pos, enemy.pos) !== Infinity) continue;
           target = enemy;
           closest = gap;
         }
@@ -756,7 +805,7 @@ export class GameWorld {
         break;
       }
       case 'ward':
-        if (this.formations.has(id) || this.formations.size >= MAX_PLAYERS || !validWorldPosition(JADE_FOREST, player.pos)) return;
+        if (this.formations.has(id) || this.formations.size >= MAX_PLAYERS || !validWorldPosition(this.map!, player.pos)) return;
         this.formations.set(id, { position: { ...player.pos }, until: this.elapsed + definition.duration });
         break;
     }
@@ -782,7 +831,7 @@ export class GameWorld {
       dy > 0 ? (this.bounds.height - shot.radius - start.y) / dy : dy < 0 ? (shot.radius - start.y) / dy : 1);
     if (limit <= 0) { shot.alive = false; return; }
     shot.pos = { x: start.x + dx * limit, y: start.y + dy * limit };
-    let time = obstacleTime(JADE_FOREST, start, shot.pos, shot.radius);
+    let time = obstacleTime(this.map!, start, shot.pos, shot.radius);
     let target: Enemy | undefined;
     for (const enemy of this.enemies) {
       const contact = shot.contactTime(start, enemy);
@@ -802,7 +851,7 @@ export class GameWorld {
     this.flashClass('explosion', shot.pos);
     for (const enemy of this.enemies) {
       if (!enemy.hp || (enemy !== target && (Math.hypot(enemy.pos.x - shot.pos.x, enemy.pos.y - shot.pos.y) > blast.explosionRadius ||
-          obstacleTime(JADE_FOREST, shot.pos, enemy.pos) !== Infinity))) continue;
+          obstacleTime(this.map!, shot.pos, enemy.pos) !== Infinity))) continue;
       const damage = this.damageEnemy(ownerId, enemy, shot.damage);
       this.recordProjectileHit(id, ownerId, enemy.id, shot, damage);
       if (damage) enemy.slow(blast.slow, blast.slowSeconds);
@@ -839,6 +888,7 @@ export class GameWorld {
 
   private enemyAttack(enemy: Enemy, id: string, player: Player) {
     const entry = this.players.get(id)!;
+    entry.lastCombatAt = performance.now();
     const defense = entry.progress?.effective.defense ?? 5;
     const before = player.hp;
     const angle = Math.atan2(player.pos.y - enemy.pos.y, player.pos.x - enemy.pos.x);

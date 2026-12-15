@@ -462,3 +462,24 @@ fieldset > .button { margin-top: var(--space-1); }
   .quest-sidebar { width: 8rem; bottom: auto; top: 7rem; right: .5rem; }
   .quest-prompt { bottom: auto; top: 4.7rem; }
 }
+
+.region-tools, .region-boss {
+  position: fixed;
+  z-index: 2;
+  display: grid;
+  gap: .4rem;
+  background: #101c28ed;
+  border: 1px solid #547083;
+  border-radius: .45rem;
+  padding: .55rem .75rem;
+  color: #e1eef6;
+}
+.region-tools { top: 7.2rem; right: .8rem; max-width: 15rem; }
+.region-tools p { margin: 0; }
+.region-tools p:empty, .region-tools [hidden], .region-boss[hidden] { display: none; }
+.region-boss { top: 5.2rem; left: 50%; transform: translateX(-50%); text-align: center; }
+.region-boss progress { width: min(45vw, 23rem); height: .8rem; accent-color: #e78858; margin: auto; }
+@media (max-width: 700px) {
+  .region-tools { top: auto; right: .5rem; bottom: 1rem; max-width: 11rem; }
+  .region-boss { top: 5rem; }
+}

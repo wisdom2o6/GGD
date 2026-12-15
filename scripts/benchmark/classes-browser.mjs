@@ -112,8 +112,8 @@ await runUiBrowser(process.argv[3] ?? 'benchmarks/results/classes/browser/' + co
   }
   await click('Vào Bích Lâm');
   await screen('IN_WORLD');
-  await ready(`classProbe.skill?.classCode === '${code}' && classProbe.inventory && classProbe.journal?.length === 3`, 'class, bag and quest synchronization');
-  assert.equal(await evaluate('classProbe.socket.protocol'), 'ggd-auth-character-v1-compact-classes-1');
+  await ready(`classProbe.skill?.classCode === '${code}' && classProbe.inventory && classProbe.journal?.filter(q => q.id <= 'Q003').length === 3`, 'class, bag and quest synchronization');
+  assert.equal(await evaluate('classProbe.socket.protocol'), 'ggd-auth-character-v1-compact-world-1');
   await evaluate("document.querySelector('#gameCanvas').focus()");
   await walk('KeyD', 'd', 'classProbe.player.x > 575', 'approach living Linh Thú');
   await aim(code !== 'SWORD_CULTIVATOR');

@@ -4,7 +4,7 @@ import {
   type AttackPhase, type ParryPhase,
 } from './combat.ts';
 import { validLevel } from './rpg.ts';
-import { ENEMY_DEFINITIONS, ENEMY_STATES, JADE_FOREST, type EnemyDefinitionId, type EnemyState } from './worldMap.ts';
+import { ENEMY_DEFINITIONS, ENEMY_STATES, HUYEN_CO_RUINS, REGIONS, isRegionCode, type EnemyDefinitionId, type RegionCode, type EnemyState } from './worldMap.ts';
 import { MAX_PLAYERS, MAX_ACTIVE_PROJECTILES, type CombatMode } from './config.ts';
 import type { OnlineAction } from './Player.ts';
 import { MAX_CLASS_FLASHES, isClassCode, type ClassCombatView } from './classCombat.ts';
@@ -36,6 +36,8 @@ export interface EnemySnapshot extends Vec2 {
   id: string; generation: string; definition: EnemyDefinitionId;
   hp: number; maxHp: number; state: EnemyState;
   slowMs?: number;
+  phase?: 1 | 2 | 3;
+  warning?: { kind: 'melee' | 'shockwave'; radius: number; remainingMs: number };
 }
 
 export interface ActionRequest {
@@ -104,12 +106,13 @@ export type ServerMessage = Versioned & (
     tickRate: number; snapshotRate: number; movementAbilities?: true; meleeCombat?: true; meleeParry?: true; projectileCombat?: true;
     combatMode?: CombatMode;
     admission?: 'fresh' | 'resumed';
-    map?: typeof JADE_FOREST.code;
+    map?: RegionCode;
   }
   | {
     type: 'snapshot'; tick: number; serverTime: number; players: PlayerSnapshot[]; dummy?: DummySnapshot;
     combatMode?: CombatMode;
     enemies?: EnemySnapshot[];
+    map?: RegionCode;
     combatEvents?: CombatHit[]; counterattackEvents?: CombatHit[]; parryEvents?: ParrySuccess[];
     projectiles?: ProjectileSnapshot[]; projectileEvents?: ProjectileHit[];
     classCombat?: ClassCombatView;
@@ -214,9 +217,13 @@ function isEnemy(value: unknown): value is EnemySnapshot {
   return isObject(value) && typeof value.id === 'string' && value.id.length <= 64 &&
     typeof value.generation === 'string' && /^[a-f0-9-]{36}$/.test(value.generation) &&
     typeof value.definition === 'string' && Object.hasOwn(ENEMY_DEFINITIONS, value.definition) &&
-    isInRange(value.x, 0, JADE_FOREST.width) && isInRange(value.y, 0, JADE_FOREST.height) &&
+    isInRange(value.x, 0, HUYEN_CO_RUINS.width) && isInRange(value.y, 0, HUYEN_CO_RUINS.height) &&
     isHealth(value.hp, value.maxHp) && ENEMY_STATES.includes(value.state as EnemyState) &&
     (value.slowMs === undefined || (isCounter(value.slowMs) && value.slowMs <= 2000)) &&
+    (value.phase === undefined || (value.definition === 'RUIN_BOSS' && [1, 2, 3].includes(value.phase as number))) &&
+    (value.warning === undefined || (value.state === 'PREPARE' && isObject(value.warning) &&
+      (value.warning.kind === 'melee' || value.warning.kind === 'shockwave') &&
+      isInRange(value.warning.radius, 1, 250) && isInRange(value.warning.remainingMs, 1, 1000))) &&
     ((value.state === 'DEFEATED' || value.state === 'RESPAWNING') === (value.hp === 0));
 }
 
@@ -294,7 +301,7 @@ export function parseServerObject(data: Record<string, unknown>): ServerMessage 
         isCounter(snapshotRate) && snapshotRate > 0 && tickRate >= snapshotRate &&
         (movementAbilities === undefined || movementAbilities === true) && (meleeCombat === undefined || meleeCombat === true) &&
         (meleeParry === undefined || meleeParry === true) && (projectileCombat === undefined || projectileCombat === true) &&
-        (map === undefined || (map === JADE_FOREST.code && world.width === JADE_FOREST.width && world.height === JADE_FOREST.height)) &&
+        (map === undefined || (isRegionCode(map) && world.width === REGIONS[map].width && world.height === REGIONS[map].height)) &&
         (admission === undefined || admission === 'fresh' || admission === 'resumed')) {
         return {
           version, type: 'welcome', playerId, world: { width: world.width, height: world.height },
@@ -341,8 +348,8 @@ function validClassCombat(value: unknown, players: PlayerSnapshot[], projectiles
         classes.get(shots.get(bolt.id) ?? '') !== 'SPELL_CULTIVATOR' || (bolt.kind !== 'bolt' && bolt.kind !== 'blast')) return false;
     seen.add(bolt.id);
   }
-  const point = (row: Record<string, unknown>) => isInRange(row.x, 0, JADE_FOREST.width) &&
-    isInRange(row.y, 0, JADE_FOREST.height) && isCounter(row.remainingMs);
+  const point = (row: Record<string, unknown>) => isInRange(row.x, 0, HUYEN_CO_RUINS.width) &&
+    isInRange(row.y, 0, HUYEN_CO_RUINS.height) && isCounter(row.remainingMs);
   const fieldOwners = new Set<string>();
   for (const field of fields) {
     if (!isObject(field) || typeof field.ownerId !== 'string' || fieldOwners.has(field.ownerId) ||
@@ -357,11 +364,12 @@ export function validateSnapshot(data: Record<string, unknown>): SnapshotMessage
   const { combatMode } = data;
   if (!isCombatMode(combatMode)) return;
   const version = PROTOCOL_VERSION;
-  const { tick, serverTime, players, dummy, enemies, combatEvents, counterattackEvents, parryEvents, projectiles, projectileEvents, classCombat } = data;
+  const { map, tick, serverTime, players, dummy, enemies, combatEvents, counterattackEvents, parryEvents, projectiles, projectileEvents, classCombat } = data;
   const pvp = combatMode === 'PVP';
   if (!isCounter(tick) || !isCounter(serverTime) || !Array.isArray(players) || players.length > MAX_PLAYERS || !players.every(isPlayerSnapshot)) return;
+  if (map !== undefined && (!isRegionCode(map) || dummy || pvp)) return;
   if (dummy !== undefined && !isDummySnapshot(dummy)) return;
-  if (enemies !== undefined && (dummy || !Array.isArray(enemies) || enemies.length > JADE_FOREST.enemies.length ||
+  if (enemies !== undefined && (dummy || !Array.isArray(enemies) || enemies.length > (isRegionCode(map) ? REGIONS[map].enemies.length : REGIONS.JADE_FOREST.enemies.length) ||
     !enemies.every(isEnemy) || new Set(enemies.map(enemy => enemy.id)).size !== enemies.length)) return;
   const isEnemyId = (id: string) => id === dummy?.id || !!enemies?.some(enemy => enemy.id === id);
   if (combatEvents !== undefined && ((!dummy && !enemies) || !Array.isArray(combatEvents) || combatEvents.length > MAX_COMBAT_EVENTS ||
@@ -389,6 +397,7 @@ export function validateSnapshot(data: Record<string, unknown>): SnapshotMessage
   if (classCombat !== undefined && (!enemies || pvp || !validClassCombat(classCombat, players, projectiles))) return;
   const snapshot: SnapshotMessage = { version, type: 'snapshot', tick, serverTime, players };
   if (combatMode) snapshot.combatMode = combatMode;
+  if (isRegionCode(map)) snapshot.map = map;
   if (dummy) snapshot.dummy = dummy;
   if (enemies) snapshot.enemies = enemies;
   if (combatEvents) snapshot.combatEvents = combatEvents;

@@ -107,7 +107,7 @@ await runUiBrowser(process.argv[2] ?? 'benchmarks/results/quest-world/browser', 
   await enter();
   await quest('Q001', 'AVAILABLE', 0);
   assert(['ggd-auth-character-v1-compact-quests-1', 'ggd-auth-character-v1-compact-inventory-1',
-    'ggd-auth-character-v1-compact-classes-1'].includes(await evaluate('questProbe.socket.protocol')));
+    'ggd-auth-character-v1-compact-classes-1', 'ggd-auth-character-v1-compact-world-1'].includes(await evaluate('questProbe.socket.protocol')));
   await evaluate("document.querySelector('#gameCanvas').focus()");
   await town();
   const beforeInput = await evaluate('questProbe.inputs.length');
@@ -267,7 +267,7 @@ await runUiBrowser(process.argv[2] ?? 'benchmarks/results/quest-world/browser', 
   await restartBackend();
   await enter();
   await until(() => evaluate('questProbe.journals > ' + beforeRestart), 'journal received from restarted process');
-  await until(() => evaluate("questProbe.welcomes.at(-1).admission === 'fresh' && questProbe.journal.every(q => q.state === 'COMPLETED')"), 'fresh persisted journal');
+  await until(() => evaluate("questProbe.welcomes.at(-1).admission === 'fresh' && questProbe.journal.filter(q => q.id <= 'Q003').every(q => q.state === 'COMPLETED')"), 'fresh persisted journal');
   assert.notEqual(await evaluate('questProbe.welcomes.at(-1).playerId'), priorPlayer);
   await tap('KeyJ', 'j');
   await until(async () => await dialogTitle() === 'Nhật ký nhiệm vụ', 'reopened journal');

@@ -1,3 +1,4 @@
+import { HUYEN_CO_RUINS, type EnemyDefinitionId } from '../../shared/worldMap.ts';
 import { createHash, randomInt } from 'node:crypto';
 import type { ItemCode, LootCode } from '../../shared/items.ts';
 import type { Vec2 } from '../../shared/math.ts';
@@ -14,7 +15,7 @@ const sharedSupplies: readonly { code: ItemCode; quantity: number }[] = [
   { code: 'TU_LINH_NGOC', quantity: 1 }, { code: 'HOI_SINH_DAN', quantity: 1 }, { code: 'HOI_LINH_DAN', quantity: 1 },
 ];
 export const starterSupplies = (classCode: ClassCode) => [{ code: starterWeapons[classCode], quantity: 1 }, ...sharedSupplies];
-export interface LootOutcome { position: Vec2; drops: { id: string; code: LootCode; quantity: number }[] }
+export interface LootOutcome { mapId?: string; position: Vec2; drops: { id: string; code: LootCode; quantity: number }[] }
 
 function dropIdentity(source: string, ordinal: number) {
   const hex = createHash('sha256').update('ggd:forest:drop:v1:' + source + ':' + ordinal).digest('hex');
@@ -29,4 +30,14 @@ export function rollBeastLoot(source: string, position: Vec2, roll = () => rando
   if (roll() < LOOT_RULES.coreChance) entries.push({ code: 'LINH_THU_HACH', quantity: 1 });
   if (roll() < LOOT_RULES.pillChance) entries.push({ code: roll() < 500 ? 'HOI_SINH_DAN' : 'HOI_LINH_DAN', quantity: 1 });
   return { position: { ...position }, drops: entries.map((entry, ordinal) => ({ ...entry, id: dropIdentity(source, ordinal) })) };
+}
+
+export function rollEnemyLoot(enemy: EnemyDefinitionId, source: string, position: Vec2): LootOutcome {
+  if (enemy === 'JADE_BEAST') return rollBeastLoot(source, position);
+  const boss = enemy === 'RUIN_BOSS';
+  const elite = enemy === 'RUIN_ELITE';
+  return { mapId: HUYEN_CO_RUINS.id, position: { ...position }, drops: [
+    { id: dropIdentity(source, 0), code: 'LINH_THACH', quantity: boss ? 30 : elite ? 12 : 8 },
+    { id: dropIdentity(source, 1), code: 'LINH_THU_HACH', quantity: boss ? 3 : 1 },
+  ] };
 }

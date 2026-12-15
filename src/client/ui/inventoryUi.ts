@@ -251,9 +251,9 @@ export function createInventoryUi(root: HTMLElement, canvas: HTMLCanvasElement,
       if (message.acquired) announce('Đã nhặt ' + message.acquired.quantity + ' ' + lootName(message.acquired.code));
       else if (match) announce('Đã xác nhận.');
     },
-    render(own: PlayerSnapshot | undefined, latest: CharacterProgress | undefined) {
+    render(own: PlayerSnapshot | undefined, latest: CharacterProgress | undefined, map = JADE_FOREST) {
       const now = Date.now();
-      drops = enabled ? (view?.drops ?? []).filter(drop => drop.expiresAt > now) : [];
+      drops = enabled ? (view?.drops ?? []).filter(drop => drop.expiresAt > now && (drop.mapId ?? JADE_FOREST.id) === map.id) : [];
       const player = own && { x: own.x, y: own.y, hp: own.hp ?? 0, z: own.z ?? 0 };
       const nextGuide = !!player && withinInteraction(JADE_FOREST.code, 'moc-linh', player);
       if (nextGuide !== guide || latest !== progress) {
@@ -265,7 +265,7 @@ export function createInventoryUi(root: HTMLElement, canvas: HTMLCanvasElement,
       let gap = Infinity;
       if (player?.hp && player.z <= 24) for (const drop of drops) {
         const distance = Math.hypot(player.x - drop.x, player.y - drop.y);
-        if (distance > PICKUP_RADIUS || distance > gap || obstacleTime(JADE_FOREST, player, drop) < Infinity) continue;
+        if (distance > PICKUP_RADIUS || distance > gap || obstacleTime(map, player, drop) < Infinity) continue;
         if (distance === gap && nearest && (nearest.code === 'LINH_THACH' ||
             (drop.code !== 'LINH_THACH' && nearest.id < drop.id))) continue;
         nearest = drop;

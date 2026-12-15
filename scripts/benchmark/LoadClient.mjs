@@ -1,8 +1,9 @@
+import { WORLD_SCOPED_MESSAGES } from '../../src/shared/worldProtocol.ts';
 import { WebSocket } from 'ws';
 import { PROTOCOL_VERSION, PVP_SUBPROTOCOL, readObject } from '../../src/shared/protocol.ts';
 import { COMPACT_SUBPROTOCOL, decodeServerObject } from '../../src/shared/snapshotCodec.ts';
 import { AUTH_COMPACT_PROTOCOL, AUTH_LEGACY_PROTOCOL, AUTH_PATH, parseAuthServer } from '../../src/shared/authProtocol.ts';
-import { AUTH_CLASSES_PROTOCOL, AUTH_INVENTORY_PROTOCOL, parseInventoryState } from '../../src/shared/inventoryProtocol.ts';
+import { AUTH_CLASSES_PROTOCOL, AUTH_INVENTORY_PROTOCOL, AUTH_WORLD_PROTOCOL, parseInventoryState } from '../../src/shared/inventoryProtocol.ts';
 import { AUTH_QUEST_PROTOCOL, parseQuestServer } from '../../src/shared/questProtocol.ts';
 import { parseShopServer } from '../../src/shared/shopProtocol.ts';
 import { parseCultivationServer } from '../../src/shared/cultivationProtocol.ts';
@@ -83,6 +84,7 @@ export class LoadClient {
   seq = 0;
   actionId = 0;
   nonce = 0;
+  mapGeneration = 0;
   pendingPings = new Map();
 
   constructor(port, mode, measurements, { latency = 0, uplink = latency, downlink = latency,
@@ -93,8 +95,9 @@ export class LoadClient {
     this.mode = mode;
     this.inbound = new OrderedDelay(downlink, jitter, random, spike);
     this.outbound = new OrderedDelay(uplink, jitter, random, spike);
-    const compact = auth?.inventory || auth?.quests || format === 'compact';
-    const protocol = auth?.classes ? AUTH_CLASSES_PROTOCOL : auth?.inventory ? AUTH_INVENTORY_PROTOCOL : auth?.quests ? AUTH_QUEST_PROTOCOL : auth ? (auth.characterId ? (compact ? AUTH_COMPACT_PROTOCOL : AUTH_LEGACY_PROTOCOL)
+    this.expandedWorld = auth?.expandedWorld === true;
+    const compact = this.expandedWorld || auth?.inventory || auth?.quests || format === 'compact';
+    const protocol = this.expandedWorld ? AUTH_WORLD_PROTOCOL : auth?.classes ? AUTH_CLASSES_PROTOCOL : auth?.inventory ? AUTH_INVENTORY_PROTOCOL : auth?.quests ? AUTH_QUEST_PROTOCOL : auth ? (auth.characterId ? (compact ? AUTH_COMPACT_PROTOCOL : AUTH_LEGACY_PROTOCOL)
       : (compact ? 'ggd-auth-v1-compact-1' : 'ggd-auth-v1-legacy'))
       : (compact ? [PVP_SUBPROTOCOL, COMPACT_SUBPROTOCOL] : PVP_SUBPROTOCOL);
     this.socket = new WebSocket(`${endpoint}${auth ? AUTH_PATH : ''}`, protocol, {
@@ -138,6 +141,23 @@ export class LoadClient {
           const started = measurements.active ? performance.now() : 0;
           const json = data.toString();
           const object = readObject(json);
+          if (this.expandedWorld && object?.type === 'map_transition') {
+            this.pendingMap = object.map;
+            this.mapGeneration = object.generation;
+            this.afterMapTick = object.afterTick;
+            this.snapshot = undefined;
+            return;
+          }
+          if (this.expandedWorld && object?.type === 'map_ready') {
+            this.map = this.pendingMap;
+            this.pendingMap = undefined;
+            this.travels = (this.travels ?? 0) + 1;
+            return;
+          }
+          if (this.expandedWorld && object?.type === 'travel_rejected') {
+            this.travelRejection = object.reason;
+            return;
+          }
           const inventory = auth?.inventory && parseInventoryState(object);
           if (inventory) {
             if (inventory.type === 'inventory_state') this.inventory = inventory.inventory;
@@ -182,11 +202,15 @@ export class LoadClient {
               joinStarted = performance.now();
               this.send({ version: PROTOCOL_VERSION, type: 'join', characterId: auth.characterId, destination: auth.destination });
             } else if (control.type === 'initial_sync' && this.snapshot?.tick === control.tick) {
-              measurements.authInitial.add(performance.now() - joinStarted);
+              if (this.pendingMap && this.holdTravelAck) {
+                this.travelChallenge = control;
+                return;
+              }
+              if (!this.pendingMap) measurements.authInitial.add(performance.now() - joinStarted);
               this.send({ version: PROTOCOL_VERSION, type: 'sync_ack', syncId: control.syncId, tick: control.tick });
               joined = true;
               clearTimeout(timeout);
-              if (measurements.active) measurements.connects++;
+              if (measurements.active && !this.pendingMap) measurements.connects++;
               resolve(this);
             } else if (control.type === 'character_progress') {
               this.progress = control.progress;
@@ -217,6 +241,10 @@ export class LoadClient {
               resolve(this);
             }
           } else if (message.type === 'snapshot') {
+            if (this.expandedWorld && (message.map !== (this.pendingMap ?? this.map) || message.tick <= (this.afterMapTick ?? -1))) {
+              measurements.error('Snapshot belongs to another map generation');
+              return;
+            }
             if ((message.combatMode ?? 'PVE') !== this.mode) {
               measurements.error('Snapshot combat mode mismatch');
               this.socket.close();
@@ -338,11 +366,17 @@ export class LoadClient {
     this.measurements.pongs++;
   }
 
+  travel(portal) {
+    this.travelRejection = undefined;
+    this.send({ version: PROTOCOL_VERSION, type: 'map_travel', portal, generation: this.mapGeneration });
+  }
+
   send(message) {
     if (this.socket.readyState !== WebSocket.OPEN) return;
     if (!this.outbound.push(() => {
       if (this.socket.readyState !== WebSocket.OPEN) return;
-      const payload = JSON.stringify(message);
+      const payload = JSON.stringify(this.expandedWorld && WORLD_SCOPED_MESSAGES.has(message.type) ?
+        { generation: this.mapGeneration, ...message } : message);
       this.socket.send(payload, (error) => {
         if (error) this.recordTransportError(error);
       });

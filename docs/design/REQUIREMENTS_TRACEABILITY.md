@@ -198,3 +198,14 @@ Chuỗi nhiệm vụ là nội dung gameplay bổ sung cho phạm vi FR/BR hiệ
 | BR55–BR60 | Mất controller hủy lượt đang thi triển, đạn và trận. Hồi chiêu được giữ khi còn thực thể hoặc trong thời hạn lưu runtime. |
 
 [Thiết kế và kiểm chứng](CHARACTER_CLASSES_COMBAT.md)
+
+## Accelerated Package 06
+
+| FR/BR liên quan | Bằng chứng hiện có |
+| --- | --- |
+| FR09–FR18, FR45, BR13, BR16, BR55–BR60 | Map catalog, spawn, cổng kiểm điều kiện, ACK theo vùng, resume trong retention và bảo toàn checkpoint gốc |
+| FR46–FR50, BR45–BR49 | Quái di tích và boss authoritative, cảnh báo trước đòn, một ledger/đời quái, giữ quy tắc kết liễu |
+| FR51–FR55 | Canvas vùng, minimap, bản đồ M, gợi ý cổng, vị trí, khu an toàn và trạng thái boss |
+| FR58–FR67, FR77 | Nhiệm vụ liên vùng, loot có map, EXP và giao dịch NPC thành phố trên cùng cơ chế PostgreSQL |
+
+[Phạm vi và kiểm chứng](WORLD_EXPANSION_BOSS_SYSTEM.md)

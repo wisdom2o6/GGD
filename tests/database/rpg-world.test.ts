@@ -24,7 +24,7 @@ test('RPG migration upgrade, admission validation and atomic rewards in an isola
     created = true;
     await using old = await mkdtempDisposable(join(tmpdir(), 'ggd-rpg-six-'));
     await cp(new URL('../../db/migrations/', import.meta.url), old.path, {
-      recursive: true, filter: source => !/00[789]_|010_/.test(source),
+      recursive: true, filter: source => !/00[789]_|01[01]_/.test(source),
     });
     assert.equal((await migrate(db, { directory: old.path })).newlyApplied?.length, 6);
     const account = await createAccountRepository(db).create({
@@ -40,7 +40,7 @@ test('RPG migration upgrade, admission validation and atomic rewards in an isola
     const oldStats = { base_hp: 130, base_mp: 89, base_attack: 12, base_defense: 9, move_speed: 275, critical_rate: '0.2000' };
     const { character } = await repo.create({ accountId: account.id, classId: 1, realmId: 1, name: 'Kiếm Lâm',
       mapId: arena.id, x: 130, y: 200, stats: oldStats });
-    assert.deepEqual((await migrate(db)).newlyApplied, ['007_rpg_world.sql', '008_character_quests.sql', '009_inventory_loot.sql', '010_class_weapons.sql']);
+    assert.deepEqual((await migrate(db)).newlyApplied, ['007_rpg_world.sql', '008_character_quests.sql', '009_inventory_loot.sql', '010_class_weapons.sql', '011_world_regions.sql']);
     const forest = (await catalog.findMapByCode(JADE_FOREST.code))!;
     assert.deepEqual([forest.id, forest.name, forest.width, forest.height], [JADE_FOREST.id, JADE_FOREST.name, 2400, 2400]);
     const auth = { accountId: account.id, sessionId: session.id, accessExpiresAt: expiry.getTime() };

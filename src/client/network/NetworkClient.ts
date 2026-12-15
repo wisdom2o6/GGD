@@ -1,3 +1,4 @@
+import { WORLD_SCOPED_MESSAGES, type TravelFailure } from '../../shared/worldProtocol.ts';
 import type { ArenaBounds, OnlineAction } from '../../shared/Player.ts';
 import { ACTION_BUFFER_SECONDS, INPUT_HZ, INPUT_TIMEOUT_MS, MAX_PENDING_ACTIONS, WORLD_SIZE, type CombatMode } from '../../shared/config.ts';
 import { clamp, normalizeAngle, type Vec2 } from '../../shared/math.ts';
@@ -21,8 +22,8 @@ import {
 import { AuthTemporarilyUnavailable, type AuthClient } from './AuthClient.ts';
 import type { CharacterClient } from './CharacterClient.ts';
 import type { CharacterProgress } from '../../shared/rpg.ts';
-import { JADE_FOREST } from '../../shared/worldMap.ts';
-import { AUTH_CLASSES_PROTOCOL, AUTH_INVENTORY_PROTOCOL, isInventoryProtocol, parseInventoryState, type InventoryAction, type InventoryOperation, type InventoryServerMessage } from '../../shared/inventoryProtocol.ts';
+import { REGIONS, isRegionCode, type PortalId, type RegionCode } from '../../shared/worldMap.ts';
+import { AUTH_CLASSES_PROTOCOL, AUTH_INVENTORY_PROTOCOL, AUTH_WORLD_PROTOCOL, isInventoryProtocol, parseInventoryState, type InventoryAction, type InventoryOperation, type InventoryServerMessage } from '../../shared/inventoryProtocol.ts';
 import { parseShopServer, type ShopAction, type ShopClientMessage, type ShopServerMessage } from '../../shared/shopProtocol.ts';
 import { parseCultivationServer, type CultivationAction, type CultivationClientMessage,
   type CultivationServerMessage } from '../../shared/cultivationProtocol.ts';
@@ -57,6 +58,13 @@ const URGENT_INTERVAL_MS = 2000 / INPUT_HZ;
 export class NetworkClient {
   playerId?: string;
   forest = false;
+  region?: RegionCode;
+  worldExpansion = false;
+  travelingTo?: RegionCode;
+  travelFailure?: TravelFailure;
+  private mapGeneration = 0;
+  private afterTick = -1;
+  private travelAckSent = false;
   questEnabled = false;
   inventoryEnabled = false;
   onInventory?: (message: InventoryServerMessage) => void;
@@ -212,7 +220,7 @@ export class NetworkClient {
     this.report('Đang kết nối…');
     let socket: WebSocket;
     try {
-      socket = new WebSocket(this.url, this.auth ? [...(this.destination ? [AUTH_CLASSES_PROTOCOL, AUTH_INVENTORY_PROTOCOL, AUTH_QUEST_PROTOCOL] : []), AUTH_COMPACT_PROTOCOL, AUTH_LEGACY_PROTOCOL] : [PVP_SUBPROTOCOL, COMPACT_SUBPROTOCOL]);
+      socket = new WebSocket(this.url, this.auth ? [...(this.destination ? [AUTH_WORLD_PROTOCOL, AUTH_CLASSES_PROTOCOL, AUTH_INVENTORY_PROTOCOL, AUTH_QUEST_PROTOCOL] : []), AUTH_COMPACT_PROTOCOL, AUTH_LEGACY_PROTOCOL] : [PVP_SUBPROTOCOL, COMPACT_SUBPROTOCOL]);
     } catch {
       this.report('URL WebSocket không hợp lệ.');
       this.observe?.({ phase: 'failed', reason: 'invalid-url' });
@@ -243,6 +251,33 @@ export class NetworkClient {
     socket.addEventListener('message', (event) => {
       if (this.socket !== socket || socket.readyState !== WebSocket.OPEN) return;
       const object = typeof event.data === 'string' ? readObject(event.data) : undefined;
+      if (socket.protocol === AUTH_WORLD_PROTOCOL && object?.version === PROTOCOL_VERSION) {
+        if (object.type === 'map_transition' && isRegionCode(object.map) && object.generation === this.mapGeneration + 1 &&
+            typeof object.afterTick === 'number' && Number.isSafeInteger(object.afterTick) && object.afterTick >= 0) {
+          this.travelingTo = object.map;
+          this.travelFailure = undefined;
+          this.mapGeneration = object.generation;
+          this.afterTick = object.afterTick;
+          this.travelAckSent = false;
+          this.synchronized = false;
+          this.snapshots = [];
+          this.actions = [];
+          this.notice = undefined;
+          this.feedback.reset();
+          return;
+        }
+        if (object.type === 'map_ready' && this.travelingTo && this.travelAckSent && object.generation === this.mapGeneration) {
+          this.region = this.travelingTo;
+          this.world = REGIONS[this.region];
+          this.travelingTo = undefined;
+          this.synchronized = true;
+          return;
+        }
+        if (object.type === 'travel_rejected') {
+          this.travelFailure = object.reason as TravelFailure;
+          return;
+        }
+      }
       if (this.synchronized && this.inventoryEnabled) {
         const inventory = parseInventoryState(object);
         if (inventory) { this.onInventory?.(inventory); return; }
@@ -264,7 +299,13 @@ export class NetworkClient {
           if (this.socket === socket) this.send({ version: PROTOCOL_VERSION, type: 'join', characterId, destination: this.destination });
         } else if (control.type === 'initial_sync' && accepted && this.playerId && !this.synchronized &&
                    this.snapshots.at(-1)?.message.tick === control.tick && this.snapshots.at(-1)?.players.has(this.playerId)) {
-          this.synchronized = this.send({ version: PROTOCOL_VERSION, type: 'sync_ack', tick: control.tick, syncId: control.syncId });
+          const acknowledged = this.send({ version: PROTOCOL_VERSION, type: 'sync_ack', tick: control.tick, syncId: control.syncId });
+          if (this.travelingTo) {
+            this.travelAckSent = acknowledged;
+            if (!acknowledged) socket.close(4002, 'Synchronization unavailable');
+            return;
+          }
+          this.synchronized = acknowledged;
           if (this.synchronized) {
             window.clearTimeout(this.handshakeTimer);
             this.handshakeTimer = undefined;
@@ -277,7 +318,7 @@ export class NetworkClient {
           if (control.gained) this.notice = { text: '+' + control.gained + ' EXP', expiresAt: performance.now() + 3000 };
         } else if (control.type === 'skill_rejected' && this.synchronized && this.forest) {
           this.notice = { text: 'Không đủ linh lực', expiresAt: performance.now() + 1500 };
-        } else if (control.type === 'auth_renew_result' && this.synchronized) {
+        } else if (control.type === 'auth_renew_result' && (this.synchronized || this.travelingTo)) {
           this.scheduleRenewal(socket, control.expiresInMs);
           this.observe?.({ phase: 'renewed' });
         } else if (control.type === 'auth_expired' || control.type === 'auth_revoked') {
@@ -309,7 +350,9 @@ export class NetworkClient {
         this.playerId = message.playerId;
         this.admission = message.admission;
         this.world = message.world;
-        this.forest = message.map === JADE_FOREST.code;
+        this.region = message.map;
+        this.forest = !!this.region;
+        this.worldExpansion = socket.protocol === AUTH_WORLD_PROTOCOL && this.forest;
         this.inventoryEnabled = this.forest && isInventoryProtocol(socket.protocol);
         this.questEnabled = this.forest && (socket.protocol === AUTH_QUEST_PROTOCOL || this.inventoryEnabled);
         if (this.destination && !this.forest) {
@@ -326,6 +369,7 @@ export class NetworkClient {
         this.observe?.({ phase: 'synchronizing' });
         this.report(`Đã kết nối · ${this.combatMode === 'PVP' ? 'PvP bật' : 'PvE'} · Đang chờ đấu trường…`);
       } else if (message.type === 'snapshot' && this.playerId) {
+        if (this.worldExpansion && (message.map !== (this.travelingTo ?? this.region) || message.tick <= this.afterTick)) return;
         if ((message.combatMode ?? 'PVE') !== this.combatMode) {
           detail = 'Chế độ đấu trường không đúng.';
           incompatible = true;
@@ -421,6 +465,10 @@ export class NetworkClient {
     this.playerId = undefined;
     this.admission = undefined;
     this.forest = false;
+    this.region = this.travelingTo = this.travelFailure = undefined;
+    this.worldExpansion = this.travelAckSent = false;
+    this.mapGeneration = 0;
+    this.afterTick = -1;
     this.questEnabled = false;
     this.inventoryEnabled = false;
     this.world = WORLD_SIZE;
@@ -495,10 +543,18 @@ export class NetworkClient {
     return this.inventoryEnabled && this.synchronized && this.send({ version: PROTOCOL_VERSION, ...action });
   }
 
+  travel(portal: PortalId) {
+    if (!this.worldExpansion || !this.synchronized) return false;
+    this.travelFailure = undefined;
+    return this.send({ version: PROTOCOL_VERSION, type: 'map_travel', portal, generation: this.mapGeneration });
+  }
+
   private send(message: ClientMessage | AuthClientMessage | CharacterJoin | QuestClientMessage |
-    InventoryAction | ShopClientMessage | CultivationClientMessage) {
+    InventoryAction | ShopClientMessage | CultivationClientMessage |
+    { version: 1; type: 'map_travel'; portal: PortalId; generation: number }) {
     if (this.socket?.readyState === WebSocket.OPEN && this.socket.bufferedAmount < MAX_BACKLOG) {
-      this.socket.send(JSON.stringify(message));
+      const scoped = this.worldExpansion && WORLD_SCOPED_MESSAGES.has(message.type);
+      this.socket.send(JSON.stringify(scoped ? { ...message, generation: this.mapGeneration } : message));
       return true;
     }
     return false;
@@ -506,7 +562,7 @@ export class NetworkClient {
 
   getRenderFrame(now: number): RenderFrame {
     const latest = this.snapshots.at(-1);
-    if (!latest) return { players: [], projectiles: [], events: [] };
+    if (!latest || this.travelingTo) return { players: [], projectiles: [], events: [] };
     const target = now - this.interpolationDelay;
     const nextIndex = this.snapshots.findIndex((snapshot) => snapshot.receivedAt > target);
     const next = this.snapshots[nextIndex] ?? latest;

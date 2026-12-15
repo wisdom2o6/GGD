@@ -7,6 +7,9 @@ import { test } from 'node:test';
 import type { QuestOperation } from '../../src/shared/questProtocol.ts';
 import { JADE_FOREST } from '../../src/shared/worldMap.ts';
 import { readDatabaseConfig } from '../../src/server/db/config.ts';
+import { rollEnemyLoot } from '../../src/server/characters/loot.ts';
+import { createInventoryRepository } from '../../src/server/db/inventory.ts';
+import { HUYEN_CO_RUINS } from '../../src/shared/worldMap.ts';
 import { createQuestGameplay } from '../../src/server/characters/questGameplay.ts';
 import { createRewardQueue } from '../../src/server/characters/rewards.ts';
 import { createDatabase, DatabaseError, schemaIdentifier } from '../../src/server/db/database.ts';
@@ -25,7 +28,7 @@ test('Quest migration, scoped state, rewards and CAS on PostgreSQL', { timeout: 
     created = true;
     await using prior = await mkdtempDisposable(join(tmpdir(), 'ggd-quest-007-'));
     await cp(new URL('../../db/migrations/', import.meta.url), prior.path, {
-      recursive: true, filter: source => !/00[89]_|010_/.test(source),
+      recursive: true, filter: source => !/00[89]_|01[01]_/.test(source),
     });
     assert.equal((await migrate(db, { directory: prior.path })).newlyApplied?.length, 7);
     const map = (await createCatalogRepository(db).findMapByCode('COMBAT_ARENA'))!;
@@ -39,7 +42,7 @@ test('Quest migration, scoped state, rewards and CAS on PostgreSQL', { timeout: 
       scopes.push({ characterId: character.id, accountId: account.id, mapId: map.id });
     }
     const [a, b] = scopes;
-    assert.deepEqual((await migrate(db)).newlyApplied, ['008_character_quests.sql', '009_inventory_loot.sql', '010_class_weapons.sql']);
+    assert.deepEqual((await migrate(db)).newlyApplied, ['008_character_quests.sql', '009_inventory_loot.sql', '010_class_weapons.sql', '011_world_regions.sql']);
     const quest = createQuestRepository(db);
     const signal = AbortSignal.timeout(18000);
     const accept = (quest: 'Q001' | 'Q002' | 'Q003'): QuestOperation => ({ operation: 'accept', quest, target: 'moc-linh' });
@@ -122,7 +125,10 @@ test('Quest migration, scoped state, rewards and CAS on PostgreSQL', { timeout: 
       assert(after?.progress);
       const reopened = createDatabase(config, schema);
       try {
-        assert((await createQuestRepository(reopened).load(a, signal))?.every(q => q.state === 'COMPLETED'));
+        const restored = await createQuestRepository(reopened).load(a, signal);
+        assert.deepEqual(restored?.map(({ id, state }) => [id, state]), [
+          ['Q001', 'COMPLETED'], ['Q002', 'COMPLETED'], ['Q003', 'COMPLETED'], ['Q005', 'AVAILABLE'],
+        ]);
         const { rows } = await reopened.query(`SELECT q.quest_id, r.experience_awarded
           FROM character_quests q JOIN character_experience_rewards r ON r.event_id = q.completion_event_id
           AND r.character_id = q.character_id ORDER BY q.quest_id`);
@@ -130,6 +136,43 @@ test('Quest migration, scoped state, rewards and CAS on PostgreSQL', { timeout: 
           { quest_id: 'Q002', experience_awarded: '80' }, { quest_id: 'Q003', experience_awarded: '120' }]);
       } finally { await reopened.close(); }
     });
+    await t.test('city and ruin quest chain, boss life and owner loot reconcile in the isolated schema', async () => {
+      const { rows: [starting] } = await db.query<{ level: number; experience: string }>(
+        'SELECT level, experience::text FROM characters WHERE id=$1', [a.characterId]);
+      assert(starting);
+      let progress = starting;
+      await quest.act(a, progress, { operation: 'accept', quest: 'Q005', target: 'moc-linh' }, yes, signal);
+      await quest.act(a, progress, { operation: 'interact', target: 'city-guide' }, yes, signal);
+      progress = (await quest.act(a, progress, { operation: 'turn_in', quest: 'Q005', target: 'city-guide' }, yes, signal))!.progress!;
+      await quest.act(a, progress, { operation: 'accept', quest: 'Q006', target: 'city-guide' }, yes, signal);
+      for (const enemy of ['RUIN_GUARD', 'RUIN_GUARD', 'RUIN_ELITE'] as const) {
+        const result = await quest.rewardDefeat({ ...a, expected: progress, eventId: randomUUID(), amount: 65n },
+          { accepted: ['Q006'], enemy, map: HUYEN_CO_RUINS.code }, signal);
+        progress = result!.progress!;
+      }
+      progress = (await quest.act(a, progress, { operation: 'turn_in', quest: 'Q006', target: 'city-guide' }, yes, signal))!.progress!;
+      await quest.act(a, progress, { operation: 'accept', quest: 'Q007', target: 'city-guide' }, yes, signal);
+      const eventId = randomUUID();
+      const input = { ...a, expected: progress, amount: 350n, eventId };
+      const credit = { accepted: ['Q007'], enemy: 'RUIN_BOSS', map: HUYEN_CO_RUINS.code } as const;
+      const loot = rollEnemyLoot('RUIN_BOSS', eventId, { x: 2530, y: 1600 });
+      const bossResult = await quest.rewardDefeat(input, credit, signal, loot);
+      assert.equal(bossResult?.journal.find(row => row.id === 'Q007')?.state, 'READY');
+      assert.deepEqual(await quest.rewardDefeat(input, credit, signal, loot), bossResult);
+      progress = bossResult!.progress!;
+      const inventory = createInventoryRepository(db);
+      const pickup = { version: 1, type: 'inventory_action', requestId: randomUUID(), operation: 'pickup', dropId: loot.drops[0].id } as const;
+      const auth = { active: yes, starter: yes, pickup: () => false, use: () => undefined, useWritten() {} };
+      assert.deepEqual(await inventory.act(a, pickup, auth, signal), { reason: 'DENIED' });
+      const inside = { ...auth, pickup: (drop: { mapId?: string }) => drop.mapId === HUYEN_CO_RUINS.id };
+      const claimed = await inventory.act(a, pickup, inside, signal);
+      assert('inventory' in claimed && claimed.inventory.balance === '30');
+      const replay = await inventory.act(a, pickup, inside, signal);
+      assert('inventory' in replay && replay.replay && replay.inventory.balance === '30');
+      const completed = await quest.act(a, progress, { operation: 'turn_in', quest: 'Q007', target: 'city-guide' }, yes, signal);
+      assert.equal(completed?.journal.find(row => row.id === 'Q007')?.state, 'COMPLETED');
+    });
+
     await t.test('a lost quest COMMIT acknowledgement is reconciled through the bounded runtime queue', async () => {
       await quest.act(b, initial, station, yes, signal);
       let committedAttempts = 0;

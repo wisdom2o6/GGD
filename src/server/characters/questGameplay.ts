@@ -1,11 +1,11 @@
 import { PROTOCOL_VERSION as version } from '../../shared/protocol.ts';
 import type { QuestClientMessage, QuestServerMessage } from '../../shared/questProtocol.ts';
-import type { QuestJournal, TargetId } from '../../shared/quests.ts';
-import { rollBeastLoot } from './loot.ts';
+import type { QuestId, QuestJournal, TargetId } from '../../shared/quests.ts';
+import { rollEnemyLoot } from './loot.ts';
 import type { InventoryView } from '../../shared/items.ts';
 import type { Vec2 } from '../../shared/math.ts';
 import type { Progress } from '../../shared/rpg.ts';
-import { JADE_FOREST, type EnemyDefinitionId } from '../../shared/worldMap.ts';
+import { type RegionCode, type EnemyDefinitionId } from '../../shared/worldMap.ts';
 import { DatabaseError } from '../db/database.ts';
 import type { CharacterScope } from '../db/experience.ts';
 import type { QuestRepository } from '../db/quests.ts';
@@ -33,6 +33,9 @@ export function createQuestGameplay(repository: QuestRepository, queue: ReturnTy
   }
 
   return {
+    completed(id: string, quest: QuestId) {
+      return journals.get(id)?.some(entry => entry.id === quest && entry.state === 'COMPLETED') === true;
+    },
     remove(id: string) { journals.delete(id); },
     sync(id: string) {
       const owner = hooks.owner(id);
@@ -72,14 +75,14 @@ export function createQuestGameplay(repository: QuestRepository, queue: ReturnTy
         return result.progress;
       }, failed: () => reject('UNAVAILABLE') })) reject('BUSY');
     },
-    defeat(id: string, eventId: string, amount: bigint, enemy: EnemyDefinitionId, position?: Vec2) {
+    defeat(id: string, eventId: string, amount: bigint, enemy: EnemyDefinitionId, map: RegionCode, position?: Vec2) {
       const owner = hooks.owner(id);
       if (!owner) return;
-      const loot = hooks.publishInventory && position && enemy === 'JADE_BEAST' ? rollBeastLoot(eventId, position) : undefined;
+      const loot = hooks.publishInventory && position ? rollEnemyLoot(enemy, eventId, position) : undefined;
       const accepted = journals.get(id)?.filter(entry => entry.state === 'ACTIVE').map(entry => entry.id) ?? [];
       if (!queue.enqueueOperation(owner, { key: eventId, async run(expected, signal) {
         const result = await repository.rewardDefeat({ ...owner, expected, eventId, amount },
-          { accepted, enemy, map: JADE_FOREST.code }, signal, loot);
+          { accepted, enemy, map }, signal, loot);
         if (!result?.progress) { hooks.log('Monster reward canceled after projection conflict'); return; }
         publish(id, result.journal);
         if (result.inventory) hooks.publishInventory?.(id, result.inventory);

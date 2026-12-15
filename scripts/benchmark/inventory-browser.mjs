@@ -110,7 +110,7 @@ await runUiBrowser(process.argv[2] ?? 'benchmarks/results/inventory/browser', as
   };
 
   await enter();
-  assert(['ggd-auth-character-v1-compact-inventory-1', 'ggd-auth-character-v1-compact-classes-1'].includes(await evaluate('bagProbe.socket.protocol')));
+  assert(['ggd-auth-character-v1-compact-inventory-1', 'ggd-auth-character-v1-compact-classes-1', 'ggd-auth-character-v1-compact-world-1'].includes(await evaluate('bagProbe.socket.protocol')));
   await walk('KeyD', 'd', 'bagProbe.player.x > 575', 'approach beast');
   for (let attempt = 0; attempt < 48 && !await evaluate('bagProbe.inventory.drops.length'); attempt++) {
     const p = await aim();

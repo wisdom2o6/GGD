@@ -27,7 +27,7 @@ test('PostgreSQL inventory upgrade, loot and runtime settlement', { timeout: 200
     created = true;
     await using old = await mkdtempDisposable(join(tmpdir(), 'ggd-inventory-008-'));
     await cp(new URL('../../db/migrations/', import.meta.url), old.path,
-      { recursive: true, filter: source => !source.endsWith('009_inventory_loot.sql') && !source.endsWith('010_class_weapons.sql') });
+      { recursive: true, filter: source => !source.endsWith('009_inventory_loot.sql') && !source.endsWith('010_class_weapons.sql') && !source.endsWith('011_world_regions.sql') });
     assert.equal((await migrate(db, { directory: old.path })).newlyApplied?.length, 8);
     const arena = (await createCatalogRepository(db).findMapByCode('COMBAT_ARENA'))!;
     const accounts = createAccountRepository(db);
@@ -45,7 +45,7 @@ test('PostgreSQL inventory upgrade, loot and runtime settlement', { timeout: 200
     const swordBeforeUpgrade = randomUUID();
     await db.query(`INSERT INTO inventory_items(id,character_id,item_code,max_stack,quantity,equipped_slot)
       VALUES($1,$2,'THANH_PHONG_KIEM',1,1,'WEAPON')`, [swordBeforeUpgrade, upgrade.characterId]);
-    assert.deepEqual((await migrate(db)).newlyApplied, ['010_class_weapons.sql']);
+    assert.deepEqual((await migrate(db)).newlyApplied, ['010_class_weapons.sql', '011_world_regions.sql']);
     const inventory = createInventoryRepository(db);
     const quests = createQuestRepository(db);
     const signal = AbortSignal.timeout(16000);

@@ -3,7 +3,7 @@ import type { PlayerSnapshot } from '../../shared/protocol.ts';
 import type { QuestOperation, QuestServerMessage } from '../../shared/questProtocol.ts';
 import { INTERACTABLES, nearestInteraction, nextObjective, QUESTS, TARGET_IDS, withinInteraction,
   type QuestEntry, type QuestJournal, type TargetId } from '../../shared/quests.ts';
-import { JADE_FOREST } from '../../shared/worldMap.ts';
+import { JADE_FOREST, PORTALS, PORTAL_IDS } from '../../shared/worldMap.ts';
 import { button, node } from './dom.ts';
 
 const statuses = { AVAILABLE: 'Có thể nhận', ACTIVE: 'Đang làm', READY: 'Sẵn sàng trả', COMPLETED: 'Đã hoàn thành' };
@@ -11,10 +11,12 @@ const errors = { DENIED: 'Tương tác không còn hợp lệ. Hãy kiểm tra k
   BUSY: 'Đang lưu tiến độ. Hãy thử lại.', UNAVAILABLE: 'Chưa xác nhận được dữ liệu nhiệm vụ. Hãy thử lại.' };
 
 export function createQuestUi(root: HTMLElement, canvas: HTMLCanvasElement, send: (action: QuestOperation) => number | undefined,
-  lockInput: (open: boolean) => void, openShop?: () => void, openCultivation?: () => void) {
+  lockInput: (open: boolean) => void, openShop?: () => void, openCultivation?: () => void, usePortal?: () => boolean) {
   const lifecycle = new AbortController();
   const { signal } = lifecycle;
   let enabled = true;
+  let map = JADE_FOREST;
+  let portals = false;
   let journal: QuestJournal = [];
   let loaded = false;
   let nearest: TargetId | undefined;
@@ -123,8 +125,8 @@ export function createQuestUi(root: HTMLElement, canvas: HTMLCanvasElement, send
       }
       return row;
     }));
-    if (target === 'moc-linh' && openShop) {
-      const shop = button('Cửa hàng Mộc Linh', () => {
+    if ((target === 'moc-linh' || target === 'city-merchant') && openShop) {
+      const shop = button(target === 'city-merchant' ? 'Cửa hàng Thiên Cơ' : 'Cửa hàng Mộc Linh', () => {
         hide(false);
         openShop();
       }, 'button secondary', panelButtons.signal);
@@ -175,23 +177,23 @@ export function createQuestUi(root: HTMLElement, canvas: HTMLCanvasElement, send
     event.preventDefault();
     event.stopImmediatePropagation();
     if (event.code === 'KeyJ') show();
-    else interact();
+    else if (!usePortal?.()) interact();
   };
   window.addEventListener('keydown', key, { signal, capture: true });
   panel.addEventListener('cancel', event => { event.preventDefault(); hide(true); }, { signal });
 
   function drawMap(own?: PlayerSnapshot) {
     if (!ctx) return;
-    const p = (position: { x: number; y: number }) => mapPoint(position, JADE_FOREST, minimap);
-    const scale = minimap.width / JADE_FOREST.width;
+    const p = (position: { x: number; y: number }) => mapPoint(position, map, minimap);
+    const scale = minimap.width / map.width;
     ctx.fillStyle = '#183a36';
     ctx.fillRect(0, 0, minimap.width, minimap.height);
-    for (const tile of JADE_FOREST.terrain) {
+    for (const tile of map.terrain) {
       const corner = p(tile);
       ctx.fillStyle = tile.kind === 'path' ? '#63715d' : '#285043';
       ctx.fillRect(corner.x, corner.y, tile.width * scale, tile.height * scale);
     }
-    for (const box of JADE_FOREST.obstacles) {
+    for (const box of map.obstacles) {
       const corner = p(box);
       ctx.fillStyle = box.kind === 'water' ? '#316179' : '#20332e';
       ctx.fillRect(corner.x, corner.y, box.width * scale, box.height * scale);
@@ -205,19 +207,27 @@ export function createQuestUi(root: HTMLElement, canvas: HTMLCanvasElement, send
       if (entry.state !== 'ACTIVE') continue;
       const objective = definition.objectives[nextObjective(entry.id, entry.counts)];
       if (objective?.kind === 'interact') objectives.add(objective.target);
-      if (objective?.kind === 'defeat') hunt = true;
+      if (objective?.kind === 'defeat' && objective.map === map.code) hunt = true;
     }
     if (hunt) {
       ctx.fillStyle = '#d6a875';
-      for (const spawn of JADE_FOREST.enemies) {
+      for (const spawn of map.enemies) {
         const point = p(spawn);
         ctx.fillRect(point.x - 2, point.y - 2, 4, 4);
       }
     }
     for (const id of TARGET_IDS) {
+      if (INTERACTABLES[id].map !== map.code) continue;
       const point = p(INTERACTABLES[id]);
       ctx.fillStyle = objectives.has(id) ? '#ffe29e' : '#9bc8b9';
       ctx.fillRect(point.x - 2, point.y - 2, 5, 5);
+    }
+    if (portals) for (const id of PORTAL_IDS) {
+      const portal = PORTALS[id];
+      if (portal.from !== map.code) continue;
+      const point = p(portal);
+      ctx.strokeStyle = '#81d7ef';
+      ctx.strokeRect(point.x - 2, point.y - 2, 5, 5);
     }
     if (!own) return;
     const point = p(own);
@@ -253,13 +263,19 @@ export function createQuestUi(root: HTMLElement, canvas: HTMLCanvasElement, send
         renderPanel();
         if (matched) feedback.textContent = '';
       }
-      if (ready) announce('Đã xong mục tiêu. Trở về gặp Mộc Linh.');
+      if (ready) announce('Đã xong mục tiêu. Hãy gặp ' + INTERACTABLES[QUESTS[ready.id].turnIn].name + '.');
       if (completed) announce('Đã hoàn thành ' + QUESTS[completed.id].name);
     },
-    render(player?: PlayerSnapshot) {
+    render(player?: PlayerSnapshot, region = JADE_FOREST, expanded = false) {
+      if (map !== region || portals !== expanded) {
+        map = region;
+        portals = expanded;
+        lastMap.x = NaN;
+        minimap.setAttribute('aria-label', 'Bản đồ nhỏ · ' + map.name);
+      }
       const position = player && { x: player.x, y: player.y, hp: player.hp ?? 0, z: player.z ?? 0 };
-      nearest = enabled && position ? nearestInteraction(position) : undefined;
-      if (target && (!position || !withinInteraction(JADE_FOREST.code, target, position))) {
+      nearest = enabled && position ? nearestInteraction(position, map.code) : undefined;
+      if (target && (!position || !withinInteraction(map.code, target, position))) {
         hide(true);
         announce('Đã rời phạm vi tương tác.');
       }

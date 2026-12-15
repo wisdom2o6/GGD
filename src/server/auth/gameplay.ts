@@ -50,6 +50,7 @@ interface Connection {
   context?: Context;
   jobDeadline?: number;
   nextRenew: number;
+  traveling?: boolean;
   sync?: { syncId: string; tick: number };
   controller?: Controller;
 }
@@ -165,7 +166,7 @@ export function createGameplayAuth(options: GameplayAuthOptions, hooks: {
       end(socket, 'AUTH_EXPIRED', 'auth_expired');
     } else if (context && now >= context.leaseDeadline) {
       end(socket, 'AUTH_UNAVAILABLE', undefined, true);
-    } else if (connection.controller?.resumed && phase === 'INITIAL_SYNC' &&
+    } else if (!connection.traveling && connection.controller?.resumed && phase === 'INITIAL_SYNC' &&
         retentionNow() >= retentionDeadline(connection.controller.entity)) {
       end(socket, 'CHARACTER_RETENTION_EXPIRED', undefined, true);
     } else if (phase !== 'IN_WORLD' && now >= admissionDeadline) {
@@ -200,7 +201,7 @@ export function createGameplayAuth(options: GameplayAuthOptions, hooks: {
       hooks.error(socket, 'AUTH_PENDING');
       return;
     }
-    if (renew ? connection.phase !== 'IN_WORLD' : connection.phase !== 'CONNECTED') {
+    if (renew ? connection.phase !== 'IN_WORLD' && !connection.traveling : connection.phase !== 'CONNECTED') {
       hooks.error(socket, 'AUTH_STATE');
       return;
     }
@@ -472,6 +473,13 @@ export function createGameplayAuth(options: GameplayAuthOptions, hooks: {
       }
     },
     claim,
+    beginTravel(socket: WebSocket, timeoutMs: number) {
+      const connection = connections.get(socket)!;
+      connection.phase = 'INITIAL_SYNC';
+      connection.traveling = true;
+      connection.admissionDeadline = performance.now() + timeoutMs;
+      connection.sync = undefined;
+    },
     sentSnapshot(socket: WebSocket, tick: number) {
       const connection = connections.get(socket);
       if (connection?.phase !== 'INITIAL_SYNC' || connection.sync) return;
@@ -497,14 +505,15 @@ export function createGameplayAuth(options: GameplayAuthOptions, hooks: {
           return false;
         }
         const controller = connection.controller!;
-        controller.activeSince = retentionNow();
+        if (!connection.traveling) controller.activeSince = retentionNow();
         retaining.delete(controller.entity);
-        if (controller.resumed) {
+        if (!connection.traveling && controller.resumed) {
           if (metrics) metrics.counts.resumeCompleted++;
           metrics?.observe('resumeSyncMs', performance.now() - controller.reservedAt);
-        } else if (metrics) metrics.counts.freshAdmissions++;
+        } else if (!connection.traveling && metrics) metrics.counts.freshAdmissions++;
         connection.sync = undefined;
         connection.phase = 'IN_WORLD';
+        connection.traveling = false;
         return true;
       }
       void authorize(socket, connection, message.accessToken, message.type === 'auth_renew');

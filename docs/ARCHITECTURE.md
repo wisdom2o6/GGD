@@ -439,3 +439,9 @@ Backend gửi JSON Lines qua một worker stderr. HTTP gắn request ID, WebSock
 Bản đồ dùng chung hình học từ `src/shared/worldMap.ts`. Player và quái dùng quét theo từng trục, còn vật cản che melee, tầm nhìn và đường bay. Renderer cắt vùng nhìn, kẹp camera vào biên và đổi hệ tọa độ con trỏ trước khi chuẩn hóa aim.
 
 Hàng đợi EXP chạy ngoài tick. PostgreSQL khóa bản ghi nhân vật theo phạm vi chủ và bản đồ, so sánh projection level/EXP trong giao dịch cấp thưởng. Autosave vẫn dùng version CAS riêng cho vị trí. Bản đồ lưu của khách tham quan vẫn là Đấu trường. [Công thức, giao dịch và kiểm thử](design/RPG_WORLD_FOUNDATION.md)
+
+## Package 06 · Nhiều vùng trong cùng tiến trình
+
+Tick cố định step Đấu trường, Bích Lâm, Thiên Cơ Thành và Huyền Cơ Di Tích trên cùng đồng hồ. Fanout chỉ gửi snapshot của `session.world`. Map điều khiển va chạm, NPC, cổng, spawn quái và luật chiến đấu. Server chuyển cùng player entry trong một lượt đồng bộ, dùng cổng ACK hiện hành với lệnh mang thế hệ map. Mọi vùng dùng chung admission, lease, lưu vị trí, hàng đợi reward và giới hạn đạn. Định danh map lưu trong scope PostgreSQL vẫn thuộc checkpoint nhân vật. Map chiến lợi phẩm được ghi riêng trên chính dòng drop.
+
+[Chi tiết triển khai](design/WORLD_EXPANSION_BOSS_SYSTEM.md)

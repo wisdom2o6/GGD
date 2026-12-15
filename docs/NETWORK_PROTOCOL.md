@@ -242,3 +242,14 @@ Backend phát JSON Lines process-local khi lỗi admission, thu hồi controller
 - `character_progress.progress.classCode` là mã catalog của nhân vật. Client tiếp tục gửi `ATTACK` và `SKILL_2` trong khung input. Server ánh xạ theo hệ phái. Class, giá trị MP, hồi chiêu, sát thương và geometry không có trong thao tác client.
 - Snapshot compact `s1` thêm khóa tùy chọn `a`, tương ứng `classCombat` trong JSON legacy. Trường `players` có ID chủ, class, `primaryMs`, `skillMs` và `shielded`. `bolts` tham chiếu ID đạn trong `q` và loại `bolt` hoặc `blast`. `fields` và `flashes` mang tọa độ server và thời gian còn lại. Địch có `slowMs` tùy chọn. Các tuple combat hiện có giữ arity. Renderer dùng snapshot đã trì hoãn cho vị trí/hiệu ứng, và snapshot mới nhất cho cooldown HUD.
 - Pháp Tu và Trận Sư dùng cùng sequence, cửa sổ input, ACK, lease, giới hạn gửi và backpressure hiện hành. Đòn kết liễu đi qua cùng cổng thưởng và ledger. [Cấu hình và luồng chơi](design/CHARACTER_CLASSES_COMBAT.md)
+
+## Package 06 · Vùng và cổng
+
+Client có cổng thương lượng `ggd-auth-character-v1-compact-world-1` trên `/play`. `welcome.map` báo vùng hiện tại. Snapshot compact bổ sung `w` là mã vùng và có thể có `phase` hoặc `warning` trên thực thể quái. `warning` gồm `kind`, `radius`, `remainingMs` và lấy tâm từ tọa độ quái. Thông điệp thế giới giữ `version: 1`.
+
+* `map_travel` mang `portal` và `generation`, khởi đầu là 0. Client chỉ gửi ID cổng.
+* `map_transition` mang `map`, `generation` tăng một và `afterTick`. Client bỏ snapshot khác vùng hoặc tick ≤ mốc đó. Lượt truyền snapshot đầu mới được nối với `initial_sync` UUID/tick hiện hành.
+* Máy chủ chỉ mở lại controller và gửi `map_ready` cùng thế hệ khi nhận `sync_ack` hợp lệ. Lệnh input, quest, inventory, shop và tu luyện mang thế hệ mới. ACK sai giữ controller ở trạng thái đồng bộ đến khi ACK hợp lệ hoặc hết thời hạn. `travel_rejected` mang `reason` thuộc DENIED, POSITION_OR_COMBAT, BUSY, LOCKED hoặc UNAVAILABLE.
+* Client Arena và các capability Bích Lâm cũ tiếp tục dùng định dạng trước, giới hạn ở nội dung tương ứng. Resume vào vùng mới đòi capability thế giới. Trạng thái loot gửi theo map hiện tại. Dữ liệu tĩnh của vùng, cổng, địa hình và NPC nằm trong bundle.
+
+[Vòng đời map, checkpoint và boss](design/WORLD_EXPANSION_BOSS_SYSTEM.md)

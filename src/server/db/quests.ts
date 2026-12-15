@@ -118,7 +118,7 @@ export function createQuestRepository(db: Database) {
           // The monster ledger insert also fences objective credit in the same transaction.
           const eligible = new Map([...rows].filter(([id]) => credit.accepted.includes(id)));
           await advance(client, input.characterId, eligible, objective =>
-            objective.kind === 'defeat' && objective.enemy === credit.enemy && objective.map === credit.map);
+            objective.kind === 'defeat' && (typeof objective.enemy === 'string' ? objective.enemy === credit.enemy : objective.enemy.includes(credit.enemy)) && objective.map === credit.map);
         }
         return { journal: journal(rows), progress: result.progress, amount: input.amount,
           ...(loot ? { inventory: await readInventory(client, input.characterId) } : {}) };

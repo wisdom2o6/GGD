@@ -32,6 +32,7 @@ export function packSnapshot(snapshot: SnapshotMessage) {
     [event.id, event.tick, event.attackerId, event.targetId, event.x, event.y, event.damage]);
   return {
     v: PROTOCOL_VERSION, t: 's1', k: snapshot.tick, s: snapshot.serverTime, m: code(MODES, snapshot.combatMode),
+    ...(snapshot.map ? { w: snapshot.map } : {}),
     p: snapshot.players.map((player) => [
       player.id, player.x, player.y, player.facingAngle, code(MOVEMENT, player.state), player.lastProcessedSeq,
       player.z, player.dashing, player.hp, player.maxHp, code(REACTIONS, player.reaction),
@@ -111,6 +112,7 @@ function unpackSnapshot(data: Record<string, unknown>): SnapshotMessage | undefi
   return validateSnapshot({
     tick: data.k, serverTime: data.s, combatMode: optionalEnumAt(MODES, data.m),
     players: players.map((player, index) => ({ ...player, rpg: byIndex.get(index) })),
+    map: data.w,
     enemies: data.e,
     classCombat: data.a,
     dummy: data.d === undefined ? undefined : unpackDummy(data.d),

@@ -10,7 +10,7 @@ import { Projectile } from '../shared/Projectile';
 import { PLAYER_RADIUS, SIMULATION_HZ } from '../shared/config';
 import type { Vec2 } from '../shared/math';
 import { MAX_COMBAT_EVENTS, type CombatEvent, type DummySnapshot, type PlayerSnapshot, type ProjectileSnapshot } from '../shared/protocol';
-import { ENEMY_DEFINITIONS, JADE_FOREST, type Rectangle } from '../shared/worldMap';
+import { ENEMY_DEFINITIONS, JADE_FOREST, PORTALS, PORTAL_IDS, REGIONS, type WorldMap, type Rectangle } from '../shared/worldMap';
 import { lootName, type GroundDrop } from '../shared/items';
 import { INTERACTABLES, QUESTS, TARGET_IDS, type QuestJournal } from '../shared/quests';
 import { followCamera, screenToWorld, type ViewTransform } from './camera';
@@ -75,8 +75,8 @@ export class Renderer {
     };
   }
 
-  onlineViewport(arena: ArenaBounds, forest: boolean) {
-    return forest ? this.forestView ?? followCamera(this.canvas, arena, JADE_FOREST.spawn) : this.getArenaViewport(arena);
+  onlineViewport(arena: ArenaBounds, forest: boolean, map = JADE_FOREST) {
+    return forest ? this.forestView ?? followCamera(this.canvas, arena, map.spawn) : this.getArenaViewport(arena);
   }
 
   resetOnline() {
@@ -86,12 +86,12 @@ export class Renderer {
   }
 
   renderOnline({ players, projectiles, dummy, enemies, events, classCombat }: RenderFrame, localId: string | undefined,
-    arena: ArenaBounds, now: number, forest = false, journal?: QuestJournal, loot: readonly GroundDrop[] = []) {
+    arena: ArenaBounds, now: number, forest = false, journal?: QuestJournal, loot: readonly GroundDrop[] = [], map = JADE_FOREST, travelEnabled = false) {
     this.clear();
     const ctx = this.ctx;
     const own = players.find(player => player.id === localId);
-    this.forestView = forest ? followCamera(this.canvas, arena, own ?? JADE_FOREST.spawn) : undefined;
-    const viewport = this.onlineViewport(arena, forest);
+    this.forestView = forest ? followCamera(this.canvas, arena, own ?? map.spawn) : undefined;
+    const viewport = this.onlineViewport(arena, forest, map);
     const origin = screenToWorld({ x: 0, y: 0 }, viewport);
     const width = this.canvas.width / viewport.scale;
     const height = this.canvas.height / viewport.scale;
@@ -100,7 +100,7 @@ export class Renderer {
     ctx.save();
     ctx.translate(viewport.x, viewport.y);
     ctx.scale(viewport.scale, viewport.scale);
-    if (forest) this.drawForest({ ...origin, width, height }, !!journal);
+    if (forest) this.drawRegion(map, { ...origin, width, height }, !!journal);
     else this.drawArena(arena);
 
     this.onlineEvents = localId
@@ -108,7 +108,8 @@ export class Renderer {
         .concat(events.map((event) => ({ event, shownAt: now }))).slice(-MAX_COMBAT_EVENTS)
       : [];
     if (dummy) this.drawOnlineDummy(dummy, now);
-    if (forest && journal) this.drawInteractables(journal, visibleAt);
+    if (forest && journal) this.drawInteractables(map, journal, visibleAt);
+    if (travelEnabled) this.drawPortals(map, visibleAt);
     if (forest) this.drawGroundLoot(loot, visibleAt);
     const schools = new Map(classCombat?.players.map(player => [player.ownerId, player.classCode]));
     const bolts = new Map(classCombat?.bolts.map(shot => [shot.id, shot.kind]));
@@ -266,11 +267,32 @@ export class Renderer {
     ctx.restore();
   }
 
-  private drawInteractables(journal: QuestJournal, visible: (point: Vec2) => boolean) {
+  private drawPortals(map: WorldMap, visible: (point: Vec2) => boolean) {
+    const ctx = this.ctx;
+    for (const id of PORTAL_IDS) {
+      const portal = PORTALS[id];
+      if (map.code !== portal.from || !visible(portal)) continue;
+      ctx.save();
+      ctx.translate(portal.x, portal.y);
+      ctx.fillStyle = '#18354a';
+      ctx.strokeStyle = '#8cd4e2';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 35, 20, 0, 0, Math.PI * 2);
+      ctx.fill(); ctx.stroke();
+      ctx.textAlign = 'center';
+      ctx.font = 'bold 14px system-ui';
+      ctx.fillStyle = '#c9ebf2';
+      ctx.fillText(REGIONS[portal.to].name, 0, -30);
+      ctx.restore();
+    }
+  }
+
+  private drawInteractables(map: WorldMap, journal: QuestJournal, visible: (point: Vec2) => boolean) {
     const ctx = this.ctx;
     for (const id of TARGET_IDS) {
       const target = INTERACTABLES[id];
-      if (!visible(target)) continue;
+      if (target.map !== map.code || !visible(target)) continue;
       const { x, y } = target;
       const ready = journal.some(q => q.state === 'READY' && QUESTS[q.id].turnIn === id);
       const available = journal.some(q => q.state === 'AVAILABLE' && QUESTS[q.id].giver === id);
@@ -295,20 +317,21 @@ export class Renderer {
     }
   }
 
-  private drawForest(view: Rectangle, interactive: boolean) {
+  private drawRegion(map: WorldMap, view: Rectangle, interactive: boolean) {
     const ctx = this.ctx;
-    const map = JADE_FOREST;
+
     const intersects = (box: Rectangle) => box.x < view.x + view.width && box.x + box.width > view.x &&
       box.y < view.y + view.height && box.y + box.height > view.y;
     ctx.save();
     ctx.beginPath();
     ctx.rect(0, 0, map.width, map.height);
     ctx.clip();
-    ctx.fillStyle = '#102828';
+    ctx.fillStyle = map.combat === 'SAFE' ? '#222f41' : map.code === 'HUYEN_CO_RUINS' ? '#2b241f' : '#102828';
     ctx.fillRect(view.x, view.y, view.width, view.height);
     for (const patch of map.terrain) {
       if (!intersects(patch)) continue;
-      ctx.fillStyle = patch.kind === 'path' ? '#304039' : '#19372e';
+      ctx.fillStyle = map.combat === 'SAFE' ? '#3c5160' :
+        map.code === 'HUYEN_CO_RUINS' ? '#45392d' : patch.kind === 'path' ? '#304039' : '#19372e';
       ctx.fillRect(patch.x, patch.y, patch.width, patch.height);
     }
     const left = Math.max(0, Math.floor(view.x / 42) * 42);
@@ -320,11 +343,42 @@ export class Renderer {
         ctx.fillRect(x + seed % 27, y + seed % 31, 2 + seed % 6, 1);
       }
     }
+    if (map.combat === 'SAFE') {
+      const { x, y } = map.spawn;
+      ctx.strokeStyle = '#7998a1';
+      ctx.lineWidth = 3;
+      for (const radius of [64, 100, 176]) {
+        ctx.beginPath(); ctx.arc(x - 70, y, radius, 0, Math.PI * 2); ctx.stroke();
+      }
+    } else if (map.code === 'HUYEN_CO_RUINS') {
+      const core = map.enemies.find(spawn => spawn.definition === 'RUIN_BOSS')!;
+      ctx.strokeStyle = '#796344';
+      ctx.lineWidth = 4;
+      for (const radius of [145, 246, 320]) {
+        ctx.beginPath(); ctx.arc(core.x, core.y, radius, 0, Math.PI * 2); ctx.stroke();
+      }
+    }
     for (const box of map.obstacles) {
       if (!intersects(box)) continue;
       ctx.fillStyle = box.kind === 'water' ? '#153a4d' : box.kind === 'grove' ? '#173f34' : '#303d47';
       ctx.strokeStyle = box.kind === 'water' ? '#437e89' : '#486c61';
       ctx.lineWidth = 2;
+      if (map.combat === 'SAFE' && box.kind === 'rock') {
+        const { x, y, width, height } = box;
+        ctx.fillStyle = '#273542';
+        ctx.fillRect(x, y, width, height);
+        ctx.fillStyle = '#416071';
+        ctx.fillRect(x + 10, y + 10, width - 20, height - 32);
+        ctx.fillStyle = '#93a88d';
+        ctx.fillRect(x + 14, y + height - 25, width - 28, 5);
+        ctx.strokeStyle = '#7098ab';
+        ctx.strokeRect(x + 25, y + 26, width - 50, height - 66);
+        ctx.beginPath();
+        ctx.moveTo(x + width / 2, y + 26);
+        ctx.lineTo(x + width / 2, y + height - 40);
+        ctx.stroke();
+        continue;
+      }
       ctx.fillRect(box.x, box.y, box.width, box.height);
       ctx.strokeRect(box.x, box.y, box.width, box.height);
       ctx.save();
@@ -358,7 +412,7 @@ export class Renderer {
     ctx.beginPath();
     ctx.arc(map.spawn.x, map.spawn.y, 53, 0, Math.PI * 2);
     ctx.stroke();
-    if (!interactive) {
+    if (!interactive && map.code === 'JADE_FOREST') {
       ctx.fillStyle = '#8dc9b7';
       ctx.textAlign = 'center';
       ctx.font = '13px system-ui';
@@ -374,16 +428,40 @@ export class Renderer {
     const definition = ENEMY_DEFINITIONS[enemy.definition];
     ctx.save();
     ctx.translate(x, y);
+    if (enemy.warning) {
+      ctx.fillStyle = enemy.warning.kind === 'shockwave' ? '#fa6e3844' : '#f4b45338';
+      ctx.strokeStyle = enemy.warning.kind === 'shockwave' ? '#ff7858' : '#ffcc75';
+      ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(0, 0, enemy.warning.radius, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    }
+    if (enemy.phase) ctx.scale(1.7, 1.7);
     ctx.globalAlpha = hp > 0 ? 1 : .37;
     ctx.fillStyle = '#0a1c1b';
     ctx.beginPath(); ctx.ellipse(0, 10, 25, 12, 0, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = enemy.slowMs ? '#a983d1' : enemy.state === 'ATTACK' ? '#d29a63' : '#6eaa76';
-    ctx.beginPath();
-    ctx.moveTo(-21, 11); ctx.lineTo(-15, -15); ctx.lineTo(-5, -9);
-    ctx.lineTo(11, -20); ctx.lineTo(19, -6); ctx.lineTo(23, 11);
-    ctx.lineTo(8, 18); ctx.lineTo(-11, 17); ctx.fill();
-    ctx.fillStyle = '#e1f8bb';
-    ctx.fillRect(-8, -2, 4, 3); ctx.fillRect(8, -2, 4, 3);
+    if (enemy.definition === 'JADE_BEAST') {
+      ctx.fillStyle = enemy.slowMs ? '#a983d1' : enemy.state === 'ATTACK' ? '#d29a63' : '#6eaa76';
+      ctx.beginPath();
+      ctx.moveTo(-21, 11); ctx.lineTo(-15, -15); ctx.lineTo(-5, -9);
+      ctx.lineTo(11, -20); ctx.lineTo(19, -6); ctx.lineTo(23, 11);
+      ctx.lineTo(8, 18); ctx.lineTo(-11, 17); ctx.fill();
+      ctx.fillStyle = '#e1f8bb';
+      ctx.fillRect(-8, -2, 4, 3); ctx.fillRect(8, -2, 4, 3);
+    } else {
+      const core = enemy.warning ? '#ffc17b' : enemy.slowMs ? '#c6a1f2' :
+        enemy.definition === 'RUIN_GUARD' ? '#9cd7d7' : '#ef995b';
+      ctx.fillStyle = '#242c33';
+      ctx.strokeStyle = enemy.phase ? '#e4b075' : '#869e9e';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(-21, -8); ctx.lineTo(-12, -20); ctx.lineTo(12, -20); ctx.lineTo(21, -8);
+      ctx.lineTo(19, 14); ctx.lineTo(0, 23); ctx.lineTo(-19, 14); ctx.closePath();
+      ctx.fill(); ctx.stroke();
+      ctx.strokeStyle = core;
+      ctx.beginPath(); ctx.arc(0, 2, 9, 0, Math.PI * 2); ctx.stroke();
+      ctx.fillStyle = core;
+      ctx.fillRect(-2, -2, 4, 8);
+      ctx.fillRect(-17, 10, 6, 2); ctx.fillRect(11, 10, 6, 2);
+    }
     if (hp > 0) this.drawHealthBar(0, -29, 46, hp / enemy.maxHp, '#dfb175');
     ctx.font = '12px system-ui';
     ctx.textAlign = 'center';

@@ -81,3 +81,9 @@ Tu luyện dùng catalog `realms`, `characters.realm_id`, `realm_stage`, sổ nh
 ## Accelerated Package 05
 
 Migration 010 thêm Thanh Linh Trượng và Huyền Trận Bàn vào `item_definitions`. Profile tạo nhân vật dùng mã của `character_classes` và các hàng `character_stats` hiện có. Nhân vật Kiếm Tu đã có giữ giá trị đã lưu. Hành trang chọn vũ khí theo class trong giao dịch dưới cùng khóa và UUID. Hiệu ứng, cooldown và chỉ số hiệu dụng là dữ liệu mô phỏng. [Thiết kế và kiểm chứng](CHARACTER_CLASSES_COMBAT.md)
+
+## Accelerated Package 06
+
+Migration append-only 011 bổ sung Thiên Cơ Thành và Huyền Cơ Di Tích cho `maps`, cùng ràng buộc chiều rộng và chiều cao theo map của `character_loot_drops`. Q005–Q007 dùng `character_quests` và UUID hoàn thành như trước. Enemy và portal nằm trong catalog TypeScript, còn XP, nguồn loot và nhận loot dùng ledger, FK và biên nhận hiện hành. Không thay đổi map nhân vật khi dùng portal. Fixture nâng cấp xác nhận migration và replay trên cùng đời boss.
+
+[Quy tắc map và reward](WORLD_EXPANSION_BOSS_SYSTEM.md)

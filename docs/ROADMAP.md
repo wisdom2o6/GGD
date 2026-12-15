@@ -126,3 +126,9 @@ Linh Đài mở tu luyện sau Q003. Luyện Khí, Trúc Cơ và Kim Đan có ch
 ## Accelerated Package 05 · Ba hệ phái
 
 Bích Lâm hỗ trợ Kiếm Tu, Pháp Tu và Trận Sư với profile, vũ khí hành trang và chiến đấu phía server theo hệ phái. Đấu trường dùng Kiếm Tu. Ưu tiên tiếp theo là mở rộng thế giới với Thiên Cơ Thành và nội dung PvE. [Thiết kế và kiểm chứng](design/CHARACTER_CLASSES_COMBAT.md)
+
+## Package 06 · Thế giới liên vùng
+
+Đã nối Thiên Cơ Thành ↔ Bích Lâm ↔ Huyền Cơ Di Tích, có chuyển vùng xác thực, vùng an toàn, một boss chung và Q005–Q007. Công kết liễu là điều kiện thưởng hiện hành. Cân bằng dài hạn, quyền thưởng nhóm và lưu tọa độ liên vùng bền vững còn mở. Phase 3 giữ **CONDITIONALLY ACCEPTED** và các mục 3.7D đã liệt kê.
+
+[Triển khai và chứng cứ](design/WORLD_EXPANSION_BOSS_SYSTEM.md)

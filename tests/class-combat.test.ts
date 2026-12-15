@@ -5,7 +5,7 @@ import { Enemy } from '../src/server/Enemy.ts';
 import { Player } from '../src/shared/Player.ts';
 import { CLASS_PROFILES, type ClassCode } from '../src/shared/classCombat.ts';
 import { effectiveStats, type CharacterProgress } from '../src/shared/rpg.ts';
-import { JADE_FOREST } from '../src/shared/worldMap.ts';
+import { JADE_FOREST, THIEN_CO_CITY } from '../src/shared/worldMap.ts';
 import { parseClientObject, type ActionRequest } from '../src/shared/protocol.ts';
 import { decodeServerFrame, packSnapshot } from '../src/shared/snapshotCodec.ts';
 
@@ -188,4 +188,21 @@ test('a hit during startup cancels the cast before the stagger snapshot without 
   assert.equal(snapshot.players[0].rpg?.mp, 110);
   assert.equal(snapshot.classCombat?.fields.length, 0);
   assert.equal(decodeServerFrame(JSON.stringify(packSnapshot(snapshot)), true)?.type, 'snapshot');
+});
+
+test('travel retains HP, MP and signature cooldown and removes the offensive bolt', () => {
+  const source = experiment('SPELL_CULTIVATOR', 500);
+  source.send('SKILL_2');
+  source.step(15);
+  const before = source.snapshot();
+  assert.equal(before.players[0].rpg?.mp, 120);
+  assert.equal(before.projectiles?.length, 1);
+  const city = new GameWorld('PVE', undefined, undefined, undefined, { map: THIEN_CO_CITY });
+  assert(source.world.transfer('one', city, THIEN_CO_CITY.spawn));
+  const arrival = city.snapshot(0);
+  assert.equal(arrival.players[0].hp, before.players[0].hp);
+  assert.equal(arrival.players[0].rpg?.mp, before.players[0].rpg?.mp);
+  assert.equal(arrival.classCombat?.players[0].skillMs, before.classCombat?.players[0].skillMs);
+  assert.equal(source.snapshot().projectiles?.length ?? 0, 0);
+  assert.equal(arrival.projectiles?.length ?? 0, 0);
 });

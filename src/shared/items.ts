@@ -43,7 +43,7 @@ export const lootName = (code: LootCode) => code === 'LINH_THACH' ? 'Linh Thạc
 export const itemIcon = (code: LootCode) => '/icons/inventory.svg#' + (code === 'LINH_THACH' ? 'coin' : ITEMS[code].icon);
 
 export interface OwnedItem { id: string; code: ItemCode; quantity: number; slot: number | null; equipped: EquipmentSlot | null }
-export interface GroundDrop extends Vec2 { id: string; code: LootCode; quantity: number; expiresAt: number }
+export interface GroundDrop extends Vec2 { id: string; code: LootCode; quantity: number; expiresAt: number; mapId?: string }
 export interface InventoryView { items: OwnedItem[]; balance: string; drops: GroundDrop[]; starterClaimed: boolean }
 
 export function equipmentBonuses(items: readonly OwnedItem[]) {

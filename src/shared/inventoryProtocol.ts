@@ -1,9 +1,11 @@
+import { HUYEN_CO_RUINS } from './worldMap.ts';
 import { EQUIPMENT_SLOTS, INVENTORY_CAPACITY, LOOT_CAPACITY, ITEMS, isItemCode, type InventoryView, type LootCode } from './items.ts';
 import { validExperience } from './rpg.ts';
 
 export const AUTH_INVENTORY_PROTOCOL = 'ggd-auth-character-v1-compact-inventory-1';
 export const AUTH_CLASSES_PROTOCOL = 'ggd-auth-character-v1-compact-classes-1';
-export const isInventoryProtocol = (protocol: string) => protocol === AUTH_INVENTORY_PROTOCOL || protocol === AUTH_CLASSES_PROTOCOL;
+export const AUTH_WORLD_PROTOCOL = 'ggd-auth-character-v1-compact-world-1';
+export const isInventoryProtocol = (protocol: string) => protocol === AUTH_INVENTORY_PROTOCOL || protocol === AUTH_CLASSES_PROTOCOL || protocol === AUTH_WORLD_PROTOCOL;
 export type InventoryOperation =
   | { operation: 'pickup'; dropId: string }
   | { operation: 'use' | 'equip' | 'unequip'; itemId: string }
@@ -67,8 +69,8 @@ export function parseInventoryState(value: Record<string, unknown> | undefined):
   }
   for (const drop of inventory.drops) {
     if (!drop || !inventoryUuid(drop.id) || ids.has(drop.id) || !lootCode(drop.code) || !lootQuantity(drop.quantity) ||
-        !Number.isFinite(drop.x) || drop.x < 0 || drop.x > 2400 ||
-        !Number.isFinite(drop.y) || drop.y < 0 || drop.y > 2400 ||
+        (drop.mapId !== undefined && drop.mapId !== HUYEN_CO_RUINS.id) || !Number.isFinite(drop.x) || drop.x < 0 || drop.x > (drop.mapId ? HUYEN_CO_RUINS.width : 2400) ||
+        !Number.isFinite(drop.y) || drop.y < 0 || drop.y > (drop.mapId ? HUYEN_CO_RUINS.height : 2400) ||
         !Number.isSafeInteger(drop.expiresAt) || drop.expiresAt <= 0) return;
     ids.add(drop.id);
   }

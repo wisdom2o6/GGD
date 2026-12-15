@@ -217,3 +217,9 @@ Xem kết quả quyền runtime, browser, dependency audit và compact PvP tại
 - Profile tạo nhân vật cho cả ba hệ phái, đạn phép và sát thương vùng của Pháp Tu, Trận Ấn và trận phòng hộ cá nhân của Trận Sư. Kiếm Tu giữ cách thi triển Tam Kiếm Trận và combo. Migration 010 thêm hai mã vũ khí hành trang trên fixture.
 - Chrome xác nhận cả ba hệ phái chiến đấu, kiếm EXP/loot, trang bị, giao tiếp với shop, tu luyện và giữ tiến trình sau reconnect. Phase 3 tiếp tục **CONDITIONALLY ACCEPTED**. [Bằng chứng và lệnh tái lập](design/CHARACTER_CLASSES_COMBAT.md)
 - Typecheck/build, 207/207 test thường và 82/82 PostgreSQL/WebSocket đạt. Lượt mixed 64 client sau sửa lỗi snapshot đạt 60,011 giây với 0 lỗi frame và 0 ngắt ngoài dự kiến.
+
+## Package 06 · 15/12/2026
+
+Khu an toàn, cổng hai chiều, di tích và boss đã tích hợp vào client Canvas và backend authoritative. Migration 011 chỉ được áp dụng trong fixture cô lập. Bài tải 64 client chạy 120,006 giây với 153.600 snapshots, p95/p99 4,51/5,45 ms. Phase 3 tiếp tục **CONDITIONALLY ACCEPTED**.
+
+[Kiểm chứng và giới hạn](design/WORLD_EXPANSION_BOSS_SYSTEM.md)

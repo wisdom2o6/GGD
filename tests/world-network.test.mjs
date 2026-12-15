@@ -1,3 +1,4 @@
+import { packSnapshot } from '../src/shared/snapshotCodec.ts';
 ﻿import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { NetworkClient } from '../src/client/network/NetworkClient.ts';
@@ -169,4 +170,36 @@ test('token service Retry-After extends the existing single reconnect timer', as
   assert.equal(timers.size, 1);
   assert.equal(stages.at(-1).phase, 'retrying');
   assert(stages.at(-1).delayMs >= until - Date.now());
+});
+
+test('world travel discards old-map snapshots and waits for server confirmation after sending ACK', async t => {
+  const { client, sockets } = fixture(t);
+  await turn();
+  const socket = sockets[0];
+  socket.protocol = 'ggd-auth-character-v1-compact-world-1';
+  socket.open();
+  socket.message('auth_result', { expiresInMs: 30_000 });
+  socket.message('welcome', { playerId: 'local', world: { width: 2400, height: 2400 },
+    map: 'JADE_FOREST', tickRate: 60, snapshotRate: 20, admission: 'fresh', movementAbilities: true });
+  const snapshot = (map, tick) => socket.message('snapshot', packSnapshot({
+    map, tick, serverTime: 1000, players: [{ id: 'local', x: 360, y: 460,
+      facingAngle: 0, state: 'IDLE', hp: 70, maxHp: 100, lastProcessedSeq: -1 }],
+  }));
+  snapshot('JADE_FOREST', 5);
+  socket.message('initial_sync', { tick: 5, syncId: characterId });
+  assert(client.travel('forest-city'));
+  assert.equal(socket.sent.at(-1).generation, 0);
+  socket.message('map_transition', { map: 'THIEN_CO_CITY', generation: 1, afterTick: 6 });
+  snapshot('THIEN_CO_CITY', 6);
+  snapshot('JADE_FOREST', 99);
+  assert.equal(client.getRenderFrame(performance.now()).players.length, 0);
+  snapshot('THIEN_CO_CITY', 7);
+  socket.message('initial_sync', { tick: 7, syncId: characterId });
+  assert.equal(socket.sent.at(-1).type, 'sync_ack');
+  assert.equal(client.region, 'JADE_FOREST');
+  assert.equal(client.sendInput(move, aim), false);
+  socket.message('map_ready', { generation: 1 });
+  assert.equal(client.region, 'THIEN_CO_CITY');
+  assert(client.sendInput(move, aim));
+  assert.equal(socket.sent.at(-1).generation, 1);
 });
