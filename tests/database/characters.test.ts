@@ -76,7 +76,8 @@ test('protected Character API with real PostgreSQL', { timeout: 30_000 }, async 
       assert.equal(roster.headers.get('Character-Quota'), '3');
       assert.deepEqual(await roster.json(), []);
       const classes = await json<CharacterClass[]>(await request(a.accessToken, '/classes'));
-      assert.deepEqual(classes.filter(item => item.creationAvailable).map(item => item.code), ['SWORD_CULTIVATOR']);
+      assert.deepEqual(classes.filter(item => item.creationAvailable).map(item => item.code),
+        ['SWORD_CULTIVATOR', 'SPELL_CULTIVATOR', 'FORMATION_MASTER']);
       const realms = await json<CharacterRealm[]>(await request(a.accessToken, '/realms'));
       assert.deepEqual(realms.map(item => item.name), ['Luyện Khí', 'Trúc Cơ', 'Kim Đan']);
     });
@@ -87,8 +88,7 @@ test('protected Character API with real PostgreSQL', { timeout: 30_000 }, async 
       await code(await request(a.accessToken, '', { name, classId }, 'http://127.0.0.1:5173'), 403, 'INVALID_ORIGIN');
       await code(await request(a.accessToken, '', { name, classId, level: 500 }), 400, 'INVALID_CHARACTER');
       await code(await request(a.accessToken, '', { name: '\ud800ab', classId }), 400, 'INVALID_CHARACTER_NAME');
-      const spell = disabled.find(item => item.code === 'SPELL_CULTIVATOR')!.id;
-      await code(await request(a.accessToken, '', { name, classId: spell }), 400, 'CLASS_UNAVAILABLE');
+      await code(await request(a.accessToken, '', { name, classId: 2_147_483_647 }), 400, 'CLASS_UNAVAILABLE');
       const response = await request(a.accessToken, '', { name: ('  ' + name.replace(' ', '  ') + '  ').normalize('NFD'), classId });
       assert.equal(response.status, 201);
       const created = await json<CharacterDetails>(response);
@@ -110,6 +110,25 @@ test('protected Character API with real PostgreSQL', { timeout: 30_000 }, async 
       await start(true);
       assert.deepEqual((await json<CharacterSummary[]>(await request(a.accessToken))).map(item => item.id), [characterId]);
       await code(await request(b.accessToken, '', { name: name.normalize('NFD'), classId }), 409, 'CHARACTER_NAME_CONFLICT');
+    });
+
+    await t.test('the server chooses each advanced class profile and its persistent Bích Lâm spawn', async () => {
+      const fixture = await identity();
+      const classes = await json<CharacterClass[]>(await request(fixture.accessToken, '/classes'));
+      for (const [school, expected] of [
+        ['SPELL_CULTIVATOR', [80, 140, 10, 3, 320]],
+        ['FORMATION_MASTER', [125, 110, 8, 8, 300]],
+      ] as const) {
+        const catalog = classes.find(item => item.code === school)!;
+        assert.deepEqual(Object.values(catalog.base!), expected);
+        const response = await request(fixture.accessToken, '', { name: catalog.name + ' Thử', classId: catalog.id });
+        assert.equal(response.status, 201);
+        const saved = await json<CharacterDetails>(response);
+        assert.deepEqual([saved.stats.baseHp, saved.stats.baseMp, saved.stats.baseAttack, saved.stats.baseDefense, saved.stats.moveSpeed], expected);
+        const { rows: [row] } = await db.query(`SELECT m.code, c.class_id FROM characters c JOIN maps m ON m.id = c.map_id
+          WHERE c.id = $1`, [saved.id]);
+        assert.deepEqual(row, { code: 'JADE_FOREST', class_id: catalog.id });
+      }
     });
 
     await t.test('concurrent name uniqueness and quota use the same transaction', async () => {

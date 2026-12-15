@@ -6,4 +6,6 @@
   <symbol id="sword" viewBox="0 0 24 24"><path fill="#a7e1ec" d="m8 15 9-11 5-2-2 6L10 17Z"/><path stroke="#d6ae6a" stroke-width="2.5" d="m5 14 6 6m-3-3-5 5"/></symbol>
   <symbol id="armor" viewBox="0 0 24 24"><path fill="#91c6a7" d="m8 3 4 3 4-3 6 4-3 5-2-1v10H7V11l-2 1-3-5Z"/><path fill="none" stroke="#345d55" stroke-width="2" d="m8 4 4 7 4-7"/></symbol>
   <symbol id="coin" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="#ebbf6f"/><path fill="#875f37" d="m12 7 5 5-5 5-5-5Z"/></symbol>
+  <symbol id="staff" viewBox="0 0 24 24"><path stroke="#d6ae6a" stroke-width="2.5" d="M5 21 15 8"/><path fill="#ba92f8" d="m16 2 6 5-4 6-6-5Z"/></symbol>
+  <symbol id="formation" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="#514126" stroke="#ebbf6f" stroke-width="2"/><path fill="none" stroke="#ebbf6f" d="m12 5 7 11H5Z M5 8h14l-7 11Z"/></symbol>
 </svg>

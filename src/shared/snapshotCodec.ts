@@ -40,6 +40,7 @@ export function packSnapshot(snapshot: SnapshotMessage) {
     ]),
     ...(vitals.length ? { b: vitals } : {}),
     ...(snapshot.enemies ? { e: snapshot.enemies } : {}),
+    ...(snapshot.classCombat ? { a: snapshot.classCombat } : {}),
     d: dummy && [
       dummy.id, dummy.x, dummy.y, dummy.z, dummy.hp, dummy.maxHp, code(DUMMY_STATES, dummy.state), dummy.facingAngle,
       dummy.attack ? [code(ATTACK, dummy.attack.phase), dummy.attack.targetId] : null, dummy.groundSlam,
@@ -111,6 +112,7 @@ function unpackSnapshot(data: Record<string, unknown>): SnapshotMessage | undefi
     tick: data.k, serverTime: data.s, combatMode: optionalEnumAt(MODES, data.m),
     players: players.map((player, index) => ({ ...player, rpg: byIndex.get(index) })),
     enemies: data.e,
+    classCombat: data.a,
     dummy: data.d === undefined ? undefined : unpackDummy(data.d),
     projectiles: unpackList(data.q, MAX_ACTIVE_PROJECTILES, 7, ([id, ownerId, x, y, z, angle, life]) =>
       ({ id, ownerId, x, y, z, angle, life })),

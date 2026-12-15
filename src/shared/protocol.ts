@@ -7,6 +7,7 @@ import { validLevel } from './rpg.ts';
 import { ENEMY_DEFINITIONS, ENEMY_STATES, JADE_FOREST, type EnemyDefinitionId, type EnemyState } from './worldMap.ts';
 import { MAX_PLAYERS, MAX_ACTIVE_PROJECTILES, type CombatMode } from './config.ts';
 import type { OnlineAction } from './Player.ts';
+import { MAX_CLASS_FLASHES, isClassCode, type ClassCombatView } from './classCombat.ts';
 
 export const PROTOCOL_VERSION = 1;
 export const MAX_CLIENT_MESSAGE_BYTES = 1024;
@@ -34,6 +35,7 @@ export interface PlayerSnapshot {
 export interface EnemySnapshot extends Vec2 {
   id: string; generation: string; definition: EnemyDefinitionId;
   hp: number; maxHp: number; state: EnemyState;
+  slowMs?: number;
 }
 
 export interface ActionRequest {
@@ -110,6 +112,7 @@ export type ServerMessage = Versioned & (
     enemies?: EnemySnapshot[];
     combatEvents?: CombatHit[]; counterattackEvents?: CombatHit[]; parryEvents?: ParrySuccess[];
     projectiles?: ProjectileSnapshot[]; projectileEvents?: ProjectileHit[];
+    classCombat?: ClassCombatView;
   }
   | { type: 'pong'; nonce: number; serverTime: number }
   | { type: 'error'; code: string }
@@ -213,6 +216,7 @@ function isEnemy(value: unknown): value is EnemySnapshot {
     typeof value.definition === 'string' && Object.hasOwn(ENEMY_DEFINITIONS, value.definition) &&
     isInRange(value.x, 0, JADE_FOREST.width) && isInRange(value.y, 0, JADE_FOREST.height) &&
     isHealth(value.hp, value.maxHp) && ENEMY_STATES.includes(value.state as EnemyState) &&
+    (value.slowMs === undefined || (isCounter(value.slowMs) && value.slowMs <= 2000)) &&
     ((value.state === 'DEFEATED' || value.state === 'RESPAWNING') === (value.hp === 0));
 }
 
@@ -315,11 +319,45 @@ export function parseServerObject(data: Record<string, unknown>): ServerMessage 
   }
 }
 
+function validClassCombat(value: unknown, players: PlayerSnapshot[], projectiles?: ProjectileSnapshot[]): value is ClassCombatView {
+  if (!isObject(value)) return false;
+  const { players: schools, bolts, fields, flashes } = value;
+  if (!Array.isArray(schools) || schools.length > players.length || !Array.isArray(fields) || fields.length > schools.length ||
+      !Array.isArray(bolts) || bolts.length > (projectiles?.length ?? 0) ||
+      !Array.isArray(flashes) || flashes.length > MAX_CLASS_FLASHES) return false;
+  const owners = new Set(players.map(player => player.id));
+  const classes = new Map<string, string>();
+  for (const state of schools) {
+    if (!isObject(state) || typeof state.ownerId !== 'string' || !owners.has(state.ownerId) || classes.has(state.ownerId) ||
+        !isClassCode(state.classCode) ||
+        !isCounter(state.primaryMs) || state.primaryMs > 700 || !isCounter(state.skillMs) || state.skillMs > 10_000 ||
+        typeof state.shielded !== 'boolean') return false;
+    classes.set(state.ownerId, state.classCode);
+  }
+  const shots = new Map(projectiles?.map(shot => [shot.id, shot.ownerId]));
+  const seen = new Set<number>();
+  for (const bolt of bolts) {
+    if (!isObject(bolt) || !isCounter(bolt.id) || seen.has(bolt.id) ||
+        classes.get(shots.get(bolt.id) ?? '') !== 'SPELL_CULTIVATOR' || (bolt.kind !== 'bolt' && bolt.kind !== 'blast')) return false;
+    seen.add(bolt.id);
+  }
+  const point = (row: Record<string, unknown>) => isInRange(row.x, 0, JADE_FOREST.width) &&
+    isInRange(row.y, 0, JADE_FOREST.height) && isCounter(row.remainingMs);
+  const fieldOwners = new Set<string>();
+  for (const field of fields) {
+    if (!isObject(field) || typeof field.ownerId !== 'string' || fieldOwners.has(field.ownerId) ||
+        classes.get(field.ownerId) !== 'FORMATION_MASTER' || !point(field) || (field.remainingMs as number) > 3000) return false;
+    fieldOwners.add(field.ownerId);
+  }
+  return flashes.every(row => isObject(row) && point(row) && (row.remainingMs as number) <= 280 &&
+    (row.kind === 'sigil' || row.kind === 'explosion'));
+}
+
 export function validateSnapshot(data: Record<string, unknown>): SnapshotMessage | undefined {
   const { combatMode } = data;
   if (!isCombatMode(combatMode)) return;
   const version = PROTOCOL_VERSION;
-  const { tick, serverTime, players, dummy, enemies, combatEvents, counterattackEvents, parryEvents, projectiles, projectileEvents } = data;
+  const { tick, serverTime, players, dummy, enemies, combatEvents, counterattackEvents, parryEvents, projectiles, projectileEvents, classCombat } = data;
   const pvp = combatMode === 'PVP';
   if (!isCounter(tick) || !isCounter(serverTime) || !Array.isArray(players) || players.length > MAX_PLAYERS || !players.every(isPlayerSnapshot)) return;
   if (dummy !== undefined && !isDummySnapshot(dummy)) return;
@@ -348,6 +386,7 @@ export function validateSnapshot(data: Record<string, unknown>): SnapshotMessage
       (parryEvents?.length ?? 0) > MAX_COMBAT_EVENTS ||
     !projectileEvents.every((event) => isProjectileHit(event) && event.tick <= tick &&
       !isEnemyId(event.attackerId) && (isEnemyId(event.targetId) || pvp)))) return;
+  if (classCombat !== undefined && (!enemies || pvp || !validClassCombat(classCombat, players, projectiles))) return;
   const snapshot: SnapshotMessage = { version, type: 'snapshot', tick, serverTime, players };
   if (combatMode) snapshot.combatMode = combatMode;
   if (dummy) snapshot.dummy = dummy;
@@ -357,5 +396,6 @@ export function validateSnapshot(data: Record<string, unknown>): SnapshotMessage
   if (parryEvents) snapshot.parryEvents = parryEvents;
   if (projectiles) snapshot.projectiles = projectiles;
   if (projectileEvents) snapshot.projectileEvents = projectileEvents;
+  if (classCombat) snapshot.classCombat = classCombat;
   return snapshot;
 }

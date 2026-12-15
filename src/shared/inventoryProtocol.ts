@@ -2,6 +2,8 @@ import { EQUIPMENT_SLOTS, INVENTORY_CAPACITY, LOOT_CAPACITY, ITEMS, isItemCode, 
 import { validExperience } from './rpg.ts';
 
 export const AUTH_INVENTORY_PROTOCOL = 'ggd-auth-character-v1-compact-inventory-1';
+export const AUTH_CLASSES_PROTOCOL = 'ggd-auth-character-v1-compact-classes-1';
+export const isInventoryProtocol = (protocol: string) => protocol === AUTH_INVENTORY_PROTOCOL || protocol === AUTH_CLASSES_PROTOCOL;
 export type InventoryOperation =
   | { operation: 'pickup'; dropId: string }
   | { operation: 'use' | 'equip' | 'unequip'; itemId: string }

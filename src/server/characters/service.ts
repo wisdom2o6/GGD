@@ -1,7 +1,8 @@
 import { isRealmCode } from '../../shared/cultivation.ts';
 import { checkCharacterName, isCharacterId } from '../../shared/characters.ts';
 import type { CharacterDetails, CharacterSummary } from '../../shared/characters.ts';
-import { PLAYER_GROUND_MAX_SPEED, WORLD_SIZE } from '../../shared/config.ts';
+import { WORLD_SIZE } from '../../shared/config.ts';
+import { CLASS_PROFILES, isClassCode } from '../../shared/classCombat.ts';
 import { AuthError, unauthorized } from '../auth/policy.ts';
 import type { AccessIdentity, SessionAuthorization } from '../auth/service.ts';
 import { DatabaseError, type Database } from '../db/database.ts';
@@ -18,10 +19,6 @@ const initialRealm = 'QI_REFINING';
 const arenaCode = 'COMBAT_ARENA';
 const developmentProfile = {
   quota: 3,
-  stats: {
-    base_hp: 100, base_mp: 100, base_attack: 10, base_defense: 5,
-    critical_rate: '0', critical_damage: '1.5', move_speed: PLAYER_GROUND_MAX_SPEED,
-  },
 };
 
 export function readCharacterProfile(value: string | undefined) {
@@ -63,6 +60,11 @@ function isArena(map: { code: string | null; map_type: string; is_active: boolea
     map.width === WORLD_SIZE.width && map.height === WORLD_SIZE.height;
 }
 
+function isForest(map: { id: string; code: string | null; map_type: string; is_active: boolean; width: number; height: number }) {
+  return map.id === JADE_FOREST.id && map.code === JADE_FOREST.code && map.map_type === 'WORLD' && map.is_active &&
+    map.width === JADE_FOREST.width && map.height === JADE_FOREST.height;
+}
+
 const missing = () => new AuthError(404, 'CHARACTER_NOT_FOUND');
 export type CharacterSelection = (identity: AccessIdentity, id: string, worldVisit?: boolean) => Promise<CharacterLoad>;
 export type CharacterResumeAuthorization = (identity: AccessIdentity, id: string, mapId: string) => Promise<void>;
@@ -94,9 +96,12 @@ export function createCharacterService(database: Database, authorization: Sessio
       });
     },
     async classes() {
-      return (await catalogs.listClasses()).map(({ id, code, name, description }) => ({
-        id, code, name, description, creationAvailable: profileEnabled && code === swordClass,
-      }));
+      return (await catalogs.listClasses()).map(({ id, code, name, description }) => {
+        const stats = isClassCode(code) ? CLASS_PROFILES[code].stats : undefined;
+        return { id, code, name, description, creationAvailable: profileEnabled && !!stats,
+          ...(stats ? { base: { hp: stats.base_hp, mp: stats.base_mp, attack: stats.base_attack,
+            defense: stats.base_defense, speed: stats.move_speed } } : {}) };
+      });
     },
     async realms() {
       return (await catalogs.listRealms()).map(({ id, code, name, rank_order, max_stage }) => ({
@@ -127,14 +132,17 @@ export function createCharacterService(database: Database, authorization: Sessio
           signal.throwIfAborted();
           if (await characters.countByAccount(accountId, client) >= developmentProfile.quota) return 'CHARACTER_QUOTA';
           const catalog = createCatalogRepository(client);
-          if ((await catalog.lockClassById(classId))?.code !== swordClass) return 'CLASS_UNAVAILABLE';
+          const code = (await catalog.lockClassById(classId))?.code;
+          if (!isClassCode(code)) return 'CLASS_UNAVAILABLE';
           const realm = await catalog.lockRealmByCode(initialRealm);
-          const map = await catalog.lockMapByCode(arenaCode);
-          if (!realm || realm.max_stage < 1 || !map || !isArena(map)) return 'CHARACTER_PROFILE_INVALID';
+          const sword = code === swordClass;
+          const map = await catalog.lockMapByCode(sword ? arenaCode : JADE_FOREST.code);
+          if (!realm || realm.max_stage < 1 || !map || !(sword ? isArena(map) : isForest(map))) return 'CHARACTER_PROFILE_INVALID';
           signal.throwIfAborted();
+          const { x, y } = sword ? { x: map.width * 0.25, y: map.height * 0.35 } : JADE_FOREST.spawn;
           const created = await characters.create({
             name, classId, accountId, realmId: realm.id, mapId: map.id, stage: 1, experience: '0',
-            x: map.width * 0.25, y: map.height * 0.35, stats: developmentProfile.stats,
+            x, y, stats: { ...CLASS_PROFILES[code].stats, critical_rate: '0', critical_damage: '1.5' },
           }, client);
           if (!await sessions.findActive(sessionId, accountId) || accessExpiresAt <= Date.now()) {
             throw new DatabaseError('CHARACTER_AUTH_EXPIRED');
@@ -166,7 +174,8 @@ export function createCharacterService(database: Database, authorization: Sessio
           throw new AuthError(409, 'CHARACTER_UNAVAILABLE');
         }
       }
-      if ((nativeWorld && !worldVisit) || row.class_code !== swordClass || !row.stats || !Number.isInteger(row.realm_stage) ||
+      if (!isClassCode(row.class_code) || ((nativeWorld || row.class_code !== swordClass) && !worldVisit) ||
+          !row.stats || !Number.isInteger(row.realm_stage) ||
           row.realm_stage < 1 || row.realm_stage > row.max_stage ||
           (!nativeWorld && !isArena({ ...row, code: row.map_code }))) {
         throw new AuthError(409, 'CHARACTER_UNAVAILABLE');
@@ -186,6 +195,7 @@ export function createCharacterService(database: Database, authorization: Sessio
         realmId: row.realm_id, realmStage: row.realm_stage, stats: Object.freeze(stats),
         worldVisit: worldVisit || nativeWorld,
         progress: { name: row.name, realm: row.realm_name, realmStage: row.realm_stage, level, experience,
+          classCode: row.class_code,
           ...(isRealmCode(row.realm_code) && row.max_stage === 9 ? { realmCode: row.realm_code } : {}),
           nextLevelExp: requiredExperience(level)?.toString() ?? null, base, effective: effectiveStats(base, level) },
         position: validSavedPosition(row.map_id, row.saved_x, row.saved_y)

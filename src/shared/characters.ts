@@ -19,6 +19,7 @@ export interface CharacterClass {
   name: string;
   description: string | null;
   creationAvailable: boolean;
+  base?: { hp: number; mp: number; attack: number; defense: number; speed: number };
 }
 
 export interface CharacterRealm {

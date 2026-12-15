@@ -1,4 +1,5 @@
 import { cultivationBonus, type CultivationPosition, type RealmCode } from './cultivation.ts';
+import type { ClassCode } from './classCombat.ts';
 export const RPG_PROFILE = {
   levelCap: 100,
   firstLevelExp: 40n,
@@ -22,6 +23,7 @@ export interface CharacterProgress extends Progress {
   realm: string;
   realmStage: number;
   realmCode?: RealmCode;
+  classCode?: ClassCode;
   nextLevelExp: string | null;
   base: BaseStats;
   effective: EffectiveStats;

@@ -2,7 +2,7 @@ import { WebSocket } from 'ws';
 import { PROTOCOL_VERSION, PVP_SUBPROTOCOL, readObject } from '../../src/shared/protocol.ts';
 import { COMPACT_SUBPROTOCOL, decodeServerObject } from '../../src/shared/snapshotCodec.ts';
 import { AUTH_COMPACT_PROTOCOL, AUTH_LEGACY_PROTOCOL, AUTH_PATH, parseAuthServer } from '../../src/shared/authProtocol.ts';
-import { AUTH_INVENTORY_PROTOCOL, parseInventoryState } from '../../src/shared/inventoryProtocol.ts';
+import { AUTH_CLASSES_PROTOCOL, AUTH_INVENTORY_PROTOCOL, parseInventoryState } from '../../src/shared/inventoryProtocol.ts';
 import { AUTH_QUEST_PROTOCOL, parseQuestServer } from '../../src/shared/questProtocol.ts';
 import { parseShopServer } from '../../src/shared/shopProtocol.ts';
 import { parseCultivationServer } from '../../src/shared/cultivationProtocol.ts';
@@ -94,7 +94,7 @@ export class LoadClient {
     this.inbound = new OrderedDelay(downlink, jitter, random, spike);
     this.outbound = new OrderedDelay(uplink, jitter, random, spike);
     const compact = auth?.inventory || auth?.quests || format === 'compact';
-    const protocol = auth?.inventory ? AUTH_INVENTORY_PROTOCOL : auth?.quests ? AUTH_QUEST_PROTOCOL : auth ? (auth.characterId ? (compact ? AUTH_COMPACT_PROTOCOL : AUTH_LEGACY_PROTOCOL)
+    const protocol = auth?.classes ? AUTH_CLASSES_PROTOCOL : auth?.inventory ? AUTH_INVENTORY_PROTOCOL : auth?.quests ? AUTH_QUEST_PROTOCOL : auth ? (auth.characterId ? (compact ? AUTH_COMPACT_PROTOCOL : AUTH_LEGACY_PROTOCOL)
       : (compact ? 'ggd-auth-v1-compact-1' : 'ggd-auth-v1-legacy'))
       : (compact ? [PVP_SUBPROTOCOL, COMPACT_SUBPROTOCOL] : PVP_SUBPROTOCOL);
     this.socket = new WebSocket(`${endpoint}${auth ? AUTH_PATH : ''}`, protocol, {
@@ -196,6 +196,7 @@ export class LoadClient {
           }
           const message = decodeServerObject(object, compact);
           if (!message) {
+            if (object?.t === 's1') measurements.onInvalidSnapshot?.(object, compact);
             measurements.error('Invalid server frame');
             return;
           }

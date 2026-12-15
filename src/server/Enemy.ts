@@ -18,6 +18,8 @@ export class Enemy {
   private cooldown = 0;
   private remaining = 0;
   private blocked = 0;
+  private slowRemaining = 0;
+  private slowFactor = 0;
 
   readonly spawn: (typeof JADE_FOREST.enemies)[number];
 
@@ -29,6 +31,13 @@ export class Enemy {
   }
 
   get radius() { return this.definition.radius; }
+  get slowMs() { return Math.ceil(this.slowRemaining * 1000); }
+
+  slow(factor: number, seconds: number) {
+    if (!this.hp) return;
+    this.slowFactor = factor;
+    this.slowRemaining = seconds;
+  }
 
   hit(raw: number) {
     if (!this.hp) return 0;
@@ -43,7 +52,7 @@ export class Enemy {
 
   private moveToward(target: Vec2, dt: number) {
     const vector = normalize({ x: target.x - this.pos.x, y: target.y - this.pos.y });
-    const speed = Math.min(distance(this.pos, target), this.definition.speed * dt);
+    const speed = Math.min(distance(this.pos, target), this.definition.speed * dt * (1 - this.slowFactor));
     const next = moveInWorld(JADE_FOREST, this.pos, { x: vector.x * speed, y: vector.y * speed }, this.radius);
     this.blocked = distance(next, this.pos) < 0.01 ? this.blocked + dt : 0;
     this.pos = next;
@@ -51,6 +60,10 @@ export class Enemy {
 
   step(dt: number, targets: Iterable<Target>, attack: (target: Target) => void) {
     const rules = this.definition;
+    this.slowRemaining = Math.max(0, this.slowRemaining - dt);
+    if (this.slowRemaining <= 1e-9 || !this.hp) {
+      this.slowRemaining = this.slowFactor = 0;
+    }
     if (!this.hp) {
       this.remaining -= dt;
       if (this.remaining <= 0) {
@@ -99,6 +112,7 @@ export class Enemy {
 
   snapshot(): EnemySnapshot {
     return { id: this.id, generation: this.generation, definition: this.spawn.definition,
-      ...this.pos, hp: this.hp, maxHp: this.definition.maxHp, state: this.state };
+      ...this.pos, hp: this.hp, maxHp: this.definition.maxHp, state: this.state,
+      ...(this.slowMs ? { slowMs: this.slowMs } : {}) };
   }
 }

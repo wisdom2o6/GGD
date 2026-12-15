@@ -4,6 +4,7 @@ import type { Application, ScreenModel } from './Application.ts';
 import type { CharacterFlow, CharacterView } from './CharacterFlow.ts';
 import { button, composeSafely, link, node } from './dom.ts';
 import { characterAttributes } from './characterPresentation.ts';
+import { CLASS_PROFILES, isClassCode } from '../../shared/classCombat.ts';
 
 const classShape: Record<string, string> = {
   SWORD_CULTIVATOR: 'M64 13 113 102H15Z M64 37 92 89H36Z M64 22V110 M22 98 106 98',
@@ -40,6 +41,9 @@ function renderDetails(target: HTMLElement, view: CharacterView, detail: Charact
   identity.append(node('h2', 'character-name', detail.name),
     node('p', 'panel-copy', school?.name ?? 'Hệ phái chưa xác định'), node('p', 'panel-copy', realmLabel(view, detail)));
   hero.append(classPreview(school?.code), identity);
+  if (school && isClassCode(school.code) && school.code !== 'SWORD_CULTIVATOR') {
+    identity.append(node('p', 'field-hint', 'Chơi tại Bích Lâm · Đấu trường dành cho Kiếm Tu.'));
+  }
   const attributes = node('dl', 'character-stats');
   for (const [label, value] of characterAttributes(detail)) {
     const entry = node('div');
@@ -82,8 +86,9 @@ function rosterPanel(body: HTMLElement, actions: HTMLElement, flow: CharacterFlo
     const rows = view.roster?.characters;
     const limit = view.roster?.quota;
     const full = limit !== undefined && (rows?.length ?? 0) >= limit;
-    enter.disabled = blocked || !flow.selection;
-    forest.disabled = enter.disabled;
+    const school = view.detail && classFor(view, view.detail.classId);
+    enter.disabled = blocked || !flow.selection || !!school && school.code !== 'SWORD_CULTIVATOR';
+    forest.disabled = blocked || !flow.selection;
     count.textContent = 'Nhân vật · ' + (rows?.length ?? 0) + (limit === undefined ? '' : '/' + limit);
     empty.hidden = !rows || rows.length > 0;
     quota.hidden = !full;
@@ -175,6 +180,14 @@ function creationPanel(body: HTMLElement, actions: HTMLElement, flow: CharacterF
     const text = node('div');
     text.append(node('h3', 'character-subheading', item?.name ?? 'Chọn hệ phái'));
     if (item?.description) text.append(node('p', 'panel-copy', item.description));
+    if (item && isClassCode(item.code)) {
+      const { primary, signature, style } = CLASS_PROFILES[item.code];
+      text.append(node('p', 'field-hint', style), node('p', 'panel-copy', 'Chuột trái · ' + primary + '   |   Phím 2 · ' + signature));
+    }
+    if (item?.base) {
+      const { hp, mp, attack, defense, speed } = item.base;
+      text.append(node('p', 'field-hint', 'Sinh lực ' + hp + ' · Linh lực ' + mp + ' · Công ' + attack + ' · Thủ ' + defense + ' · Tốc độ ' + speed));
+    }
     if (item) text.append(node('p', 'field-hint',
       item.creationAvailable ? 'Có thể tạo với hệ phái này.' : 'Hệ phái chưa mở tạo.'));
     if (currentRealms?.length) {

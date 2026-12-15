@@ -15,7 +15,8 @@ import {
 
 const files = [
   '001_accounts.sql', '002_catalogs.sql', '003_auth_sessions.sql',
-  '004_characters.sql', '005_character_stats.sql', '006_reference_catalogs.sql', '007_rpg_world.sql', '008_character_quests.sql', '009_inventory_loot.sql',
+  '004_characters.sql', '005_character_stats.sql', '006_reference_catalogs.sql', '007_rpg_world.sql', '008_character_quests.sql',
+  '009_inventory_loot.sql', '010_class_weapons.sql',
 ];
 const migrationDir = new URL('../../db/migrations/', import.meta.url);
 const guardedUrl = 'postgresql://test:example@127.0.0.1/ggd_test';
@@ -149,7 +150,7 @@ test('PostgreSQL foundation in disposable schemas', async t => {
     const scratch = await isolated();
     await using temp = await mkdtempDisposable(join(tmpdir(), 'ggd-db-migrations-'));
     await cp(migrationDir, temp.path, { recursive: true });
-    await writeFile(join(temp.path, '010_invalid.sql'), 'CREATE TABLE partial(id int); SELECT missing_column;');
+    await writeFile(join(temp.path, '011_invalid.sql'), 'CREATE TABLE partial(id int); SELECT missing_column;');
     await assert.rejects(migrate(scratch.database, { directory: temp.path }), { code: '42703' });
     const { rows } = await scratch.database.query(
       'SELECT table_name FROM information_schema.tables WHERE table_schema = $1', [scratch.schema],

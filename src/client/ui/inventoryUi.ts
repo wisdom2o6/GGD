@@ -199,7 +199,11 @@ export function createInventoryUi(root: HTMLElement, canvas: HTMLCanvasElement,
         node('p', undefined, definition.description));
       if (chosen.equipped) detail.append(action('Tháo', () => submit({ operation: 'unequip', itemId: chosen.id }), 'unequip'));
       else {
-        if (definition.slot) detail.append(action('Trang bị', () => submit({ operation: 'equip', itemId: chosen.id }), 'equip'));
+        if (definition.slot) {
+          const equip = action('Trang bị', () => submit({ operation: 'equip', itemId: chosen.id }), 'equip');
+          if (definition.allowedClass && progress?.classCode && definition.allowedClass !== progress.classCode) equip.disabled = true;
+          detail.append(equip);
+        }
         if (definition.effect) detail.append(action('Dùng', () => submit({ operation: 'use', itemId: chosen.id }), 'use'));
         detail.append(action(moving ? 'Chọn ô đích' : 'Đổi ô', () => { moving = !moving; rebuild(); }, 'move'));
       }

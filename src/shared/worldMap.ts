@@ -77,14 +77,14 @@ export function moveInWorld(map: WorldMap, position: Vec2, delta: Vec2, radius: 
 }
 
 // Slab intersection blocks strikes and projectiles through the same geometry as movement.
-export function obstacleTime(map: WorldMap, start: Vec2, end: Vec2) {
+export function obstacleTime(map: WorldMap, start: Vec2, end: Vec2, padding = 0) {
   let first = Infinity;
   for (const box of map.obstacles) {
     let entry = 0;
     let exit = 1;
     for (const [a, b, min, max] of [
-      [start.x, end.x, box.x, box.x + box.width],
-      [start.y, end.y, box.y, box.y + box.height],
+      [start.x, end.x, box.x - padding, box.x + box.width + padding],
+      [start.y, end.y, box.y - padding, box.y + box.height + padding],
     ]) {
       const delta = b - a;
       if (delta === 0) {

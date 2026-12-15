@@ -51,7 +51,7 @@ ID giữ nguyên từ Chương 2. [Danh mục nguồn](ACADEMIC_SOURCE_REFERENCE
 | BR06 | Giới hạn tần suất login | Giới hạn theo IP và canonical identifier | Đạt HTTP | Chính sách proxy và distributed nếu triển khai | 3.2 | 429, expiry, capacity và gấp hoa thường | Cửa sổ và khóa admission |
 | BR07 | Nhân vật có tài khoản hợp lệ | FK bắt buộc và kiểm lại account/session khi tạo | Đạt 3.4 | Quy trình đóng account | 3.4 | Không tạo orphan và phiên inactive bị từ chối | Vòng đời khi account đóng |
 | BR08 | Tên nhân vật duy nhất toàn hệ thống | UK PostgreSQL, NFC và collation C | Đạt 3.4 | Duyệt chính sách tên cho sản phẩm | 3.4 | Trùng tên NFC và đồng thời | Hoa/thường và ký tự |
-| BR09 | Server khởi tạo stats theo hệ phái | Profile Kiếm Tu tạm, tra catalog thực và tạo stats phía server | Đạt dev | Duyệt profile sản phẩm | 3.4 | Class hợp lệ và chặn client gửi stats giả | Chỉ số và hệ phái khả dụng |
+| BR09 | Server khởi tạo stats theo hệ phái | Profile phát triển cho ba hệ phái, catalog thực và tạo stats phía server | Đạt dev | Duyệt profile sản phẩm | 3.4, Package 05 | Class hợp lệ, khởi tạo nguyên tử và chặn client gửi stats giả | Cân bằng sản phẩm |
 | BR10 | Không truy cập hoặc điều khiển nhân vật khác chủ | API và JOIN kiểm ownership, input gắn socket đã ACK | Đạt 3.4 | Kiểm lại trong resume | 3.4, 3.5 | Cross-account list/detail/JOIN và race logout | Chính sách resume |
 | BR11 | Chỉ phiên đã xác thực mới vào world | Auth upgrade, AUTH kiểm DB và JOIN kiểm lease và ownership | Đạt auth-enabled | Giữ các kiểm tra khi resume entity | 3.3–3.5 | Cả hai codec bị gác trước auth | Thương lượng JOIN có Character ID |
 | BR12 | Một controller hợp lệ tại một thời điểm | Reserve controller theo thế hệ cho entity đang giữ account và Character ID | Đạt 3.5B local | Mô hình đa tiến trình nếu mở rộng | 3.5B | Hai resume đồng thời và ACK cũ | Giữ cấm takeover khi controller còn hợp lệ |
@@ -186,3 +186,15 @@ Chuỗi nhiệm vụ là nội dung gameplay bổ sung cho phạm vi FR/BR hiệ
 | BR10–BR15, BR55–BR60 | Scope nhân vật, controller và ACK, phạm vi Linh Đài, CAS vị trí, khôi phục sau mất phản hồi và khởi động lại. Các giới hạn Phase 3 giữ theo báo cáo. |
 
 [Thiết kế và bằng chứng](CULTIVATION_REALM_PROGRESSION.md)
+
+## Accelerated Package 05
+
+| Yêu cầu | Bằng chứng bổ sung |
+| --- | --- |
+| FR06–FR08, BR07–BR10 | Ba profile phát triển, tạo nguyên tử theo class catalog và UI roster nêu giới hạn Đấu trường. |
+| FR31–FR35, FR41, BR40–BR44 | Đòn chính và chiêu đặc trưng theo class server, quét đạn phép, thời điểm trừ MP và hồi chiêu. |
+| FR46–FR50, BR45–BR49 | Ba class gây sát thương cùng một đời Linh Thú. Server kết toán EXP, chiến lợi phẩm và tiến độ Q002 một lần cho đòn kết liễu. |
+| FR63–FR66 | Vũ khí theo class, giáp/ngọc chung, hành trang một lần và effective stats được dùng trong Bích Lâm. |
+| BR55–BR60 | Mất controller hủy lượt đang thi triển, đạn và trận. Hồi chiêu được giữ khi còn thực thể hoặc trong thời hạn lưu runtime. |
+
+[Thiết kế và kiểm chứng](CHARACTER_CLASSES_COMBAT.md)

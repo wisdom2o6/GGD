@@ -4,7 +4,8 @@ import { INVENTORY_CAPACITY, ITEMS, LOOT_CAPACITY, type EquipmentSlot, type Grou
 import type { InventoryAction, InventoryFailure } from '../../shared/inventoryProtocol.ts';
 import type { Purchase, ShopFailure } from '../../shared/shopProtocol.ts';
 import { JADE_FOREST } from '../../shared/worldMap.ts';
-import { LOOT_RULES, STARTER_SUPPLIES, type LootOutcome } from '../characters/loot.ts';
+import { LOOT_RULES, starterSupplies, type LootOutcome } from '../characters/loot.ts';
+import { isClassCode } from '../../shared/classCombat.ts';
 import { SHOP, purchaseTerms } from '../characters/shop.ts';
 import { DatabaseError, type Database, type SqlExecutor } from './database.ts';
 import { lockExperienceCharacter, scopeParameters, type CharacterScope } from './experience.ts';
@@ -195,7 +196,10 @@ export function createInventoryRepository(db: Database) {
           if (!wallet || wallet.starter_claimed || BigInt(wallet.linh_thach) < BigInt(LOOT_RULES.stone) || !auth.starter()) {
             return { reason: 'DENIED' };
           }
-          if (!await addItems(sql, id, items, STARTER_SUPPLIES)) return { reason: 'FULL' };
+          const { rows: [character] } = await sql.query<{ code: string }>(`SELECT cl.code FROM characters c
+            JOIN character_classes cl ON cl.id = c.class_id WHERE c.id = $1`, [id]);
+          if (!isClassCode(character?.code) || !auth.starter()) return { reason: 'DENIED' };
+          if (!await addItems(sql, id, items, starterSupplies(character.code))) return { reason: 'FULL' };
           await sql.query('UPDATE character_wallets SET starter_claimed = TRUE WHERE character_id = $1', [id]);
         } else {
           const item = items.find(item => item.id === action.itemId);

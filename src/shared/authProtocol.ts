@@ -1,6 +1,7 @@
 import { PROTOCOL_VERSION } from './protocol.ts';
 import { validBaseStats, validExperience, validLevel, type BaseStats, type CharacterProgress } from './rpg.ts';
 import { isRealmCode } from './cultivation.ts';
+import { isClassCode } from './classCombat.ts';
 import { isCharacterId } from './characters.ts';
 
 export const AUTH_PATH = '/play';
@@ -38,6 +39,7 @@ function validCharacterProgress(value: unknown): value is CharacterProgress {
   return typeof p.name === 'string' && p.name.length > 0 && p.name.length <= 64 &&
     typeof p.realm === 'string' && p.realm.length > 0 && p.realm.length <= 64 &&
     (p.realmCode === undefined || (isRealmCode(p.realmCode) && p.realmStage <= 9)) &&
+    (p.classCode === undefined || isClassCode(p.classCode)) &&
     Number.isSafeInteger(p.realmStage) && p.realmStage >= 1 && validLevel(p.level) &&
     validExperience(p.experience) && (p.nextLevelExp === null || validExperience(p.nextLevelExp)) &&
     !!base && validBaseStats(base) && !!effective &&

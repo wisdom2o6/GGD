@@ -113,7 +113,7 @@ function mountOnline(arena: ReturnType<typeof mountArena>, network: NetworkClien
     const own = received.players.find(player => player.id === network.playerId);
     questUi?.render(own);
     inventoryUi?.render(own, network.progress);
-    if (hud) hud.render(network.progress, own, network.notice, now);
+    if (hud) hud.render(network.progress, own, network.notice, now, received.ownClassCombat);
     if (vitals) {
       const hp = own?.hp !== undefined && own.maxHp !== undefined ? `Sinh lực ${own.hp}/${own.maxHp}` : '';
       const text = hud ? '' : hp;

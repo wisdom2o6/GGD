@@ -72,10 +72,10 @@ await runUiBrowser(process.argv[2] ?? 'benchmarks/results/phase36b/browser', asy
   assert.equal(await evaluate('document.querySelectorAll(".class-choice").length'), 3);
   for (const [name, shot] of [['Pháp Tu', 'spell'], ['Trận Sư', 'formation'], ['Kiếm Tu', 'sword']]) {
     await classChoice(name);
-    assert.equal(await submitDisabled(), name !== 'Kiếm Tu');
+    assert.equal(await submitDisabled(), false);
     const text = await evaluate('document.querySelector(".class-description").textContent');
     assert.match(text, /Luyện Khí, Trúc Cơ, Kim Đan/);
-    assert.match(text, name === 'Kiếm Tu' ? /Có thể tạo/ : /chưa mở tạo/);
+    assert.match(text, /Có thể tạo/);
     await screenshot('preview-' + shot);
   }
   await screenshot('creation');

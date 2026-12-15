@@ -122,3 +122,7 @@ Phase 3 giữ trạng thái **CONDITIONALLY ACCEPTED** và các hạng mục 3.7
 ## Accelerated Package 04 · Tu luyện và cảnh giới
 
 Linh Đài mở tu luyện sau Q003. Luyện Khí, Trúc Cơ và Kim Đan có chín tầng mỗi cảnh giới. Cảnh giới cộng chỉ số vào chiến đấu Bích Lâm và mở các mốc kinh mạch. Cân bằng phát triển và hệ phân bổ kinh mạch độc lập còn trong roadmap. [Thiết kế và kiểm chứng](design/CULTIVATION_REALM_PROGRESSION.md)
+
+## Accelerated Package 05 · Ba hệ phái
+
+Bích Lâm hỗ trợ Kiếm Tu, Pháp Tu và Trận Sư với profile, vũ khí hành trang và chiến đấu phía server theo hệ phái. Đấu trường dùng Kiếm Tu. Ưu tiên tiếp theo là mở rộng thế giới với Thiên Cơ Thành và nội dung PvE. [Thiết kế và kiểm chứng](design/CHARACTER_CLASSES_COMBAT.md)

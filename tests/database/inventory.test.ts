@@ -26,20 +26,26 @@ test('PostgreSQL inventory upgrade, loot and runtime settlement', { timeout: 200
     await admin.query('CREATE SCHEMA ' + schemaIdentifier(schema));
     created = true;
     await using old = await mkdtempDisposable(join(tmpdir(), 'ggd-inventory-008-'));
-    await cp(new URL('../../db/migrations/', import.meta.url), old.path, { recursive: true, filter: source => !source.endsWith('009_inventory_loot.sql') });
+    await cp(new URL('../../db/migrations/', import.meta.url), old.path,
+      { recursive: true, filter: source => !source.endsWith('009_inventory_loot.sql') && !source.endsWith('010_class_weapons.sql') });
     assert.equal((await migrate(db, { directory: old.path })).newlyApplied?.length, 8);
     const arena = (await createCatalogRepository(db).findMapByCode('COMBAT_ARENA'))!;
     const accounts = createAccountRepository(db);
     const characters = createCharacterRepository(db);
     const scopes = [];
-    for (const name of ['loot_a', 'loot_b']) {
+    for (const name of ['loot_a', 'loot_b', 'loot_upgrade']) {
       const owner = await accounts.create({ username: name, email: name + '@example.test', passwordHash: 'fixture' });
       const { character } = await characters.create({ classId: 1, realmId: 1, accountId: owner.id, name, mapId: arena.id,
         x: 330, y: 240, stats: { base_hp: 100, base_mp: 100, base_attack: 10, base_defense: 5, move_speed: 350 } });
       scopes.push({ characterId: character.id, accountId: owner.id, mapId: arena.id });
     }
-    const [a, b] = scopes;
-    assert.deepEqual((await migrate(db)).newlyApplied, ['009_inventory_loot.sql']);
+    const [a, b, upgrade] = scopes;
+    await cp(new URL('../../db/migrations/009_inventory_loot.sql', import.meta.url), join(old.path, '009_inventory_loot.sql'));
+    assert.deepEqual((await migrate(db, { directory: old.path })).newlyApplied, ['009_inventory_loot.sql']);
+    const swordBeforeUpgrade = randomUUID();
+    await db.query(`INSERT INTO inventory_items(id,character_id,item_code,max_stack,quantity,equipped_slot)
+      VALUES($1,$2,'THANH_PHONG_KIEM',1,1,'WEAPON')`, [swordBeforeUpgrade, upgrade.characterId]);
+    assert.deepEqual((await migrate(db)).newlyApplied, ['010_class_weapons.sql']);
     const inventory = createInventoryRepository(db);
     const quests = createQuestRepository(db);
     const signal = AbortSignal.timeout(16000);
@@ -160,6 +166,40 @@ test('PostgreSQL inventory upgrade, loot and runtime settlement', { timeout: 200
         const row = await characters.findByOwner(a.characterId, a.accountId);
         assert.deepEqual([row?.level, row?.experience, row?.version, row?.saved_x, row?.saved_y], [2, '5', 0, 330, 240]);
       } finally { await reopened.close(); }
+    });
+
+    await t.test('010 keeps existing weapons and gives a one-time compatible weapon to each advanced class', async () => {
+      assert.deepEqual((await inventory.load(upgrade))?.items,
+        [{ id: swordBeforeUpgrade, code: 'THANH_PHONG_KIEM', quantity: 1, slot: null, equipped: 'WEAPON' }]);
+      const aBefore = (await inventory.load(a))!.items.find(item => item.equipped === 'WEAPON');
+      assert.equal(aBefore?.code, 'THANH_PHONG_KIEM');
+      for (const [classCode, weapon] of [['SPELL_CULTIVATOR', 'THANH_LINH_TRUONG'],
+        ['FORMATION_MASTER', 'HUYEN_TRAN_BAN']] as const) {
+        const name = 'fixture_' + classCode;
+        const { rows: [klass] } = await db.query<{ id: number }>('SELECT id FROM character_classes WHERE code = $1', [classCode]);
+        const account = await accounts.create({ username: name, email: name + '@example.test', passwordHash: 'fixture' });
+        const { character } = await characters.create({ classId: klass.id, realmId: 1, accountId: account.id, name, mapId: arena.id,
+          x: 330, y: 240, stats: { base_hp: 100, base_mp: 100, base_attack: 10, base_defense: 5, move_speed: 350 } });
+        const scope = { characterId: character.id, accountId: account.id, mapId: arena.id };
+        await db.query('INSERT INTO character_wallets(character_id,linh_thach) VALUES($1,5)', [character.id]);
+        const receipt = action({ operation: 'starter' });
+        const grant = await inventory.act(scope, receipt, authorization, signal);
+        assert('inventory' in grant && grant.inventory.balance === '5');
+        const own = grant.inventory.items.find(item => item.code === weapon)!;
+        const armor = grant.inventory.items.find(item => item.code === 'THANH_MOC_Y')!;
+        for (const item of [own, armor]) {
+          const equipped = await inventory.act(scope, action({ operation: 'equip', itemId: item.id }), authorization, signal);
+          assert('inventory' in equipped && equipped.inventory.items.some(row => row.id === item.id && row.equipped));
+        }
+        const foreign = randomUUID();
+        await db.query(`INSERT INTO inventory_items(id,character_id,item_code,max_stack,quantity,inventory_slot)
+          VALUES($1,$2,'THANH_PHONG_KIEM',1,1,15)`, [foreign, character.id]);
+        assert.deepEqual(await inventory.act(scope, action({ operation: 'equip', itemId: foreign }), authorization, signal), { reason: 'DENIED' });
+        assert.deepEqual(await inventory.act(scope, action({ operation: 'starter' }), authorization, signal), { reason: 'DENIED' });
+        const replay = await inventory.act(scope, receipt, authorization, signal);
+        assert('inventory' in replay && replay.replay && replay.inventory.items.filter(item => item.code === weapon).length === 1);
+      }
+      assert.deepEqual((await inventory.load(a))!.items.find(item => item.equipped === 'WEAPON'), aBefore);
     });
   } finally {
     await db.close();

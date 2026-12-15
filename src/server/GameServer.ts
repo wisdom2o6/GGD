@@ -15,7 +15,7 @@ import {
   AUTH_COMPACT_PROTOCOL, AUTH_LEGACY_PROTOCOL, AUTH_PATH, MAX_AUTH_MESSAGE_BYTES, parseAuthClient, parseCharacterJoin,
   type AuthServerMessage,
 } from '../shared/authProtocol.ts';
-import { AUTH_INVENTORY_PROTOCOL, parseInventoryAction, type InventoryServerMessage } from '../shared/inventoryProtocol.ts';
+import { AUTH_CLASSES_PROTOCOL, AUTH_INVENTORY_PROTOCOL, isInventoryProtocol, parseInventoryAction, type InventoryServerMessage } from '../shared/inventoryProtocol.ts';
 import { equipmentBonuses } from '../shared/items.ts';
 import { DatabaseError } from './db/database.ts';
 import type { InventoryRepository } from './db/inventory.ts';
@@ -169,7 +169,7 @@ export async function startGameServer({
     prepareUse: (id, resource) => forest?.prepareConsumable(id, resource) ?? 'DENIED',
     send(id, message) {
       const socket = activeSockets.get(id);
-      if (socket?.protocol === AUTH_INVENTORY_PROTOCOL && auth?.hasActiveController(id)) reply(socket, message);
+      if (socket && isInventoryProtocol(socket.protocol) && auth?.hasActiveController(id)) reply(socket, message);
     },
     equipped(id, view) {
       const progress = forest?.updateEquipment(id, equipmentBonuses(view.items));
@@ -183,7 +183,7 @@ export async function startGameServer({
     canInteract: (id, target) => forest?.canInteract(id, target) === true,
     send(id, message) {
       const socket = activeSockets.get(id);
-      if (socket && (socket.protocol === AUTH_QUEST_PROTOCOL || socket.protocol === AUTH_INVENTORY_PROTOCOL) && auth?.hasActiveController(id)) reply(socket, message);
+      if (socket && (socket.protocol === AUTH_QUEST_PROTOCOL || isInventoryProtocol(socket.protocol)) && auth?.hasActiveController(id)) reply(socket, message);
     },
     publishProgress,
     publishInventory: inventory ? inventory.publish : undefined,
@@ -195,7 +195,7 @@ export async function startGameServer({
     safe: id => forest?.canCultivate(id) === true,
     send(id, frame) {
       const socket = activeSockets.get(id);
-      if (socket?.protocol === AUTH_INVENTORY_PROTOCOL && auth?.hasActiveController(id)) reply(socket, frame);
+      if (socket && isInventoryProtocol(socket.protocol) && auth?.hasActiveController(id)) reply(socket, frame);
     },
     apply(id, position, name, view, notify) {
       const progress = forest?.updateCultivation(id, position, name);
@@ -272,6 +272,7 @@ export async function startGameServer({
     } : false as const,
     handleProtocols(protocols: Set<string>) {
       if (authenticated) {
+        if (inventory && protocols.has(AUTH_CLASSES_PROTOCOL)) return AUTH_CLASSES_PROTOCOL;
         if (inventory && protocols.has(AUTH_INVENTORY_PROTOCOL)) return AUTH_INVENTORY_PROTOCOL;
         if (questRepository && protocols.has(AUTH_QUEST_PROTOCOL)) return AUTH_QUEST_PROTOCOL;
         if (protocols.has(AUTH_COMPACT_PROTOCOL)) return AUTH_COMPACT_PROTOCOL;
@@ -279,6 +280,7 @@ export async function startGameServer({
       }
       // Authenticated clients must explicitly negotiate the authenticated endpoint.
       protocols.delete(AUTH_INVENTORY_PROTOCOL);
+      protocols.delete(AUTH_CLASSES_PROTOCOL);
       protocols.delete(AUTH_QUEST_PROTOCOL);
       protocols.delete(AUTH_COMPACT_PROTOCOL);
       protocols.delete(AUTH_LEGACY_PROTOCOL);
@@ -297,7 +299,7 @@ export async function startGameServer({
         if (req.headers.origin !== authenticated.origin) return reject(403, 'INVALID_ORIGIN');
         if (req.url !== AUTH_PATH) return reject(404, 'INVALID_PATH');
         const offered = req.headers['sec-websocket-protocol']?.split(',').map(item => item.trim()) ?? [];
-        if ((!inventory || !offered.includes(AUTH_INVENTORY_PROTOCOL)) && (!questRepository || !offered.includes(AUTH_QUEST_PROTOCOL)) && !offered.includes(AUTH_COMPACT_PROTOCOL) && !offered.includes(AUTH_LEGACY_PROTOCOL)) return reject(426, 'INVALID_SUBPROTOCOL');
+        if ((!inventory || !offered.some(isInventoryProtocol)) && (!questRepository || !offered.includes(AUTH_QUEST_PROTOCOL)) && !offered.includes(AUTH_COMPACT_PROTOCOL) && !offered.includes(AUTH_LEGACY_PROTOCOL)) return reject(426, 'INVALID_SUBPROTOCOL');
       }
       if (server.clients.size < MAX_TRACKED_SOCKETS) done(true);
       else {
@@ -417,6 +419,12 @@ export async function startGameServer({
     const forestAdmission = resumed ? forestOwners.has(playerId) : character?.worldVisit === true;
     const currentWorld = forestAdmission ? forest : world;
     const visit = forestAdmission && character?.mapId !== JADE_FOREST.id;
+    if (character?.progress?.classCode && character.progress.classCode !== 'SWORD_CULTIVATOR' &&
+        socket.protocol !== AUTH_CLASSES_PROTOCOL) {
+      rejectMessage(socket, 'CLASS_PROTOCOL_REQUIRED');
+      closeSocket(socket, 1008, 'Class protocol required');
+      return;
+    }
     if (!currentWorld) {
       rejectMessage(socket, 'CHARACTER_UNAVAILABLE');
       closeSocket(socket, 1013, 'World unavailable');
@@ -424,7 +432,7 @@ export async function startGameServer({
     }
     if (!(resumed ? currentWorld.position(playerId) :
       currentWorld.spawn(playerId, visit ? undefined : character?.position, character?.progress,
-        character?.inventory ? equipmentBonuses(character.inventory.items) : undefined))) {
+        character?.inventory ? equipmentBonuses(character.inventory.items) : undefined, character?.id))) {
       rejectMessage(socket, 'SERVER_FULL');
       closeSocket(socket, 1013, 'World is full');
       return;
@@ -495,7 +503,7 @@ export async function startGameServer({
         if (bytes > MAX_CLIENT_MESSAGE_BYTES) { closeSocket(socket, 1009, 'Gameplay message too large'); return; }
         const id = session.playerId;
         const ownsController = () => !!id && activeSockets.get(id) === socket && auth.hasActiveController(id);
-        if (!cultivationAction || !cultivation || socket.protocol !== AUTH_INVENTORY_PROTOCOL || !session.world?.forest ||
+        if (!cultivationAction || !cultivation || !isInventoryProtocol(socket.protocol) || !session.world?.forest ||
             !id || !ownsController()) { rejectMessage(socket, 'INVALID_CULTIVATION_ACTION'); return; }
         cultivation.act(id, cultivationAction, ownsController);
         return;
@@ -508,7 +516,7 @@ export async function startGameServer({
           return;
         }
         const id = session.playerId;
-        if ((!bagAction && !shopAction) || !inventory || socket.protocol !== AUTH_INVENTORY_PROTOCOL || !id || !session.world?.forest ||
+        if ((!bagAction && !shopAction) || !inventory || !isInventoryProtocol(socket.protocol) || !id || !session.world?.forest ||
             activeSockets.get(id) !== socket || !auth.hasActiveController(id)) {
           rejectMessage(socket, shopAction !== undefined ? 'INVALID_SHOP_ACTION' : 'INVALID_INVENTORY_ACTION');
           return;
@@ -521,7 +529,7 @@ export async function startGameServer({
       const quest = parseQuestClient(object);
       if (quest !== undefined) {
         const id = session.playerId;
-        if (!quest || !quests || (socket.protocol !== AUTH_QUEST_PROTOCOL && socket.protocol !== AUTH_INVENTORY_PROTOCOL) || !id || !session.world?.forest ||
+        if (!quest || !quests || (socket.protocol !== AUTH_QUEST_PROTOCOL && !isInventoryProtocol(socket.protocol)) || !id || !session.world?.forest ||
             activeSockets.get(id) !== socket || !auth.hasActiveController(id)) {
           rejectMessage(socket, 'INVALID_QUEST_ACTION');
           return;
@@ -774,7 +782,7 @@ export async function startGameServer({
         let eventStart = 0;
         while (eventStart < events.length && events[eventStart].tick <= joinedTick) eventStart++;
         if (auth && !auth.alive(socket)) continue;
-        const compact = socket.protocol === COMPACT_SUBPROTOCOL || socket.protocol === AUTH_COMPACT_PROTOCOL || socket.protocol === AUTH_QUEST_PROTOCOL || socket.protocol === AUTH_INVENTORY_PROTOCOL;
+        const compact = socket.protocol === COMPACT_SUBPROTOCOL || socket.protocol === AUTH_COMPACT_PROTOCOL || socket.protocol === AUTH_QUEST_PROTOCOL || isInventoryProtocol(socket.protocol);
         const frames = compact ? compactFrames : legacyFrames;
         let frame = frames.get(eventStart);
         if (!frame) {
@@ -844,6 +852,7 @@ export async function startGameServer({
     if (forestState) {
       state.players += forestState.players;
       state.projectiles += forestState.projectiles;
+      state.formations += forestState.formations;
       state.pendingActions += forestState.pendingActions;
       state.bufferedActions += forestState.bufferedActions;
       state.queuedEvents += forestState.queuedEvents;

@@ -22,7 +22,7 @@ import { AuthTemporarilyUnavailable, type AuthClient } from './AuthClient.ts';
 import type { CharacterClient } from './CharacterClient.ts';
 import type { CharacterProgress } from '../../shared/rpg.ts';
 import { JADE_FOREST } from '../../shared/worldMap.ts';
-import { AUTH_INVENTORY_PROTOCOL, parseInventoryState, type InventoryAction, type InventoryOperation, type InventoryServerMessage } from '../../shared/inventoryProtocol.ts';
+import { AUTH_CLASSES_PROTOCOL, AUTH_INVENTORY_PROTOCOL, isInventoryProtocol, parseInventoryState, type InventoryAction, type InventoryOperation, type InventoryServerMessage } from '../../shared/inventoryProtocol.ts';
 import { parseShopServer, type ShopAction, type ShopClientMessage, type ShopServerMessage } from '../../shared/shopProtocol.ts';
 import { parseCultivationServer, type CultivationAction, type CultivationClientMessage,
   type CultivationServerMessage } from '../../shared/cultivationProtocol.ts';
@@ -35,6 +35,8 @@ export interface RenderFrame {
   projectiles: ProjectileSnapshot[];
   dummy?: DummySnapshot;
   enemies?: EnemySnapshot[];
+  classCombat?: SnapshotMessage['classCombat'];
+  ownClassCombat?: NonNullable<SnapshotMessage['classCombat']>['players'][number];
   events: CombatEvent[];
 }
 
@@ -210,7 +212,7 @@ export class NetworkClient {
     this.report('Đang kết nối…');
     let socket: WebSocket;
     try {
-      socket = new WebSocket(this.url, this.auth ? [...(this.destination ? [AUTH_INVENTORY_PROTOCOL, AUTH_QUEST_PROTOCOL] : []), AUTH_COMPACT_PROTOCOL, AUTH_LEGACY_PROTOCOL] : [PVP_SUBPROTOCOL, COMPACT_SUBPROTOCOL]);
+      socket = new WebSocket(this.url, this.auth ? [...(this.destination ? [AUTH_CLASSES_PROTOCOL, AUTH_INVENTORY_PROTOCOL, AUTH_QUEST_PROTOCOL] : []), AUTH_COMPACT_PROTOCOL, AUTH_LEGACY_PROTOCOL] : [PVP_SUBPROTOCOL, COMPACT_SUBPROTOCOL]);
     } catch {
       this.report('URL WebSocket không hợp lệ.');
       this.observe?.({ phase: 'failed', reason: 'invalid-url' });
@@ -229,7 +231,7 @@ export class NetworkClient {
     socket.addEventListener('open', () => {
       if (this.socket !== socket) return;
       if (!this.auth) this.send({ version: PROTOCOL_VERSION, type: 'join' });
-      else if (accessToken && (socket.protocol === AUTH_INVENTORY_PROTOCOL || socket.protocol === AUTH_QUEST_PROTOCOL || socket.protocol === AUTH_COMPACT_PROTOCOL || socket.protocol === AUTH_LEGACY_PROTOCOL)) {
+      else if (accessToken && (isInventoryProtocol(socket.protocol) || socket.protocol === AUTH_QUEST_PROTOCOL || socket.protocol === AUTH_COMPACT_PROTOCOL || socket.protocol === AUTH_LEGACY_PROTOCOL)) {
         this.observe?.({ phase: 'authenticating' });
         if (this.socket === socket) this.send({ version: PROTOCOL_VERSION, type: 'auth', accessToken });
       } else {
@@ -287,7 +289,7 @@ export class NetworkClient {
         }
         return;
       }
-      const message = decodeServerObject(object, socket.protocol === COMPACT_SUBPROTOCOL || socket.protocol === AUTH_COMPACT_PROTOCOL || socket.protocol === AUTH_QUEST_PROTOCOL || socket.protocol === AUTH_INVENTORY_PROTOCOL);
+      const message = decodeServerObject(object, socket.protocol === COMPACT_SUBPROTOCOL || socket.protocol === AUTH_COMPACT_PROTOCOL || socket.protocol === AUTH_QUEST_PROTOCOL || isInventoryProtocol(socket.protocol));
       if (!message) {
         detail = 'Giao thức máy chủ không hợp lệ.';
         incompatible = true;
@@ -308,7 +310,7 @@ export class NetworkClient {
         this.admission = message.admission;
         this.world = message.world;
         this.forest = message.map === JADE_FOREST.code;
-        this.inventoryEnabled = this.forest && socket.protocol === AUTH_INVENTORY_PROTOCOL;
+        this.inventoryEnabled = this.forest && isInventoryProtocol(socket.protocol);
         this.questEnabled = this.forest && (socket.protocol === AUTH_QUEST_PROTOCOL || this.inventoryEnabled);
         if (this.destination && !this.forest) {
           incompatible = true;
@@ -560,6 +562,8 @@ export class NetworkClient {
       return following && enemy.hp > 0 ? { ...enemy, x: enemy.x + (following.x - enemy.x) * alpha,
         y: enemy.y + (following.y - enemy.y) * alpha } : enemy;
     });
-    return { players, projectiles, dummy, enemies, events: this.feedback.takeThrough(previous.message.tick) };
+    const classCombat = previous.message.classCombat;
+    const ownClassCombat = latest.message.classCombat?.players.find(owner => owner.ownerId === this.playerId);
+    return { players, projectiles, dummy, enemies, classCombat, ownClassCombat, events: this.feedback.takeThrough(previous.message.tick) };
   }
 }

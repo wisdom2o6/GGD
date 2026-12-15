@@ -211,3 +211,9 @@ Xem kết quả quyền runtime, browser, dependency audit và compact PvP tại
 - Tu luyện tại Linh Đài sau Q003, ba cảnh giới chín tầng, hai lần đột phá và sáu mốc kinh mạch. PostgreSQL ghi cảnh giới, trừ ví/vật liệu và ghi biên nhận cùng giao dịch trên schema 009.
 - Typecheck/build, 199/199 test thường và 80/80 DB/WebSocket đạt. Chrome đi qua Q001–Q003, thu thập trong gameplay, lên Luyện Khí 2, khôi phục biên nhận sau mất phản hồi và xác minh trạng thái sau restart. Phase 3 giữ **CONDITIONALLY ACCEPTED** với các hạng mục 3.7D đang mở. [Báo cáo và bằng chứng](design/CULTIVATION_REALM_PROGRESSION.md)
 - Các lượt loopback 2/8/64 client chạy khoảng 30 giây, có kiểm tu luyện trong lúc các socket gửi input. Cả ba lượt có 0 lỗi frame và 0 ngắt ngoài dự kiến.
+
+## Accelerated Package 05 · Ba hệ phái
+
+- Profile tạo nhân vật cho cả ba hệ phái, đạn phép và sát thương vùng của Pháp Tu, Trận Ấn và trận phòng hộ cá nhân của Trận Sư. Kiếm Tu giữ cách thi triển Tam Kiếm Trận và combo. Migration 010 thêm hai mã vũ khí hành trang trên fixture.
+- Chrome xác nhận cả ba hệ phái chiến đấu, kiếm EXP/loot, trang bị, giao tiếp với shop, tu luyện và giữ tiến trình sau reconnect. Phase 3 tiếp tục **CONDITIONALLY ACCEPTED**. [Bằng chứng và lệnh tái lập](design/CHARACTER_CLASSES_COMBAT.md)
+- Typecheck/build, 207/207 test thường và 82/82 PostgreSQL/WebSocket đạt. Lượt mixed 64 client sau sửa lỗi snapshot đạt 60,011 giây với 0 lỗi frame và 0 ngắt ngoài dự kiến.

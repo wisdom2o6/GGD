@@ -77,3 +77,7 @@ Mua cửa hàng NPC dùng cùng khóa dòng của nhân vật và cùng biên nh
 ## Accelerated Package 04
 
 Tu luyện dùng catalog `realms`, `characters.realm_id`, `realm_stage`, sổ nhiệm vụ 008 và ví/túi/biên nhận 009. Khóa dòng nhân vật tuần tự hóa mọi thay đổi tài nguyên. CAS vị trí ghi riêng phiên bản và tọa độ. Các mốc kinh mạch được chiếu từ cảnh giới, giữ bảng học thuật cho cấp nút và phân bổ tài nguyên trong roadmap. [Transaction và kiểm chứng](CULTIVATION_REALM_PROGRESSION.md)
+
+## Accelerated Package 05
+
+Migration 010 thêm Thanh Linh Trượng và Huyền Trận Bàn vào `item_definitions`. Profile tạo nhân vật dùng mã của `character_classes` và các hàng `character_stats` hiện có. Nhân vật Kiếm Tu đã có giữ giá trị đã lưu. Hành trang chọn vũ khí theo class trong giao dịch dưới cùng khóa và UUID. Hiệu ứng, cooldown và chỉ số hiệu dụng là dữ liệu mô phỏng. [Thiết kế và kiểm chứng](CHARACTER_CLASSES_COMBAT.md)

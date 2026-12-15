@@ -1,3 +1,4 @@
+import { ADVANCED_SKILLS, type BoltKind, type ClassCombatView } from '../shared/classCombat.ts';
 import {
   AIR_COMBO, BASIC_COMBO, DUMMY_ATTACK, DUMMY_GROUND_SLAM_SECONDS, isAttackPhase, isParryPhase, MAX_Z_VISUAL, PARRY_CONFIG,
   PROJECTILE_CONFIG, SKILL_CONFIG,
@@ -84,7 +85,7 @@ export class Renderer {
     this.onlineEvents = [];
   }
 
-  renderOnline({ players, projectiles, dummy, enemies, events }: RenderFrame, localId: string | undefined,
+  renderOnline({ players, projectiles, dummy, enemies, events, classCombat }: RenderFrame, localId: string | undefined,
     arena: ArenaBounds, now: number, forest = false, journal?: QuestJournal, loot: readonly GroundDrop[] = []) {
     this.clear();
     const ctx = this.ctx;
@@ -109,6 +110,9 @@ export class Renderer {
     if (dummy) this.drawOnlineDummy(dummy, now);
     if (forest && journal) this.drawInteractables(journal, visibleAt);
     if (forest) this.drawGroundLoot(loot, visibleAt);
+    const schools = new Map(classCombat?.players.map(player => [player.ownerId, player.classCode]));
+    const bolts = new Map(classCombat?.bolts.map(shot => [shot.id, shot.kind]));
+    if (classCombat) this.drawClassZones(classCombat, visibleAt);
 
     for (const enemy of enemies ?? []) {
       if (!visibleAt(enemy)) continue;
@@ -124,7 +128,9 @@ export class Renderer {
         continue;
       }
       const z = player.z ?? 0;
-      const color = player.id === localId ? '#58a6ff' : '#3fb950';
+      const school = schools.get(player.id);
+      const color = school === 'SPELL_CULTIVATOR' ? '#b68aff' : school === 'FORMATION_MASTER' ? '#efc56d' :
+        player.id === localId ? '#58a6ff' : '#3fb950';
       this.drawOnlineEffects(player, z, now, player.id === localId);
       if (player.attack) {
         const combo = player.attack.air ? AIR_COMBO : BASIC_COMBO;
@@ -154,14 +160,84 @@ export class Renderer {
           const combo = player.attack.air ? AIR_COMBO : BASIC_COMBO;
           ctx.fillText(`${player.attack.air ? 'Trên không' : 'Mặt đất'} ${player.attack.stage ?? 1}/${combo.length}`, player.x, top - 19);
         }
-        if (player.casting) ctx.fillText('Tam Kiếm Trận', player.x, top - 19);
+        if (player.casting) {
+          ctx.fillStyle = color;
+          ctx.fillText(school && school !== 'SWORD_CULTIVATOR' ? 'Đang thi triển' : 'Tam Kiếm Trận', player.x, top - 19);
+        }
         ctx.restore();
       }
     }
     for (const shot of projectiles) {
-      if (visibleAt(shot)) this.drawOnlineProjectile(shot);
+      if (!visibleAt(shot)) continue;
+      const kind = bolts.get(shot.id);
+      if (kind) this.drawSpell(shot, kind);
+      else this.drawOnlineProjectile(shot);
     }
     this.drawCombatFeedback(now);
+    ctx.restore();
+  }
+
+  private drawClassZones(view: ClassCombatView, visible: (point: Vec2) => boolean) {
+    const ctx = this.ctx;
+    for (const field of view.fields) {
+      if (!visible(field)) continue;
+      const radius = ADVANCED_SKILLS.HO_LINH_TRAN.range;
+      ctx.save();
+      ctx.translate(field.x, field.y);
+      ctx.globalAlpha = Math.min(1, field.remainingMs / 320);
+      ctx.fillStyle = '#edba4829';
+      ctx.strokeStyle = '#e9be61';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(0, 0, radius, 0, Math.PI * 2);
+      ctx.fill(); ctx.stroke();
+      for (let i = 0; i < 2; i++) {
+        ctx.rotate(Math.PI / 3);
+        ctx.beginPath();
+        for (let j = 0; j <= 3; j++) {
+          const angle = j * Math.PI * 2 / 3;
+          ctx.lineTo(Math.sin(angle) * radius * .92, -Math.cos(angle) * radius * .92);
+        }
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+    for (const flash of view.flashes) {
+      if (!visible(flash)) continue;
+      const alpha = flash.remainingMs / 280;
+      const radius = flash.kind === 'explosion' ? ADVANCED_SKILLS.HUYEN_LINH_BAO.explosionRadius : 38;
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = flash.kind === 'explosion' ? '#c49aff' : '#f1c66e';
+      ctx.beginPath();
+      if (flash.kind === 'explosion') ctx.arc(flash.x, flash.y, radius * (1 - alpha * .65), 0, Math.PI * 2);
+      else {
+        ctx.moveTo(flash.x, flash.y - radius);
+        ctx.lineTo(flash.x + radius, flash.y);
+        ctx.lineTo(flash.x, flash.y + radius);
+        ctx.lineTo(flash.x - radius, flash.y);
+        ctx.closePath();
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  private drawSpell(shot: ProjectileSnapshot, kind: BoltKind) {
+    const ctx = this.ctx;
+    const radius = kind === 'blast' ? 13 : 8;
+    ctx.save();
+    ctx.translate(shot.x, shot.y - shot.z);
+    ctx.rotate(shot.angle);
+    ctx.fillStyle = '#8751bd88';
+    ctx.beginPath();
+    ctx.ellipse(-radius, 0, radius * 2.7, radius * .65, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#cfa6ff';
+    ctx.beginPath();
+    ctx.arc(0, 0, radius, 0, Math.PI * 2);
+    ctx.fill();
     ctx.restore();
   }
 
@@ -301,7 +377,7 @@ export class Renderer {
     ctx.globalAlpha = hp > 0 ? 1 : .37;
     ctx.fillStyle = '#0a1c1b';
     ctx.beginPath(); ctx.ellipse(0, 10, 25, 12, 0, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = enemy.state === 'ATTACK' ? '#d29a63' : '#6eaa76';
+    ctx.fillStyle = enemy.slowMs ? '#a983d1' : enemy.state === 'ATTACK' ? '#d29a63' : '#6eaa76';
     ctx.beginPath();
     ctx.moveTo(-21, 11); ctx.lineTo(-15, -15); ctx.lineTo(-5, -9);
     ctx.lineTo(11, -20); ctx.lineTo(19, -6); ctx.lineTo(23, 11);

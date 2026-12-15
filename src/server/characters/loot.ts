@@ -1,14 +1,19 @@
 import { createHash, randomInt } from 'node:crypto';
 import type { ItemCode, LootCode } from '../../shared/items.ts';
 import type { Vec2 } from '../../shared/math.ts';
+import type { ClassCode } from '../../shared/classCombat.ts';
 
 export const LOOT_RULES = { lifetimeMs: 30_000, stone: 5, herb: 1, coreChance: 350, pillChance: 300,
   consumableCooldownMs: 1800 } as const;
 
-export const STARTER_SUPPLIES: readonly { code: ItemCode; quantity: number }[] = [
-  { code: 'THANH_PHONG_KIEM', quantity: 1 }, { code: 'THANH_MOC_Y', quantity: 1 },
+const starterWeapons: Record<ClassCode, ItemCode> = {
+  SWORD_CULTIVATOR: 'THANH_PHONG_KIEM', SPELL_CULTIVATOR: 'THANH_LINH_TRUONG', FORMATION_MASTER: 'HUYEN_TRAN_BAN',
+};
+const sharedSupplies: readonly { code: ItemCode; quantity: number }[] = [
+  { code: 'THANH_MOC_Y', quantity: 1 },
   { code: 'TU_LINH_NGOC', quantity: 1 }, { code: 'HOI_SINH_DAN', quantity: 1 }, { code: 'HOI_LINH_DAN', quantity: 1 },
 ];
+export const starterSupplies = (classCode: ClassCode) => [{ code: starterWeapons[classCode], quantity: 1 }, ...sharedSupplies];
 export interface LootOutcome { position: Vec2; drops: { id: string; code: LootCode; quantity: number }[] }
 
 function dropIdentity(source: string, ordinal: number) {

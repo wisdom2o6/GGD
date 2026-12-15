@@ -25,7 +25,7 @@ test('Quest migration, scoped state, rewards and CAS on PostgreSQL', { timeout: 
     created = true;
     await using prior = await mkdtempDisposable(join(tmpdir(), 'ggd-quest-007-'));
     await cp(new URL('../../db/migrations/', import.meta.url), prior.path, {
-      recursive: true, filter: source => !/00[89]_/.test(source),
+      recursive: true, filter: source => !/00[89]_|010_/.test(source),
     });
     assert.equal((await migrate(db, { directory: prior.path })).newlyApplied?.length, 7);
     const map = (await createCatalogRepository(db).findMapByCode('COMBAT_ARENA'))!;
@@ -39,7 +39,7 @@ test('Quest migration, scoped state, rewards and CAS on PostgreSQL', { timeout: 
       scopes.push({ characterId: character.id, accountId: account.id, mapId: map.id });
     }
     const [a, b] = scopes;
-    assert.deepEqual((await migrate(db)).newlyApplied, ['008_character_quests.sql', '009_inventory_loot.sql']);
+    assert.deepEqual((await migrate(db)).newlyApplied, ['008_character_quests.sql', '009_inventory_loot.sql', '010_class_weapons.sql']);
     const quest = createQuestRepository(db);
     const signal = AbortSignal.timeout(18000);
     const accept = (quest: 'Q001' | 'Q002' | 'Q003'): QuestOperation => ({ operation: 'accept', quest, target: 'moc-linh' });
